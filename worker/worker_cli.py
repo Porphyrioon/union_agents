@@ -4,10 +4,10 @@ import argparse
 import json
 import os
 import socket
-import sys
-from pathlib import Path
 from typing import Any
 from urllib import error, request
+
+from worker.fingerprint import collect_fingerprint
 
 
 DEFAULT_ORCHESTRATOR_URL = "http://***REMOVED***:8000"
@@ -37,15 +37,16 @@ def post_json(base_url: str, path: str, payload: dict[str, Any]) -> dict[str, An
 
 
 def register_worker(args: argparse.Namespace) -> int:
+    fingerprint = collect_fingerprint(args.workspace_root)
     payload = {
         "name": args.name,
         "agent_type": args.agent_type,
         "host_id": args.host_id,
-        "os": "unknown",
-        "shell": None,
-        "python_version": sys.version.split()[0],
-        "available_commands": [],
-        "workspace_root": str(Path(args.workspace_root).resolve()),
+        "os": fingerprint["os"],
+        "shell": fingerprint["shell"],
+        "python_version": fingerprint["python_version"],
+        "available_commands": fingerprint["available_commands"],
+        "workspace_root": fingerprint["workspace_root"],
         "model_policy": args.model_policy,
         "max_concurrency": args.max_concurrency,
         "network_capabilities": ["outbound-http"],
