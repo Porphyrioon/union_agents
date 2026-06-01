@@ -157,6 +157,9 @@ class CodingExecutor:
         for m in re.finditer(r"=== FILE: (.+?) ===\n([\s\S]+?)=== END FILE ===", response):
             rel = m.group(1).strip()
             content = m.group(2)
+            # Strip markdown code fences DeepSeek sometimes wraps content in
+            content = re.sub(r"^```[^\n]*\n", "", content)
+            content = re.sub(r"\n```\s*$", "", content)
             target = self.workspace / rel
             target.parent.mkdir(parents=True, exist_ok=True)
             target.write_text(content, encoding="utf-8")

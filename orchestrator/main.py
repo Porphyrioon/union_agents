@@ -883,6 +883,43 @@ def cancel_task(
     return StatusResponse(status="cancelled")
 
 
+@app.post("/tasks/{task_id}/reset", response_model=StatusResponse)
+def reset_task(
+    task_id: UUID,
+    conn: psycopg.Connection = Depends(db_connection),
+) -> StatusResponse:
+    """Force a failed_retryable task back to queued (bypasses backoff)."""
+    with conn.transaction():
+        task = conn.execute(
+            "SELECT * FROM tasks WHERE id = %s FOR UPDATE",
+            (task_id,),
+        ).fetchone()
+        if not task:
+            raise HTTPException(status_code=status.HTTP_404_NOT_FOUND, detail="Task not found.")
+        if task["status"] != "failed_retryable":
+            raise HTTPException(
+                status_code=status.HTTP_409_CONFLICT,
+                detail=f"Task status is '{task['status']}', expected 'failed_retryable'.",
+            )
+        conn.execute(
+            """
+            UPDATE tasks
+            SET status = 'queued',
+                updated_at = now()
+            WHERE id = %s
+            """,
+            (task_id,),
+        )
+        conn.execute(
+            """
+            INSERT INTO events (task_id, event_type, message, level)
+            VALUES (%s, 'task.reset', 'Task manually reset to queued via management API.', 'info')
+            """,
+            (task_id,),
+        )
+    return StatusResponse(status="queued")
+
+
 @app.get("/agents")
 def list_agents(
     conn: psycopg.Connection = Depends(db_connection),
