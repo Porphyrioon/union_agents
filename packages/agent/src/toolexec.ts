@@ -103,7 +103,7 @@ export class ToolExecutor {
         timeout: timeoutMs,
         encoding: 'utf-8',
         stdio: ['pipe', 'pipe', 'pipe'],
-        shell: process.platform === 'win32' ? true : '/bin/bash',
+        shell: process.platform === 'win32' ? (process.env.ComSpec || 'cmd.exe') : '/bin/bash',
       });
       return { output: typeof output === 'string' ? output : '' };
     } catch (err: unknown) {
