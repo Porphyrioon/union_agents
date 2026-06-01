@@ -81,6 +81,17 @@ class HeartbeatResponse(BaseModel):
     lease_expires_at: datetime
 
 
+class CompleteTaskRequest(BaseModel):
+    agent_id: UUID
+    summary: str = ""
+    artifact_uris: list[str] = Field(default_factory=list)
+    acceptance_result: Literal["pass", "fail", "needs_review"]
+
+
+class StatusResponse(BaseModel):
+    status: str
+
+
 def database_url() -> str:
     url = os.environ.get(DATABASE_URL_ENV)
     if not url:
@@ -123,6 +134,28 @@ def current_attempt_for_task(conn: psycopg.Connection, task_id: UUID, agent_id: 
         """,
         (task_id, agent_id),
     ).fetchone()
+
+
+def attempts_used(conn: psycopg.Connection, task_id: UUID) -> int:
+    row = conn.execute(
+        "SELECT count(*) AS attempts_used FROM task_attempts WHERE task_id = %s",
+        (task_id,),
+    ).fetchone()
+    return int(row["attempts_used"])
+
+
+def status_from_acceptance(
+    acceptance_result: Literal["pass", "fail", "needs_review"],
+    attempts: int,
+    max_attempts: int,
+) -> str:
+    if acceptance_result == "pass":
+        return "done"
+    if acceptance_result == "needs_review":
+        return "needs_review"
+    if attempts < max_attempts:
+        return "failed_retryable"
+    return "failed_final"
 
 
 app = FastAPI(
@@ -365,3 +398,105 @@ def heartbeat_task(
             (task_id, attempt["id"], request.agent_id),
         )
     return HeartbeatResponse(lease_expires_at=task["lease_expires_at"])
+
+
+@app.post("/tasks/{task_id}/complete", response_model=StatusResponse)
+def complete_task(
+    task_id: UUID,
+    request: CompleteTaskRequest,
+    conn: psycopg.Connection = Depends(db_connection),
+) -> StatusResponse:
+    ensure_agent_exists(conn, request.agent_id)
+    with conn.transaction():
+        task = conn.execute(
+            """
+            SELECT *
+            FROM tasks
+            WHERE id = %s
+              AND lease_owner = %s
+              AND status IN ('leased', 'running')
+            FOR UPDATE
+            """,
+            (task_id, request.agent_id),
+        ).fetchone()
+        if not task:
+            raise HTTPException(
+                status_code=status.HTTP_404_NOT_FOUND,
+                detail="Active leased task not found for this agent.",
+            )
+
+        attempt = current_attempt_for_task(conn, task_id, request.agent_id)
+        if not attempt:
+            raise HTTPException(
+                status_code=status.HTTP_409_CONFLICT,
+                detail="Active attempt not found for this task lease.",
+            )
+
+        next_status = status_from_acceptance(
+            request.acceptance_result,
+            attempts_used(conn, task_id),
+            task["max_attempts"],
+        )
+        error_type = None
+        if request.acceptance_result == "fail":
+            error_type = "acceptance_failed"
+        elif request.acceptance_result == "needs_review":
+            error_type = "needs_review"
+
+        conn.execute(
+            """
+            UPDATE task_attempts
+            SET
+                status = %(status)s,
+                finished_at = now(),
+                summary = %(summary)s,
+                error_type = %(error_type)s,
+                updated_at = now(),
+                metadata = metadata || %(metadata)s::jsonb
+            WHERE id = %(attempt_id)s
+            """,
+            {
+                "status": next_status,
+                "summary": request.summary,
+                "error_type": error_type,
+                "metadata": Jsonb({"artifact_uris": request.artifact_uris}),
+                "attempt_id": attempt["id"],
+            },
+        )
+        conn.execute(
+            """
+            UPDATE tasks
+            SET
+                status = %(status)s,
+                lease_owner = NULL,
+                lease_expires_at = NULL,
+                finished_at = CASE
+                    WHEN %(status)s IN ('done', 'failed_final') THEN now()
+                    ELSE finished_at
+                END,
+                updated_at = now()
+            WHERE id = %(task_id)s
+            """,
+            {"status": next_status, "task_id": task_id},
+        )
+        conn.execute(
+            """
+            INSERT INTO events (task_id, attempt_id, agent_id, event_type, message, level, payload)
+            VALUES (%s, %s, %s, 'task.complete', %s, %s, %s)
+            """,
+            (
+                task_id,
+                attempt["id"],
+                request.agent_id,
+                request.summary,
+                "info" if next_status == "done" else "warn",
+                Jsonb(
+                    {
+                        "status": next_status,
+                        "acceptance_result": request.acceptance_result,
+                        "artifact_uris": request.artifact_uris,
+                    }
+                ),
+            ),
+        )
+    return StatusResponse(status=next_status)
