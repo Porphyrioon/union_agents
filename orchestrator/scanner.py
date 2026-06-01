@@ -1,0 +1,213 @@
+"""Background scanner that periodically checks for expired leases, unblocking
+rate-limited tasks, and re-queuing retryable failures.
+
+Runs every SCAN_INTERVAL_SECONDS (default 60s) as an asyncio background task.
+"""
+
+from __future__ import annotations
+
+import asyncio
+import logging
+from datetime import datetime, timedelta, timezone
+
+import psycopg
+from psycopg.types.json import Jsonb
+
+SCAN_INTERVAL_SECONDS = 60
+
+logger = logging.getLogger("unionagents.scanner")
+
+
+def _utcnow() -> datetime:
+    return datetime.now(timezone.utc)
+
+
+async def scan_loop(
+    database_url: str,
+    interval_seconds: int = SCAN_INTERVAL_SECONDS,
+) -> None:
+    """Run scan operations in a loop until cancelled.
+
+    Connects once per iteration so that transient DB outages don't kill the loop.
+    """
+    while True:
+        try:
+            with psycopg.connect(database_url) as conn:
+                _scan_expired_leases(conn)
+                _scan_unblock_rate_limited(conn)
+                _scan_failed_retryable(conn)
+                conn.commit()
+        except Exception:
+            logger.exception("scanner cycle failed")
+        await asyncio.sleep(interval_seconds)
+
+
+# ── scan step 1: expired leases → timeout_silent ──────────────────────────
+
+
+def _scan_expired_leases(conn: psycopg.Connection) -> None:
+    """Move any task whose lease has expired (and is in leased/running) to
+    timeout_silent.  Also finalise the matching open attempt."""
+    now = _utcnow()
+    rows = conn.execute(
+        """
+        SELECT id
+        FROM tasks
+        WHERE status IN ('leased', 'running')
+          AND lease_expires_at < %(now)s
+        FOR UPDATE SKIP LOCKED
+        """,
+        {"now": now},
+    ).fetchall()
+
+    for row in rows:
+        task_id = row["id"]
+        conn.execute(
+            """
+            UPDATE tasks
+            SET status = 'timeout_silent',
+                lease_owner = NULL,
+                lease_expires_at = NULL,
+                updated_at = %(now)s
+            WHERE id = %(task_id)s
+            """,
+            {"task_id": task_id, "now": now},
+        )
+        conn.execute(
+            """
+            UPDATE task_attempts
+            SET status = 'timeout_silent',
+                finished_at = %(now)s,
+                updated_at = %(now)s
+            WHERE task_id = %(task_id)s
+              AND status IN ('leased', 'running')
+            """,
+            {"task_id": task_id, "now": now},
+        )
+        conn.execute(
+            """
+            INSERT INTO events (task_id, event_type, message, level, payload)
+            VALUES (%(task_id)s, 'task.timeout_silent', %(msg)s, 'warn', %(payload)s)
+            """,
+            {
+                "task_id": task_id,
+                "msg": "Lease expired without heartbeat — marked timeout_silent.",
+                "payload": Jsonb({"scanned_at": now.isoformat()}),
+            },
+        )
+        logger.warning("scanner: task %s → timeout_silent", task_id)
+
+
+# ── scan step 2: unblock rate-limited tasks ───────────────────────────────
+
+
+def _scan_unblock_rate_limited(conn: psycopg.Connection) -> None:
+    """Re-queue rate-limited tasks whose blocked_until has passed."""
+    now = _utcnow()
+    rows = conn.execute(
+        """
+        SELECT id
+        FROM tasks
+        WHERE status = 'blocked_rate_limit'
+          AND blocked_until IS NOT NULL
+          AND blocked_until < %(now)s
+        FOR UPDATE SKIP LOCKED
+        """,
+        {"now": now},
+    ).fetchall()
+
+    for row in rows:
+        task_id = row["id"]
+        conn.execute(
+            """
+            UPDATE tasks
+            SET status = 'queued',
+                blocked_until = NULL,
+                updated_at = %(now)s
+            WHERE id = %(task_id)s
+            """,
+            {"task_id": task_id, "now": now},
+        )
+        conn.execute(
+            """
+            INSERT INTO events (task_id, event_type, message, level, payload)
+            VALUES (%(task_id)s, 'task.unblocked', %(msg)s, 'info', %(payload)s)
+            """,
+            {
+                "task_id": task_id,
+                "msg": "Rate-limit block expired — re-queued.",
+                "payload": Jsonb({"scanned_at": now.isoformat()}),
+            },
+        )
+        logger.info("scanner: task %s blocked_rate_limit → queued", task_id)
+
+
+# ── scan step 3: failed_retryable → queued (exponential backoff) ──────────
+
+
+def _scan_failed_retryable(conn: psycopg.Connection) -> None:
+    """Re-queue failed_retryable tasks after an exponential-backoff delay.
+
+    Backoff window: 2^attempt_no seconds (capped at 3600).
+    The task is only re-queued if `updated_at + backoff_seconds < now()`.
+
+    attempt_no < max_attempts is guaranteed because complete/fail already
+    enforce that boundary before setting failed_retryable.
+    """
+    now = _utcnow()
+    rows = conn.execute(
+        """
+        SELECT t.id,
+               COALESCE(
+                   (SELECT max(ta.attempt_no)
+                    FROM task_attempts ta
+                    WHERE ta.task_id = t.id),
+                   0
+               ) AS last_attempt_no,
+               t.updated_at
+        FROM tasks t
+        WHERE t.status = 'failed_retryable'
+        FOR UPDATE SKIP LOCKED
+        """,
+    ).fetchall()
+
+    for row in rows:
+        task_id = row["id"]
+        attempt_no = row["last_attempt_no"]
+        updated_at = row["updated_at"]
+        backoff_seconds = min(2 ** attempt_no, 3600)  # 2^n, cap 1 hour
+        eligible_at = updated_at + timedelta(seconds=backoff_seconds)
+        if eligible_at > now:
+            continue  # backoff window hasn't elapsed yet
+
+        conn.execute(
+            """
+            UPDATE tasks
+            SET status = 'queued',
+                updated_at = %(now)s
+            WHERE id = %(task_id)s
+            """,
+            {"task_id": task_id, "now": now},
+        )
+        conn.execute(
+            """
+            INSERT INTO events (task_id, event_type, message, level, payload)
+            VALUES (%(task_id)s, 'task.retry_queued', %(msg)s, 'info', %(payload)s)
+            """,
+            {
+                "task_id": task_id,
+                "msg": f"failed_retryable re-queued after {backoff_seconds}s backoff (attempt {attempt_no}).",
+                "payload": Jsonb(
+                    {
+                        "scanned_at": now.isoformat(),
+                        "backoff_seconds": backoff_seconds,
+                        "attempt_no": attempt_no,
+                    }
+                ),
+            },
+        )
+        logger.info(
+            "scanner: task %s failed_retryable → queued (backoff %ss)",
+            task_id,
+            backoff_seconds,
+        )
