@@ -139,15 +139,16 @@ class CodingExecutor:
     # ----------------------------------------------------------------- helpers
 
     def _build(self) -> tuple[bool, str]:
-        for cmd in (["pnpm", "build"], ["npm", "run", "build"]):
+        for cmd in ("pnpm build", "npm run build"):
             try:
                 r = subprocess.run(
                     cmd, cwd=str(self.workspace),
                     capture_output=True, text=True, timeout=300,
+                    shell=True,
                 )
-                return r.returncode == 0, r.stdout + r.stderr
-            except FileNotFoundError:
-                continue
+                if r.returncode == 0:
+                    return True, r.stdout + r.stderr
+                return False, r.stdout + r.stderr
             except subprocess.TimeoutExpired:
                 return False, "build timed out after 300s"
         return False, "neither pnpm nor npm found"
