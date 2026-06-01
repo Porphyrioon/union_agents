@@ -192,14 +192,27 @@ def execute_placeholder_task(
     heartbeat.start()
     try:
         logger.info("task leased task_id=%s title=%s", task_id, task.get("title"))
-        acceptance_check = task.get("acceptance_check") or {}
-        acceptance_result = run_acceptance_check(acceptance_check)
+
+        task_type = task.get("task_type", "")
+        api_key = os.environ.get("DEEPSEEK_API_KEY", "")
+        workspace = args.workspace_root or os.getcwd()
+
+        if task_type == "coding" and api_key:
+            from worker.executor import CodingExecutor
+            logger.info("task routing to CodingExecutor task_id=%s workspace=%s", task_id, workspace)
+            executor = CodingExecutor(workspace=workspace, api_key=api_key)
+            acceptance_result, summary = executor.execute(task)
+        else:
+            acceptance_check = task.get("acceptance_check") or {}
+            acceptance_result = run_acceptance_check(acceptance_check)
+            summary = f"Worker executed acceptance check: {acceptance_result}"
+
         post_json(
             args.orchestrator_url,
             f"/tasks/{task_id}/complete",
             {
                 "agent_id": str(agent_id),
-                "summary": f"Worker executed acceptance check: {acceptance_result}",
+                "summary": summary,
                 "artifact_uris": [],
                 "acceptance_result": acceptance_result,
             },
