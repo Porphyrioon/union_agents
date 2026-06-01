@@ -11,3 +11,6 @@ dependencies = [
 
 [tool.uvicorn]
 factory = false
+
+[tool.setuptools.packages.find]
+include = ["orchestrator*"]
