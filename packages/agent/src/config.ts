@@ -1,4 +1,5 @@
 export interface AgentConfig {
+  mode: string;
   orchestratorUrl: string;
   agentName: string;
   agentType: string;
@@ -10,4 +11,6 @@ export interface AgentConfig {
   model: string;
   apiKey: string;
   apiBase: string;
+  codexCommand: string;
+  skill: string;  // path to SKILL.md, empty string = no skill loaded
 }

@@ -9,11 +9,25 @@ import { runAcceptanceCheck, AcceptanceCheck } from './acceptance';
 import { ToolName } from './tools';
 import { makeLogger } from './logger';
 
+function loadSkill(skillPath: string): string {
+  if (!skillPath) return '';
+  try {
+    const raw = fs.readFileSync(skillPath, 'utf-8');
+    // Strip YAML frontmatter (--- ... ---) from SKILL.md
+    const stripped = raw.replace(/^---[\s\S]*?---\n/, '');
+    return `\n\n## LOADED SKILL\n\n${stripped.trim()}`;
+  } catch {
+    return '';
+  }
+}
+
 function buildSystemPrompt(task: Task, workspacePath: string, cfg: AgentConfig): string {
   const instruction =
     (task.payload['instruction'] as string | undefined) ??
     task.title ??
     '(no instruction)';
+
+  const skillBlock = loadSkill(cfg.skill);
 
   return `You are a Reasonix coding agent executing a UnionAgents task.
 
@@ -45,7 +59,7 @@ blocked_until: <ISO8601 timestamp, ONLY for blocked_rate_limit>
 - Destructive operations (rm -rf, git push --force, DROP TABLE) are forbidden.
 - Do NOT ask the user questions — this is a headless execution.
 - Use ${cfg.model}. Quality over speed.
-- Start by exploring the workspace with list_dir and read_file before making changes.`;
+- Start by exploring the workspace with list_dir and read_file before making changes.${skillBlock}`;
 }
 
 function initWorkspace(task: Task, workspacePath: string, artifactsPath: string): void {

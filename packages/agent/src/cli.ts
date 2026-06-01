@@ -19,6 +19,7 @@ program
 program
   .command('run', { isDefault: true })
   .description('Register with orchestrator and start polling for tasks')
+  .option('--mode <mode>',                      'Execution mode', 'agent')
   .requiredOption('--orchestrator-url <url>',  'Orchestrator base URL',
     process.env['ORCHESTRATOR_URL'] ?? 'http://***REMOVED***:8000')
   .requiredOption('--agent-name <name>',        'Agent display name',
@@ -34,38 +35,57 @@ program
     process.env['MAX_TURNS_PER_TASK'] ?? '30')
   .option('--heartbeat-interval <sec>',         'Heartbeat interval in seconds',
     process.env['HEARTBEAT_INTERVAL'] ?? '30')
+  .option('--skill <path>',                     'Path to SKILL.md file to load as hub/role override',
+    process.env['UA_SKILL'] ?? '')
   .option('--model <model>',                    'DeepSeek model name',
     process.env['DEEPSEEK_MODEL'] ?? 'deepseek-chat')
   .option('--api-base <url>',                   'DeepSeek API base URL',
     process.env['DEEPSEEK_API_BASE'] ?? DEFAULT_API_BASE)
+  .option('--codex-command <cmd>',              'Codex CLI command',
+    process.env['CODEX_COMMAND'] ?? 'codex')
   .action(async (opts: Record<string, string>) => {
     const log = makeLogger('agent');
+    const mode = opts['mode'] as string;
+    const agentType = opts['agentType'] as string;
+    const modelOptionProvided = process.argv.some(arg => arg === '--model' || arg.startsWith('--model='));
+    const rawModel = opts['model'] as string;
+    const model = agentType === 'codex' && !modelOptionProvided && !process.env['CODEX_MODEL']
+      ? ''
+      : rawModel;
+
+    if (mode !== 'agent') {
+      log.error('unsupported mode=%s; expected mode=agent', mode);
+      process.exit(1);
+    }
 
     const apiKey = process.env['DEEPSEEK_API_KEY'] ?? '';
-    if (!apiKey) {
+    if (agentType !== 'codex' && !apiKey) {
       log.error('DEEPSEEK_API_KEY environment variable is required');
       process.exit(1);
     }
 
     // Security: enforce official DeepSeek API only — no OpenRouter or proxies
     const apiBase = opts['apiBase'] as string;
-    if (!apiBase.includes('api.deepseek.com')) {
+    if (agentType !== 'codex' && !apiBase.includes('api.deepseek.com')) {
       log.error('Only the official DeepSeek API (api.deepseek.com) is permitted. Got: %s', apiBase);
       process.exit(1);
     }
 
     const cfg: AgentConfig = {
+      mode,
       orchestratorUrl:   opts['orchestratorUrl'] as string,
       agentName:         opts['agentName'] as string,
-      agentType:         opts['agentType'] as string,
+      agentType,
       workspaceRoot:     opts['workspaceRoot'] as string,
       maxConcurrency:    parseInt(opts['maxConcurrency'] as string, 10),
       pollInterval:      parseFloat(opts['pollInterval'] as string),
       maxTurnsPerTask:   parseInt(opts['maxTurnsPerTask'] as string, 10),
       heartbeatInterval: parseInt(opts['heartbeatInterval'] as string, 10),
-      model:             opts['model'] as string,
+      model,
       apiKey,
       apiBase,
+      codexCommand:      opts['codexCommand'] as string,
+      skill:             opts['skill'] as string,
     };
 
     log.info('collecting fingerprint...');
