@@ -1,16 +1,19 @@
 from __future__ import annotations
 
+import asyncio
 import os
+from contextlib import asynccontextmanager
 from datetime import datetime, timezone
 from typing import Any, Literal
 from uuid import UUID
 
 import psycopg
-from fastapi import Depends, FastAPI, HTTPException, status
+from fastapi import Depends, FastAPI, HTTPException, Query, status
 from psycopg.rows import dict_row
 from psycopg.types.json import Jsonb
 from pydantic import BaseModel, Field
 
+from orchestrator.scanner import scan_loop
 
 DATABASE_URL_ENV = "DATABASE_URL"
 LEASE_SECONDS = 90
@@ -127,6 +130,19 @@ class ArtifactCreateResponse(BaseModel):
     artifact_id: UUID
 
 
+class TaskCreateRequest(BaseModel):
+    title: str
+    description: str = ""
+    task_type: str
+    priority: int = 100
+    dependencies: list[str] = Field(default_factory=list)
+    required_capabilities: dict[str, Any] = Field(default_factory=dict)
+    acceptance_check: dict[str, Any] = Field(default_factory=dict)
+    payload: dict[str, Any] = Field(default_factory=dict)
+    max_attempts: int = Field(default=3, gt=0)
+    created_by: str = "system"
+
+
 def database_url() -> str:
     url = os.environ.get(DATABASE_URL_ENV)
     if not url:
@@ -206,10 +222,26 @@ def status_from_error(error_type: str, attempts: int, max_attempts: int) -> str:
     return "failed_final"
 
 
+@asynccontextmanager
+async def lifespan(app: FastAPI):
+    db_url = os.environ.get(DATABASE_URL_ENV)
+    scanner_task = None
+    if db_url:
+        scanner_task = asyncio.create_task(scan_loop(db_url))
+    yield
+    if scanner_task:
+        scanner_task.cancel()
+        try:
+            await scanner_task
+        except asyncio.CancelledError:
+            pass
+
+
 app = FastAPI(
     title="UnionAgents Orchestrator",
     version="0.1.0",
     description="MVP REST API skeleton for distributed worker coordination.",
+    lifespan=lifespan,
 )
 
 
@@ -723,3 +755,187 @@ def create_artifact(
             ),
         )
     return ArtifactCreateResponse(artifact_id=row["id"])
+
+
+# ── management endpoints ───────────────────────────────────────────────────
+
+
+@app.post("/tasks", response_model=TaskResponse, status_code=status.HTTP_201_CREATED)
+def create_task(
+    request: TaskCreateRequest,
+    conn: psycopg.Connection = Depends(db_connection),
+) -> TaskResponse:
+    row = conn.execute(
+        """
+        INSERT INTO tasks (
+            title, description, task_type, priority,
+            dependencies, required_capabilities, acceptance_check,
+            payload, max_attempts, created_by
+        )
+        VALUES (%s, %s, %s, %s, %s, %s, %s, %s, %s, %s)
+        RETURNING *
+        """,
+        (
+            request.title,
+            request.description,
+            request.task_type,
+            request.priority,
+            Jsonb(request.dependencies),
+            Jsonb(request.required_capabilities),
+            Jsonb(request.acceptance_check),
+            Jsonb(request.payload),
+            request.max_attempts,
+            request.created_by,
+        ),
+    ).fetchone()
+    conn.commit()
+    conn.execute(
+        """
+        INSERT INTO events (task_id, event_type, message, level, payload)
+        VALUES (%s, 'task.created', %s, 'info', %s)
+        """,
+        (
+            row["id"],
+            f"Task created: {request.title}",
+            Jsonb({"task_type": request.task_type, "created_by": request.created_by}),
+        ),
+    )
+    conn.commit()
+    return TaskResponse(**row)
+
+
+@app.get("/tasks/{task_id}", response_model=TaskResponse)
+def get_task(
+    task_id: UUID,
+    conn: psycopg.Connection = Depends(db_connection),
+) -> TaskResponse:
+    row = conn.execute("SELECT * FROM tasks WHERE id = %s", (task_id,)).fetchone()
+    if not row:
+        raise HTTPException(status_code=status.HTTP_404_NOT_FOUND, detail="Task not found.")
+    return TaskResponse(**row)
+
+
+@app.get("/tasks", response_model=list[TaskResponse])
+def list_tasks(
+    status_filter: str | None = Query(default=None, alias="status"),
+    conn: psycopg.Connection = Depends(db_connection),
+) -> list[TaskResponse]:
+    if status_filter:
+        rows = conn.execute(
+            "SELECT * FROM tasks WHERE status = %s ORDER BY created_at DESC LIMIT 100",
+            (status_filter,),
+        ).fetchall()
+    else:
+        rows = conn.execute(
+            "SELECT * FROM tasks ORDER BY created_at DESC LIMIT 100",
+        ).fetchall()
+    return [TaskResponse(**r) for r in rows]
+
+
+@app.post("/tasks/{task_id}/cancel", response_model=StatusResponse)
+def cancel_task(
+    task_id: UUID,
+    conn: psycopg.Connection = Depends(db_connection),
+) -> StatusResponse:
+    with conn.transaction():
+        task = conn.execute(
+            "SELECT * FROM tasks WHERE id = %s FOR UPDATE",
+            (task_id,),
+        ).fetchone()
+        if not task:
+            raise HTTPException(status_code=status.HTTP_404_NOT_FOUND, detail="Task not found.")
+        if task["status"] in ("done", "failed_final", "cancelled"):
+            raise HTTPException(
+                status_code=status.HTTP_409_CONFLICT,
+                detail=f"Task is already in terminal state: {task['status']}",
+            )
+
+        conn.execute(
+            """
+            UPDATE tasks
+            SET status = 'cancelled',
+                lease_owner = NULL,
+                lease_expires_at = NULL,
+                finished_at = now(),
+                updated_at = now()
+            WHERE id = %s
+            """,
+            (task_id,),
+        )
+        conn.execute(
+            """
+            UPDATE task_attempts
+            SET status = 'cancelled',
+                finished_at = now(),
+                updated_at = now()
+            WHERE task_id = %s
+              AND status IN ('leased', 'running')
+            """,
+            (task_id,),
+        )
+        conn.execute(
+            """
+            INSERT INTO events (task_id, event_type, message, level)
+            VALUES (%s, 'task.cancelled', 'Task cancelled via management API.', 'warn')
+            """,
+            (task_id,),
+        )
+    return StatusResponse(status="cancelled")
+
+
+@app.get("/agents")
+def list_agents(
+    conn: psycopg.Connection = Depends(db_connection),
+) -> list[dict[str, Any]]:
+    rows = conn.execute(
+        "SELECT * FROM agents ORDER BY last_heartbeat_at DESC NULLS LAST LIMIT 100"
+    ).fetchall()
+    return [
+        {
+            "id": str(r["id"]),
+            "name": r["name"],
+            "agent_type": r["agent_type"],
+            "host_id": r["host_id"],
+            "status": r["status"],
+            "os": r["os"],
+            "shell": r["shell"],
+            "last_heartbeat_at": r["last_heartbeat_at"].isoformat() if r["last_heartbeat_at"] else None,
+            "created_at": r["created_at"].isoformat() if r["created_at"] else None,
+        }
+        for r in rows
+    ]
+
+
+@app.get("/agents/{agent_id}")
+def get_agent(
+    agent_id: UUID,
+    conn: psycopg.Connection = Depends(db_connection),
+) -> dict[str, Any]:
+    row = conn.execute("SELECT * FROM agents WHERE id = %s", (agent_id,)).fetchone()
+    if not row:
+        raise HTTPException(status_code=status.HTTP_404_NOT_FOUND, detail="Agent not found.")
+    return {
+        "id": str(row["id"]),
+        "name": row["name"],
+        "agent_type": row["agent_type"],
+        "host_id": row["host_id"],
+        "status": row["status"],
+        "os": row["os"],
+        "shell": row["shell"],
+        "python_version": row["python_version"],
+        "workspace_root": row["workspace_root"],
+        "available_commands": row["available_commands"],
+        "capabilities": row["capabilities"],
+        "network_capabilities": row["network_capabilities"],
+        "model_policy": row["model_policy"],
+        "max_concurrency": row["max_concurrency"],
+        "last_heartbeat_at": row["last_heartbeat_at"].isoformat() if row["last_heartbeat_at"] else None,
+        "created_at": row["created_at"].isoformat() if row["created_at"] else None,
+        "updated_at": row["updated_at"].isoformat() if row["updated_at"] else None,
+    }
+
+
+@app.get("/policy/routing")
+def get_routing_policy() -> dict[str, Any]:
+    from orchestrator.policy import get_policy as _get_policy
+    return _get_policy()

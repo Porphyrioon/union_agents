@@ -61,7 +61,7 @@ def register_worker(args: argparse.Namespace) -> int:
         "model_policy": args.model_policy,
         "max_concurrency": args.max_concurrency,
         "network_capabilities": ["outbound-http"],
-        "capabilities": {},
+        "capabilities": json.loads(args.capabilities),
     }
     response = post_json(args.orchestrator_url, "/agents/register", payload)
     print(json.dumps(response, ensure_ascii=False, indent=2))
@@ -93,7 +93,7 @@ def register_and_get_agent_id(args: argparse.Namespace) -> UUID:
         "model_policy": args.model_policy,
         "max_concurrency": args.max_concurrency,
         "network_capabilities": ["outbound-http"],
-        "capabilities": {},
+        "capabilities": json.loads(args.capabilities),
     }
     response = post_json(args.orchestrator_url, "/agents/register", payload)
     return UUID(response["agent_id"])
@@ -133,6 +133,46 @@ def run_worker(args: argparse.Namespace) -> int:
             time.sleep(args.poll_interval)
 
 
+def run_acceptance_check(acceptance_check: dict[str, Any]) -> str:
+    """Execute the acceptance check defined in the task and return 'pass', 'fail', or 'needs_review'."""
+    import subprocess as _sp
+
+    check_type = (acceptance_check.get("type") or "").strip().lower()
+    if check_type == "manual":
+        return "needs_review"
+
+    if check_type == "command":
+        cmd = acceptance_check.get("command")
+        if not cmd or not isinstance(cmd, list):
+            return "fail"
+        expected = acceptance_check.get("expected_exit_code", 0)
+        timeout = acceptance_check.get("timeout_seconds", 120)
+        try:
+            result = _sp.run(
+                cmd,
+                cwd=acceptance_check.get("cwd") or None,
+                capture_output=True,
+                text=True,
+                timeout=timeout,
+            )
+            return "pass" if result.returncode == expected else "fail"
+        except Exception:
+            return "fail"
+
+    if check_type == "file_exists":
+        paths = acceptance_check.get("paths", [])
+        mode = acceptance_check.get("mode", "all")
+        results = []
+        import glob as _glob
+        for pattern in paths:
+            results.append(len(_glob.glob(pattern, recursive=True)) > 0)
+        if mode == "any":
+            return "pass" if any(results) else "fail"
+        return "pass" if all(results) else "fail"
+
+    return "fail"
+
+
 def execute_placeholder_task(
     *,
     args: argparse.Namespace,
@@ -152,17 +192,19 @@ def execute_placeholder_task(
     heartbeat.start()
     try:
         logger.info("task leased task_id=%s title=%s", task_id, task.get("title"))
+        acceptance_check = task.get("acceptance_check") or {}
+        acceptance_result = run_acceptance_check(acceptance_check)
         post_json(
             args.orchestrator_url,
             f"/tasks/{task_id}/complete",
             {
                 "agent_id": str(agent_id),
-                "summary": "Worker CLI placeholder completed task lease.",
+                "summary": f"Worker executed acceptance check: {acceptance_result}",
                 "artifact_uris": [],
-                "acceptance_result": "needs_review",
+                "acceptance_result": acceptance_result,
             },
         )
-        logger.info("task completed as needs_review task_id=%s", task_id)
+        logger.info("task completed task_id=%s acceptance_result=%s", task_id, acceptance_result)
     except Exception as exc:  # noqa: BLE001
         logger.error("task execution failed task_id=%s error=%s", task_id, exc)
     finally:
@@ -207,6 +249,11 @@ def build_parser() -> argparse.ArgumentParser:
         type=float,
         default=float(os.environ.get("POLL_INTERVAL", "5")),
         help="Seconds to wait between empty polls or poll errors.",
+    )
+    parser.add_argument(
+        "--capabilities",
+        default=os.environ.get("WORKER_CAPABILITIES", "{}"),
+        help='JSON capabilities advertised to the orchestrator, e.g. \'{"international":true,"cloudflare":true}\'',
     )
 
     subparsers = parser.add_subparsers(dest="command", required=True)
