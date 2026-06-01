@@ -73,6 +73,14 @@ class TaskPollResponse(BaseModel):
     task: TaskResponse | None
 
 
+class HeartbeatRequest(BaseModel):
+    agent_id: UUID
+
+
+class HeartbeatResponse(BaseModel):
+    lease_expires_at: datetime
+
+
 def database_url() -> str:
     url = os.environ.get(DATABASE_URL_ENV)
     if not url:
@@ -100,6 +108,21 @@ def ensure_agent_exists(conn: psycopg.Connection, agent_id: UUID) -> dict[str, A
 
 def to_task_response(row: dict[str, Any]) -> TaskResponse:
     return TaskResponse(**row)
+
+
+def current_attempt_for_task(conn: psycopg.Connection, task_id: UUID, agent_id: UUID):
+    return conn.execute(
+        """
+        SELECT *
+        FROM task_attempts
+        WHERE task_id = %s
+          AND agent_id = %s
+          AND status IN ('leased', 'running')
+        ORDER BY attempt_no DESC
+        LIMIT 1
+        """,
+        (task_id, agent_id),
+    ).fetchone()
 
 
 app = FastAPI(
@@ -269,3 +292,76 @@ def poll_task(
             (task["id"], task["attempt_id"], request.agent_id),
         )
     return TaskPollResponse(task=to_task_response(task))
+
+
+@app.post("/tasks/{task_id}/heartbeat", response_model=HeartbeatResponse)
+def heartbeat_task(
+    task_id: UUID,
+    request: HeartbeatRequest,
+    conn: psycopg.Connection = Depends(db_connection),
+) -> HeartbeatResponse:
+    ensure_agent_exists(conn, request.agent_id)
+    with conn.transaction():
+        task = conn.execute(
+            """
+            UPDATE tasks
+            SET
+                status = CASE WHEN status = 'leased' THEN 'running' ELSE status END,
+                lease_expires_at = now() + (%(lease_seconds)s || ' seconds')::interval,
+                updated_at = now()
+            WHERE id = %(task_id)s
+              AND lease_owner = %(agent_id)s
+              AND status IN ('leased', 'running')
+            RETURNING lease_expires_at, status
+            """,
+            {
+                "task_id": task_id,
+                "agent_id": request.agent_id,
+                "lease_seconds": LEASE_SECONDS,
+            },
+        ).fetchone()
+        if not task:
+            raise HTTPException(
+                status_code=status.HTTP_404_NOT_FOUND,
+                detail="Active leased task not found for this agent.",
+            )
+
+        attempt = current_attempt_for_task(conn, task_id, request.agent_id)
+        if not attempt:
+            raise HTTPException(
+                status_code=status.HTTP_409_CONFLICT,
+                detail="Active attempt not found for this task lease.",
+            )
+
+        conn.execute(
+            """
+            UPDATE task_attempts
+            SET
+                status = CASE WHEN status = 'leased' THEN 'running' ELSE status END,
+                lease_expires_at = %(lease_expires_at)s,
+                heartbeat_at = now(),
+                started_at = COALESCE(started_at, now()),
+                updated_at = now()
+            WHERE id = %(attempt_id)s
+            """,
+            {
+                "attempt_id": attempt["id"],
+                "lease_expires_at": task["lease_expires_at"],
+            },
+        )
+        conn.execute(
+            """
+            UPDATE agents
+            SET last_heartbeat_at = now(), updated_at = now()
+            WHERE id = %s
+            """,
+            (request.agent_id,),
+        )
+        conn.execute(
+            """
+            INSERT INTO events (task_id, attempt_id, agent_id, event_type, message, level)
+            VALUES (%s, %s, %s, 'task.heartbeat', 'Task lease heartbeat received.', 'debug')
+            """,
+            (task_id, attempt["id"], request.agent_id),
+        )
+    return HeartbeatResponse(lease_expires_at=task["lease_expires_at"])
