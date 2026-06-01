@@ -128,20 +128,28 @@ async function connectBedroom(
           }));
           status = 'in_session_idle';
 
+          // Resolve conference_url to absolute WS URL if Gateway sent a relative path
+          const gatewayBase = cfg.gatewayUrl.replace(/^http/, 'ws').replace(/\/$/, '');
+          const conferenceUrl = invite.conference_url.startsWith('/')
+            ? `${gatewayBase}${invite.conference_url}`
+            : invite.conference_url;
+          const resolvedInvite = { ...invite, conference_url: conferenceUrl };
+
           // Run conference room async — block further invites until done
           void (async () => {
             try {
-              await runConferenceRoom(invite, agentId, cfg, api, log);
+              await runConferenceRoom(resolvedInvite, agentId, cfg, api, log);
             } catch (err) {
               log.error('conference error: %s', (err as Error).message);
             } finally {
               status = 'online_idle';
               log.info('returned to bedroom online_idle');
+              // Use session_leave (handled by Gateway) to reset agent status
               if (ws.readyState === WebSocket.OPEN) {
                 ws.send(JSON.stringify({
-                  type: 'status_update',
+                  type: 'session_leave',
+                  session_id: invite.session_id,
                   agent_id: agentId,
-                  status: 'online_idle',
                 }));
               }
             }
