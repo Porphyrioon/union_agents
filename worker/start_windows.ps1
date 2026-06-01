@@ -19,6 +19,6 @@ if ($OrchestratorUrl) { $ArgsList += @("--orchestrator-url", $OrchestratorUrl) }
 if ($AgentType) { $ArgsList += @("--agent-type", $AgentType) }
 if ($Name) { $ArgsList += @("--name", $Name) }
 if ($WorkspaceRoot) { $ArgsList += @("--workspace-root", $WorkspaceRoot) }
-$ArgsList += @("--max-concurrency", "$MaxConcurrency", "register")
+$ArgsList += @("--max-concurrency", "$MaxConcurrency", "run")
 
 & $Python (Join-Path $ProjectRoot "worker\worker_cli.py") @ArgsList

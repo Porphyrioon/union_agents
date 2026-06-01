@@ -23,6 +23,6 @@ fi
 if [[ -n "${WORKSPACE_ROOT:-}" ]]; then
   args+=(--workspace-root "$WORKSPACE_ROOT")
 fi
-args+=(--max-concurrency "${MAX_CONCURRENCY:-1}" register)
+args+=(--max-concurrency "${MAX_CONCURRENCY:-1}" run)
 
 exec "$PYTHON" "$PROJECT_ROOT/worker/worker_cli.py" "${args[@]}"
