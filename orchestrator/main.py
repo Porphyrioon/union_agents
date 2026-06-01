@@ -13,6 +13,7 @@ from pydantic import BaseModel, Field
 
 
 DATABASE_URL_ENV = "DATABASE_URL"
+LEASE_SECONDS = 90
 
 
 class HealthResponse(BaseModel):
@@ -40,6 +41,38 @@ class AgentRegisterResponse(BaseModel):
     agent_id: UUID
 
 
+class TaskPollRequest(BaseModel):
+    agent_id: UUID
+
+
+class TaskResponse(BaseModel):
+    id: UUID
+    parent_task_id: UUID | None
+    title: str
+    description: str
+    task_type: str
+    status: str
+    priority: int
+    dependencies: list[Any]
+    required_capabilities: dict[str, Any]
+    acceptance_check: dict[str, Any]
+    payload: dict[str, Any]
+    max_attempts: int
+    lease_owner: UUID | None
+    lease_expires_at: datetime | None
+    blocked_until: datetime | None
+    created_by: str
+    created_at: datetime
+    updated_at: datetime
+    finished_at: datetime | None
+    attempt_id: UUID | None = None
+    attempt_no: int | None = None
+
+
+class TaskPollResponse(BaseModel):
+    task: TaskResponse | None
+
+
 def database_url() -> str:
     url = os.environ.get(DATABASE_URL_ENV)
     if not url:
@@ -53,6 +86,20 @@ def database_url() -> str:
 def db_connection(url: str = Depends(database_url)):
     with psycopg.connect(url, row_factory=dict_row) as conn:
         yield conn
+
+
+def ensure_agent_exists(conn: psycopg.Connection, agent_id: UUID) -> dict[str, Any]:
+    agent = conn.execute(
+        "SELECT * FROM agents WHERE id = %s AND status <> 'disabled'",
+        (agent_id,),
+    ).fetchone()
+    if not agent:
+        raise HTTPException(status_code=status.HTTP_404_NOT_FOUND, detail="Agent not found.")
+    return agent
+
+
+def to_task_response(row: dict[str, Any]) -> TaskResponse:
+    return TaskResponse(**row)
 
 
 app = FastAPI(
@@ -145,3 +192,80 @@ def register_agent(
     ).fetchone()
     conn.commit()
     return AgentRegisterResponse(agent_id=row["id"])
+
+
+@app.post("/tasks/poll", response_model=TaskPollResponse)
+def poll_task(
+    request: TaskPollRequest,
+    conn: psycopg.Connection = Depends(db_connection),
+) -> TaskPollResponse:
+    agent = ensure_agent_exists(conn, request.agent_id)
+    with conn.transaction():
+        task = conn.execute(
+            """
+            WITH ready_task AS (
+                SELECT t.id
+                FROM tasks t
+                WHERE t.status = 'queued'
+                  AND %(agent_capabilities)s::jsonb @> t.required_capabilities
+                  AND NOT EXISTS (
+                      SELECT 1
+                      FROM jsonb_array_elements_text(t.dependencies) AS dep(task_id)
+                      JOIN tasks dep_task ON dep_task.id = dep.task_id::uuid
+                      WHERE dep_task.status <> 'done'
+                  )
+                ORDER BY t.priority ASC, t.created_at ASC
+                FOR UPDATE SKIP LOCKED
+                LIMIT 1
+            ),
+            attempt AS (
+                INSERT INTO task_attempts (
+                    task_id,
+                    attempt_no,
+                    agent_id,
+                    lease_expires_at,
+                    heartbeat_at,
+                    status
+                )
+                SELECT
+                    ready_task.id,
+                    COALESCE(
+                        (SELECT max(attempt_no) + 1 FROM task_attempts WHERE task_id = ready_task.id),
+                        1
+                    ),
+                    %(agent_id)s,
+                    now() + (%(lease_seconds)s || ' seconds')::interval,
+                    now(),
+                    'leased'
+                FROM ready_task
+                RETURNING id AS attempt_id, task_id, attempt_no
+            )
+            UPDATE tasks t
+            SET
+                status = 'leased',
+                lease_owner = %(agent_id)s,
+                lease_expires_at = now() + (%(lease_seconds)s || ' seconds')::interval,
+                updated_at = now()
+            FROM attempt
+            WHERE t.id = attempt.task_id
+            RETURNING
+                t.*,
+                attempt.attempt_id,
+                attempt.attempt_no
+            """,
+            {
+                "agent_id": request.agent_id,
+                "agent_capabilities": Jsonb(agent["capabilities"] or {}),
+                "lease_seconds": LEASE_SECONDS,
+            },
+        ).fetchone()
+        if not task:
+            return TaskPollResponse(task=None)
+        conn.execute(
+            """
+            INSERT INTO events (task_id, attempt_id, agent_id, event_type, message, level)
+            VALUES (%s, %s, %s, 'task.leased', 'Task leased by worker.', 'info')
+            """,
+            (task["id"], task["attempt_id"], request.agent_id),
+        )
+    return TaskPollResponse(task=to_task_response(task))
