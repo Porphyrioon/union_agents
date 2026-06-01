@@ -1,0 +1,12 @@
+[project]
+name = "unionagents"
+version = "0.1.0"
+description = "MVP orchestrator for the Union multi-agent automation system."
+requires-python = ">=3.11"
+dependencies = [
+    "fastapi>=0.111.0",
+    "uvicorn[standard]>=0.30.0",
+]
+
+[tool.uvicorn]
+factory = false
