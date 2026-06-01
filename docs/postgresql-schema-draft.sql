@@ -57,7 +57,6 @@ CREATE TABLE tasks (
     acceptance_check jsonb NOT NULL DEFAULT '{}'::jsonb,
     payload jsonb NOT NULL DEFAULT '{}'::jsonb,
     max_attempts integer NOT NULL DEFAULT 3 CHECK (max_attempts > 0),
-    attempt_count integer NOT NULL DEFAULT 0 CHECK (attempt_count >= 0),
     lease_owner uuid REFERENCES agents(id) ON DELETE SET NULL,
     lease_expires_at timestamptz,
     blocked_until timestamptz,
@@ -80,7 +79,6 @@ CREATE TABLE task_attempts (
     task_id uuid NOT NULL REFERENCES tasks(id) ON DELETE CASCADE,
     attempt_no integer NOT NULL CHECK (attempt_no > 0),
     agent_id uuid REFERENCES agents(id) ON DELETE SET NULL,
-    lease_owner uuid REFERENCES agents(id) ON DELETE SET NULL,
     lease_expires_at timestamptz,
     heartbeat_at timestamptz,
     started_at timestamptz,
@@ -144,6 +142,7 @@ CREATE TABLE events (
     agent_id uuid REFERENCES agents(id) ON DELETE SET NULL,
     event_type text NOT NULL,
     message text NOT NULL DEFAULT '',
+    level text NOT NULL DEFAULT 'info' CHECK (level IN ('debug', 'info', 'warn', 'error')),
     payload jsonb NOT NULL DEFAULT '{}'::jsonb,
     created_at timestamptz NOT NULL DEFAULT now()
 );
@@ -165,4 +164,3 @@ CREATE INDEX idx_artifacts_task ON artifacts(task_id, created_at);
 CREATE INDEX idx_artifacts_attempt ON artifacts(attempt_id);
 CREATE INDEX idx_events_task_created ON events(task_id, created_at);
 CREATE INDEX idx_events_attempt_created ON events(attempt_id, created_at);
-
