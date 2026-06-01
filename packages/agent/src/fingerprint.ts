@@ -41,8 +41,14 @@ export function collectFingerprint(workspaceRoot: string): Fingerprint {
     'list_dir', 'run_command', 'search_files', 'create_dir',
   ];
 
+  const osMap: Record<string, string> = {
+    win32: 'windows',
+    linux: 'linux',
+    darwin: 'darwin',
+  };
+
   return {
-    os: platform,
+    os: osMap[platform] || 'unknown',
     shell,
     python_version: pythonVersion,
     available_commands: availableCommands,
