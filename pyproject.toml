@@ -13,4 +13,4 @@ dependencies = [
 factory = false
 
 [tool.setuptools.packages.find]
-include = ["orchestrator*"]
+include = ["orchestrator*", "worker*"]
