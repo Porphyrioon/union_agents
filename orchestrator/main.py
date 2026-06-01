@@ -92,6 +92,20 @@ class StatusResponse(BaseModel):
     status: str
 
 
+class FailTaskRequest(BaseModel):
+    agent_id: UUID
+    error_type: Literal[
+        "blocked_auth",
+        "blocked_rate_limit",
+        "blocked_env",
+        "blocked_permission",
+        "retryable",
+        "unrecoverable",
+    ]
+    error_message: str = ""
+    blocked_until: datetime | None = None
+
+
 def database_url() -> str:
     url = os.environ.get(DATABASE_URL_ENV)
     if not url:
@@ -154,6 +168,19 @@ def status_from_acceptance(
     if acceptance_result == "needs_review":
         return "needs_review"
     if attempts < max_attempts:
+        return "failed_retryable"
+    return "failed_final"
+
+
+def status_from_error(error_type: str, attempts: int, max_attempts: int) -> str:
+    if error_type in {
+        "blocked_auth",
+        "blocked_rate_limit",
+        "blocked_env",
+        "blocked_permission",
+    }:
+        return error_type
+    if error_type == "retryable" and attempts < max_attempts:
         return "failed_retryable"
     return "failed_final"
 
@@ -495,6 +522,115 @@ def complete_task(
                         "status": next_status,
                         "acceptance_result": request.acceptance_result,
                         "artifact_uris": request.artifact_uris,
+                    }
+                ),
+            ),
+        )
+    return StatusResponse(status=next_status)
+
+
+@app.post("/tasks/{task_id}/fail", response_model=StatusResponse)
+def fail_task(
+    task_id: UUID,
+    request: FailTaskRequest,
+    conn: psycopg.Connection = Depends(db_connection),
+) -> StatusResponse:
+    ensure_agent_exists(conn, request.agent_id)
+    if request.error_type == "blocked_rate_limit" and not request.blocked_until:
+        raise HTTPException(
+            status_code=status.HTTP_422_UNPROCESSABLE_ENTITY,
+            detail="blocked_until is required for blocked_rate_limit.",
+        )
+
+    with conn.transaction():
+        task = conn.execute(
+            """
+            SELECT *
+            FROM tasks
+            WHERE id = %s
+              AND lease_owner = %s
+              AND status IN ('leased', 'running')
+            FOR UPDATE
+            """,
+            (task_id, request.agent_id),
+        ).fetchone()
+        if not task:
+            raise HTTPException(
+                status_code=status.HTTP_404_NOT_FOUND,
+                detail="Active leased task not found for this agent.",
+            )
+
+        attempt = current_attempt_for_task(conn, task_id, request.agent_id)
+        if not attempt:
+            raise HTTPException(
+                status_code=status.HTTP_409_CONFLICT,
+                detail="Active attempt not found for this task lease.",
+            )
+
+        next_status = status_from_error(
+            request.error_type,
+            attempts_used(conn, task_id),
+            task["max_attempts"],
+        )
+        blocked_until = request.blocked_until if next_status == "blocked_rate_limit" else None
+
+        conn.execute(
+            """
+            UPDATE task_attempts
+            SET
+                status = %(status)s,
+                finished_at = now(),
+                error_type = %(error_type)s,
+                error_message = %(error_message)s,
+                blocked_until = %(blocked_until)s,
+                updated_at = now()
+            WHERE id = %(attempt_id)s
+            """,
+            {
+                "status": next_status,
+                "error_type": request.error_type,
+                "error_message": request.error_message,
+                "blocked_until": blocked_until,
+                "attempt_id": attempt["id"],
+            },
+        )
+        conn.execute(
+            """
+            UPDATE tasks
+            SET
+                status = %(status)s,
+                lease_owner = NULL,
+                lease_expires_at = NULL,
+                blocked_until = %(blocked_until)s,
+                finished_at = CASE
+                    WHEN %(status)s = 'failed_final' THEN now()
+                    ELSE finished_at
+                END,
+                updated_at = now()
+            WHERE id = %(task_id)s
+            """,
+            {
+                "status": next_status,
+                "blocked_until": blocked_until,
+                "task_id": task_id,
+            },
+        )
+        conn.execute(
+            """
+            INSERT INTO events (task_id, attempt_id, agent_id, event_type, message, level, payload)
+            VALUES (%s, %s, %s, 'task.fail', %s, %s, %s)
+            """,
+            (
+                task_id,
+                attempt["id"],
+                request.agent_id,
+                request.error_message,
+                "error" if next_status == "failed_final" else "warn",
+                Jsonb(
+                    {
+                        "status": next_status,
+                        "error_type": request.error_type,
+                        "blocked_until": blocked_until.isoformat() if blocked_until else None,
                     }
                 ),
             ),
