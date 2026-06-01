@@ -49,22 +49,43 @@ export async function runConferenceRoom(
       }));
     });
 
+    let sessionContext: Record<string, unknown> = {};
+
+    const sessionSend = (payload: Record<string, unknown>) => {
+      if (!closed && ws.readyState === WebSocket.OPEN) {
+        ws.send(JSON.stringify({ session_id, agent_id: agentId, ...payload }));
+      }
+    };
+
     ws.on('message', (data: WebSocket.RawData) => {
       let msg: Record<string, unknown>;
       try { msg = JSON.parse(data.toString()) as Record<string, unknown>; }
       catch { return; }
 
       switch (msg['type'] as string) {
+        case 'session_ready':
+          log.info('conference ready session_id=%s — waiting for tasks', session_id);
+          break;
+
+        case 'session_join':
+          log.info('agent joined: %s (role=%s)',
+            msg['agent_name'] ?? msg['agent_id'], msg['role'] ?? 'participant');
+          break;
+
         case 'context_snapshot':
-          // Absorb session context — informs the agent of current state
-          log.info('context_snapshot: %s',
-            JSON.stringify(msg['summary'] ?? '').slice(0, 120));
+          // Store session context — informs the agent of current state and decisions
+          sessionContext = msg as Record<string, unknown>;
+          log.info('context_snapshot goal=%s decisions=%d tasks=%d',
+            String(msg['goal'] ?? '').slice(0, 60),
+            Array.isArray(msg['decisions']) ? msg['decisions'].length : 0,
+            Array.isArray(msg['tasks']) ? msg['tasks'].length : 0);
           break;
 
         case 'session_message':
-          // Hub narration or coordination message — log it; no execution required
-          log.info('[hub] %s: %s',
-            msg['from'] ?? 'hub', String(msg['content'] ?? '').slice(0, 120));
+          log.info('[hub→%s] %s: %s',
+            cfg.agentName,
+            msg['from'] ?? 'hub',
+            String(msg['content'] ?? '').slice(0, 120));
           break;
 
         case 'task_assigned': {
@@ -73,22 +94,22 @@ export async function runConferenceRoom(
 
           void (async () => {
             try {
-              // Lease task from orchestrator (Hub created it before sending task_assigned)
               const task = await api.poll(agentId);
               if (!task) {
                 log.warn('poll returned null after task_assigned signal');
-                if (!closed && ws.readyState === WebSocket.OPEN) {
-                  ws.send(JSON.stringify({
-                    type: 'blocker',
-                    session_id,
-                    agent_id: agentId,
-                    reason: 'task_not_found',
-                  }));
-                }
+                sessionSend({ type: 'blocker', reason: 'task_not_found' });
                 return;
               }
 
               log.info('executing task_id=%s title=%s', task.id, task.title);
+
+              // Signal running to session channel (dual-write: real-time progress)
+              sessionSend({
+                type: 'task_progress',
+                task_id: task.id,
+                status: 'running',
+                message: `Starting: ${task.title}`,
+              });
 
               if (cfg.agentType === 'codex') {
                 await codexAgentSession(task, agentId, cfg, api);
@@ -96,28 +117,18 @@ export async function runConferenceRoom(
                 await agentSession(task, agentId, cfg, api);
               }
 
-              // Broadcast completion to session channel
-              if (!closed && ws.readyState === WebSocket.OPEN) {
-                ws.send(JSON.stringify({
-                  type: 'task_complete',
-                  session_id,
-                  agent_id: agentId,
-                  task_id: task.id,
-                  summary: `Task ${task.id} completed`,
-                }));
-              }
-              log.info('task_id=%s done — result in /tasks + session channel', task.id);
+              // Task persisted to /tasks by agentSession; also broadcast to session WS
+              sessionSend({
+                type: 'task_complete',
+                task_id: task.id,
+                summary: task.title,
+                artifacts: [],
+              });
+              log.info('task_id=%s done — persisted to /tasks + broadcast to session', task.id);
 
             } catch (err) {
               log.error('task execution failed: %s', (err as Error).message);
-              if (!closed && ws.readyState === WebSocket.OPEN) {
-                ws.send(JSON.stringify({
-                  type: 'blocker',
-                  session_id,
-                  agent_id: agentId,
-                  reason: (err as Error).message,
-                }));
-              }
+              sessionSend({ type: 'blocker', reason: (err as Error).message });
             }
           })();
           break;
@@ -127,6 +138,7 @@ export async function runConferenceRoom(
           const outcome = (msg['outcome'] as string) ?? 'unknown';
           const summary = (msg['summary'] as string) ?? '';
           log.info('session_done outcome=%s summary=%s', outcome, summary.slice(0, 80));
+          void sessionContext; // retain reference (used for future context-aware replies)
           finish();
           break;
         }
