@@ -12,5 +12,6 @@ export interface AgentConfig {
   apiKey: string;
   apiBase: string;
   codexCommand: string;
-  skill: string;  // path to SKILL.md, empty string = no skill loaded
+  skill: string;      // path to SKILL.md, empty string = no skill loaded
+  gatewayUrl: string; // Gateway WS base URL for standby mode, e.g. ws://host:8001
 }

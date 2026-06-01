@@ -4,6 +4,7 @@ import * as os from 'os';
 import { collectFingerprint } from './fingerprint';
 import { OrchestratorApi } from './api';
 import { runPollLoop } from './poll';
+import { runBedroomLoop } from './bedroom';
 import { makeLogger } from './logger';
 import type { AgentConfig } from './config';
 
@@ -35,6 +36,8 @@ program
     process.env['MAX_TURNS_PER_TASK'] ?? '30')
   .option('--heartbeat-interval <sec>',         'Heartbeat interval in seconds',
     process.env['HEARTBEAT_INTERVAL'] ?? '30')
+  .option('--gateway-url <url>',                'Gateway WebSocket base URL for standby mode',
+    process.env['GATEWAY_URL'] ?? '')
   .option('--skill <path>',                     'Path to SKILL.md file to load as hub/role override',
     process.env['UA_SKILL'] ?? '')
   .option('--model <model>',                    'DeepSeek model name',
@@ -53,20 +56,21 @@ program
       ? ''
       : rawModel;
 
-    if (mode !== 'agent') {
-      log.error('unsupported mode=%s; expected mode=agent', mode);
+    if (mode !== 'agent' && mode !== 'standby') {
+      log.error('unsupported mode=%s; expected agent or standby', mode);
       process.exit(1);
     }
 
     const apiKey = process.env['DEEPSEEK_API_KEY'] ?? '';
-    if (agentType !== 'codex' && !apiKey) {
+    // standby mode does not call DeepSeek directly — skip API key check
+    if (mode !== 'standby' && agentType !== 'codex' && !apiKey) {
       log.error('DEEPSEEK_API_KEY environment variable is required');
       process.exit(1);
     }
 
     // Security: enforce official DeepSeek API only — no OpenRouter or proxies
     const apiBase = opts['apiBase'] as string;
-    if (agentType !== 'codex' && !apiBase.includes('api.deepseek.com')) {
+    if (mode !== 'standby' && agentType !== 'codex' && !apiBase.includes('api.deepseek.com')) {
       log.error('Only the official DeepSeek API (api.deepseek.com) is permitted. Got: %s', apiBase);
       process.exit(1);
     }
@@ -86,6 +90,8 @@ program
       apiBase,
       codexCommand:      opts['codexCommand'] as string,
       skill:             opts['skill'] as string,
+      gatewayUrl:        (opts['gatewayUrl'] as string) ||
+                         (opts['orchestratorUrl'] as string).replace(':8000', ':8001'),
     };
 
     log.info('collecting fingerprint...');
@@ -106,7 +112,19 @@ program
     log.info('registered: agent_id=%s', agentId);
     console.log(`[agent] registered: agent_id=${agentId}`);
 
-    await runPollLoop(agentId, cfg, api);
+    if (mode === 'standby') {
+      // Build capabilities from fingerprint + agent type
+      const capabilities: Record<string, unknown> = {
+        agent: cfg.agentType,
+        ...(cfg.agentType === 'reasonix' ? { coding: true, reasoning: true } : {}),
+        ...(cfg.agentType === 'codex'    ? { coding: true, codex: true }     : {}),
+        ...fp.tools.reduce((acc, t) => ({ ...acc, [t]: true }), {} as Record<string, unknown>),
+      };
+      log.info('standby gateway=%s capabilities=%s', cfg.gatewayUrl, JSON.stringify(capabilities));
+      await runBedroomLoop(agentId, capabilities, cfg, api);
+    } else {
+      await runPollLoop(agentId, cfg, api);
+    }
   });
 
 program.parseAsync(process.argv).catch(err => {

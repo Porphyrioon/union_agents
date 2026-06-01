@@ -1,0 +1,182 @@
+import WebSocket from 'ws';
+import { AgentConfig } from './config';
+import { OrchestratorApi } from './api';
+import { makeLogger } from './logger';
+import { runConferenceRoom, SessionInvite } from './conference';
+
+type BedroomStatus = 'online_idle' | 'summoned' | 'in_session_idle' | 'running' | 'draining';
+
+export async function runBedroomLoop(
+  agentId: string,
+  capabilities: Record<string, unknown>,
+  cfg: AgentConfig,
+  api: OrchestratorApi,
+): Promise<void> {
+  const log = makeLogger('bedroom');
+  let stopping = false;
+
+  process.once('SIGINT', () => { stopping = true; });
+  process.once('SIGTERM', () => { stopping = true; });
+
+  // Derive bedroom WS URL: replace http(s) with ws(s), connect to /ws/agents/{id}
+  const base = cfg.gatewayUrl.replace(/^http/, 'ws');
+  const wsUrl = `${base}/ws/agents/${agentId}`;
+
+  log.info('standby mode agent_id=%s ws=%s', agentId, wsUrl);
+
+  while (!stopping) {
+    try {
+      await connectBedroom(wsUrl, agentId, capabilities, cfg, api, log, () => stopping);
+    } catch (err) {
+      if (stopping) break;
+      log.warn('bedroom disconnected: %s — reconnecting in 5s', (err as Error).message);
+      await sleep(5000);
+    }
+  }
+
+  log.info('bedroom loop stopped');
+}
+
+async function connectBedroom(
+  wsUrl: string,
+  agentId: string,
+  capabilities: Record<string, unknown>,
+  cfg: AgentConfig,
+  api: OrchestratorApi,
+  log: ReturnType<typeof makeLogger>,
+  isStopping: () => boolean,
+): Promise<void> {
+  return new Promise((resolve, reject) => {
+    const ws = new WebSocket(wsUrl);
+    let status: BedroomStatus = 'online_idle';
+    let pingTimer: ReturnType<typeof setInterval> | null = null;
+
+    const cleanup = (err?: Error) => {
+      if (pingTimer) clearInterval(pingTimer);
+      try { ws.terminate(); } catch { /* ignore */ }
+      if (err) reject(err);
+      else resolve();
+    };
+
+    ws.on('open', () => {
+      log.info('bedroom ws connected');
+      ws.send(JSON.stringify({
+        type: 'identify',
+        agent_id: agentId,
+        agent_name: cfg.agentName,
+        agent_type: cfg.agentType,
+        capabilities,
+        status: 'online_idle',
+      }));
+    });
+
+    ws.on('message', (data: WebSocket.RawData) => {
+      let msg: Record<string, unknown>;
+      try { msg = JSON.parse(data.toString()) as Record<string, unknown>; }
+      catch { return; }
+
+      switch (msg['type'] as string) {
+        case 'gateway_ready':
+          log.info('gateway ready — standing by (ping every 30s)');
+          pingTimer = setInterval(() => {
+            if (ws.readyState === WebSocket.OPEN) {
+              ws.send(JSON.stringify({ type: 'ping' }));
+            }
+          }, 30_000);
+          break;
+
+        case 'pong':
+          break;
+
+        case 'session_invite': {
+          const invite = msg as unknown as SessionInvite;
+          log.info('session_invite session_id=%s role=%s goal=%s',
+            invite.session_id, invite.role, (invite.goal ?? '').slice(0, 60));
+
+          if (status !== 'online_idle') {
+            log.warn('busy (status=%s) — declining session_id=%s', status, invite.session_id);
+            ws.send(JSON.stringify({
+              type: 'session_decline',
+              session_id: invite.session_id,
+              agent_id: agentId,
+              reason: 'busy',
+            }));
+            break;
+          }
+
+          // Capability check (Gateway already filters, this is a safety net)
+          const required = (invite.required_capabilities ?? {}) as Record<string, unknown>;
+          if (!matchCapabilities(capabilities, required)) {
+            log.warn('capability_mismatch — declining session_id=%s', invite.session_id);
+            ws.send(JSON.stringify({
+              type: 'session_decline',
+              session_id: invite.session_id,
+              agent_id: agentId,
+              reason: 'capability_mismatch',
+            }));
+            break;
+          }
+
+          // Accept
+          status = 'summoned';
+          ws.send(JSON.stringify({
+            type: 'session_join',
+            session_id: invite.session_id,
+            agent_id: agentId,
+            agent_name: cfg.agentName,
+            role: invite.role,
+          }));
+          status = 'in_session_idle';
+
+          // Run conference room async — block further invites until done
+          void (async () => {
+            try {
+              await runConferenceRoom(invite, agentId, cfg, api, log);
+            } catch (err) {
+              log.error('conference error: %s', (err as Error).message);
+            } finally {
+              status = 'online_idle';
+              log.info('returned to bedroom online_idle');
+              if (ws.readyState === WebSocket.OPEN) {
+                ws.send(JSON.stringify({
+                  type: 'status_update',
+                  agent_id: agentId,
+                  status: 'online_idle',
+                }));
+              }
+            }
+          })();
+          break;
+        }
+
+        default:
+          log.warn('bedroom: unknown msg type=%s', msg['type']);
+      }
+    });
+
+    ws.on('error', (err: Error) => {
+      log.error('ws error: %s', err.message);
+      cleanup(err);
+    });
+
+    ws.on('close', () => {
+      if (pingTimer) clearInterval(pingTimer);
+      if (isStopping()) resolve();
+      else reject(new Error('bedroom ws closed unexpectedly'));
+    });
+  });
+}
+
+function matchCapabilities(
+  agentCaps: Record<string, unknown>,
+  required: Record<string, unknown>,
+): boolean {
+  for (const [k, v] of Object.entries(required)) {
+    if (agentCaps[k] !== v) return false;
+  }
+  return true;
+}
+
+function sleep(ms: number): Promise<void> {
+  return new Promise(resolve => setTimeout(resolve, ms));
+}
