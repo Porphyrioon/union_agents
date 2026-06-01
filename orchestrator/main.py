@@ -106,6 +106,27 @@ class FailTaskRequest(BaseModel):
     blocked_until: datetime | None = None
 
 
+class ArtifactCreateRequest(BaseModel):
+    task_id: UUID
+    attempt_id: UUID | None = None
+    artifact_type: Literal[
+        "patch",
+        "log",
+        "test_result",
+        "screenshot",
+        "report",
+        "workspace_snapshot",
+        "other",
+    ]
+    uri: str
+    sha256: str | None = None
+    metadata: dict[str, Any] = Field(default_factory=dict)
+
+
+class ArtifactCreateResponse(BaseModel):
+    artifact_id: UUID
+
+
 def database_url() -> str:
     url = os.environ.get(DATABASE_URL_ENV)
     if not url:
@@ -636,3 +657,69 @@ def fail_task(
             ),
         )
     return StatusResponse(status=next_status)
+
+
+@app.post("/artifacts", response_model=ArtifactCreateResponse)
+def create_artifact(
+    request: ArtifactCreateRequest,
+    conn: psycopg.Connection = Depends(db_connection),
+) -> ArtifactCreateResponse:
+    with conn.transaction():
+        task = conn.execute(
+            "SELECT id FROM tasks WHERE id = %s",
+            (request.task_id,),
+        ).fetchone()
+        if not task:
+            raise HTTPException(status_code=status.HTTP_404_NOT_FOUND, detail="Task not found.")
+
+        if request.attempt_id:
+            attempt = conn.execute(
+                """
+                SELECT id
+                FROM task_attempts
+                WHERE id = %s
+                  AND task_id = %s
+                """,
+                (request.attempt_id, request.task_id),
+            ).fetchone()
+            if not attempt:
+                raise HTTPException(
+                    status_code=status.HTTP_404_NOT_FOUND,
+                    detail="Attempt not found for this task.",
+                )
+
+        row = conn.execute(
+            """
+            INSERT INTO artifacts (
+                task_id,
+                attempt_id,
+                artifact_type,
+                uri,
+                sha256,
+                metadata
+            )
+            VALUES (%s, %s, %s, %s, %s, %s)
+            RETURNING id
+            """,
+            (
+                request.task_id,
+                request.attempt_id,
+                request.artifact_type,
+                request.uri,
+                request.sha256,
+                Jsonb(request.metadata),
+            ),
+        ).fetchone()
+        conn.execute(
+            """
+            INSERT INTO events (task_id, attempt_id, event_type, message, level, payload)
+            VALUES (%s, %s, 'artifact.created', %s, 'info', %s)
+            """,
+            (
+                request.task_id,
+                request.attempt_id,
+                f"Artifact created: {request.artifact_type}",
+                Jsonb({"artifact_id": str(row["id"]), "uri": request.uri}),
+            ),
+        )
+    return ArtifactCreateResponse(artifact_id=row["id"])
