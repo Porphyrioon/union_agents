@@ -61,6 +61,7 @@ class LauncherControlMessage(BaseModel):
 
 
 class LauncherEvent(BaseModel):
+    model_config = {"extra": "allow"}
     msg_id: str = Field(default_factory=lambda: str(uuid4()))
     type: Literal["spawned", "stdout", "stderr", "exit", "status", "error", "register"]
     session_id: str = ""
@@ -70,7 +71,8 @@ class LauncherEvent(BaseModel):
     running: bool | None = None
     uptime_seconds: int | None = None
     message: str | None = None
-    agents: list[dict[str, Any]] = Field(default_factory=list)  # for register type
+    display_name: str | None = None
+    agents: list[dict[str, Any]] = Field(default_factory=list)
 
 
 class SessionCreateRequest(BaseModel):
@@ -750,21 +752,6 @@ async def get_session_events(
     return result
 
 
-@app.get("/machines")
-async def list_machines() -> list[dict[str, Any]]:
-    """Return all registered machines and their status."""
-    return list(machine_registry.values())
-
-
-@app.get("/machines/{machine_id}/agents")
-async def get_machine_agents(machine_id: str) -> list[dict[str, Any]]:
-    """Return agents registered under a specific machine."""
-    machine = machine_registry.get(machine_id)
-    if not machine:
-        raise HTTPException(status_code=status.HTTP_404_NOT_FOUND, detail="Machine not found")
-    return machine.get("agents", [])
-
-
 @app.post("/sessions/{session_id}/message", status_code=status.HTTP_202_ACCEPTED)
 async def send_session_message(session_id: str, request: SessionMessageRequest) -> dict[str, str]:
     message = {
@@ -886,9 +873,10 @@ async def launcher_ws(websocket: WebSocket, machine_id: str) -> None:
     launcher_connections[machine_id] = websocket
     machine_registry[machine_id] = {
         "machine_id": machine_id,
+        "display_name": machine_id,  # will be updated on register
         "status": "online",
+        "launcher_status": "connected",
         "agents": [],
-        "connected_at": datetime.now(timezone.utc).isoformat(),
     }
     try:
         async for raw_message in websocket.iter_text():
@@ -905,11 +893,22 @@ async def launcher_ws(websocket: WebSocket, machine_id: str) -> None:
                 )
                 continue
             if launcher_event.type == "register":
+                display_name = launcher_event.display_name or machine_id
                 machine_registry[machine_id].update({
-                    "status": launcher_event.data or "online",
+                    "status": "online",
+                    "display_name": display_name,
                     "agents": launcher_event.agents,
                 })
-                continue
+                # Sync into STATIC_MACHINES so machine_snapshot() sees the registered agents
+                if machine_id in STATIC_MACHINES:
+                    STATIC_MACHINES[machine_id]["displayName"] = display_name
+                    if launcher_event.agents:
+                        STATIC_MACHINES[machine_id]["agents"] = launcher_event.agents
+                logger.info(
+                    "launcher registered machine_id=%s display=%s agents=%d",
+                    machine_id, display_name, len(launcher_event.agents),
+                )
+                continue  # skip publish_event for register type
             await publish_event(launcher_event_to_agent_event(machine_id, launcher_event))
     except WebSocketDisconnect:
         pass
