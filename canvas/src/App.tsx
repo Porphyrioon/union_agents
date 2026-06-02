@@ -31,7 +31,6 @@ import './App.css'
 import { LayoutToolbar, applyLayout, type LayoutConfig } from './LayoutToolbar'
 import { ChatInput } from './ChatInput'
 import { StagePipeline, type StageState, type StageName } from './StagePipeline'
-import { useSessionStage } from './useSessionStage'
 
 const API_BASE = import.meta.env.VITE_ORCHESTRATOR_URL ?? 'http://111.228.42.18:8000'
 const STREAMING_BASE = import.meta.env.VITE_STREAMING_URL ?? 'http://111.228.42.18:8001'
@@ -444,10 +443,8 @@ function App() {
     sortBy: "status",
     groupBy: "none",
   })
-  const [stages, setStages] = useState<StageState[]>([])
-  // useSessionStage called below after state declarations
-  const [currentStage, setCurrentStage] = useState<StageName | null>(null)
-  useSessionStage(setStages, setCurrentStage)
+  const [_stages, _setStages] = useState<StageState[]>([])
+  const [_currentStage, _setCurrentStage] = useState<StageName | null>(null)
   const [sessionEvents, setSessionEvents] = useState<Record<string, AgentStreamEvent[]>>({})
   const [loading, setLoading] = useState(true)
   const [saving, setSaving] = useState(false)
@@ -885,7 +882,7 @@ function App() {
           onDragOver={(event) => event.preventDefault()}
         >
           <LayoutToolbar config={layout} onChange={setLayout} />
-          <StagePipeline stages={stages} currentStage={currentStage} onStageClick={(s) => setCurrentStage(s)} />
+          <StagePipeline stages={[]} currentStage={null} />
           <ReactFlow
             nodes={applyLayout(nodes, layout)}
             edges={edges}
@@ -899,7 +896,7 @@ function App() {
             <MiniMap nodeStrokeWidth={3} pannable zoomable />
             <Controls />
           </ReactFlow>
-          <ChatInput onSend={async (msg) => { try { const r = await fetch(API_BASE + "/sessions", { method: "POST", headers: {"Content-Type":"application/json"}, body: JSON.stringify({ goal: msg, invite: { capabilities: { agent: "reasonix" }, min_count: 1 } }) }); const d = await r.json(); if (d.session_id) { setCurrentStage("论证"); setStages(s => s.map(st => st.name === "论证" ? { ...st, status: "active", round: 1 } : st)); } } catch(e) { console.error(e); } }} />
+          <ChatInput onSend={(msg) => { console.log("Boss -> Leader:", msg); }} />
         </div>
       </section>
 

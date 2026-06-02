@@ -1,6 +1,7 @@
 import { AgentConfig } from './config';
 import { OrchestratorApi } from './api';
 import { agentSession } from './session';
+import { codexAgentSession } from './codex-session';
 import { makeLogger } from './logger';
 
 class Semaphore {
@@ -59,7 +60,11 @@ export async function runPollLoop(
 
     void (async () => {
       try {
-        await agentSession(task!, agentId, cfg, api);
+        if (cfg.agentType === 'codex') {
+          await codexAgentSession(task!, agentId, cfg, api);
+        } else {
+          await agentSession(task!, agentId, cfg, api);
+        }
       } catch (err) {
         log.error('session uncaught task_id=%s: %s', task!.id, (err as Error).message);
       } finally {

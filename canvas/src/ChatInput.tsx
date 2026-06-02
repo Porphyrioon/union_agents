@@ -24,7 +24,7 @@ export function ChatInput({ onSend, ***REMOVED***d, placeholder }: ChatInputProp
         value={value}
         onChange={(e) => setValue(e.target.value)}
         onKeyDown={(e) => e.key === 'Enter' && handleSend()}
-        placeholder={placeholder ?? '老板，今天想做什么？'}
+        placeholder={placeholder ?? '和 Leader 讨论...'}
         ***REMOVED***d={***REMOVED***d}
       />
       <button

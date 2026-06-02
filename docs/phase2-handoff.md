@@ -440,12 +440,12 @@ cancelled         → #6b7280 (深灰)
 |------|------|
 | 用途 | 小测试、单元测试补充、API 冒烟测试 |
 | 技能 | `omyopencode` — 非常强，测试编写质量高 |
-| 模型 | MiniMax 2.7（算力受限，不适合大型任务） |
+| 模型 | MiniMax 2.7 / MiniMax M3（算力受限，不适合大型任务，M3 为最新版本） |
 | 调用方式 | 发短 prompt，指定明确的测试边界 |
-| 限制 | 不要给复杂架构任务，MiniMax 2.7 撑不住 |
+| 限制 | 不要给复杂架构任务，MiniMax 2.7/M3 撑不住 |
 
 **适合甩给 OpenCode 的**：
-- "给 `dag.py` 的 `ready_task_ids` 补 3 个边界用例"
+- "给 `dag.py` 的 `ready_task_ids` 补 3 个边界用例"（MiniMax M3 更强，可适当放宽）
 - "验证 `POST /tasks` 缺少必填字段时返回 422"
 - "给 `acceptance.py` 写 file_exists glob 模式的测试"
 

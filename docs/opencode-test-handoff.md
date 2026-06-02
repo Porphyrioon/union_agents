@@ -3,7 +3,7 @@
 > 发往：OpenCode（MiniMax 2.7）  
 > 来自：Claude Code  
 > 日期：2026-06-01  
-> 模型：MiniMax 2.7 — 小测试、单测补充、API 冒烟
+> 模型：MiniMax 2.7 / MiniMax M3 — 小测试、单测补充、API 冒烟
 
 ---
 

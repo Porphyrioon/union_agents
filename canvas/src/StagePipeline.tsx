@@ -16,7 +16,6 @@ interface StagePipelineProps {
   stages: StageState[]
   currentStage: StageName | null
   onStageClick?: (stage: StageName) => void
-  onAdvance?: () => void
 }
 
 const stageColors: Record<string, string> = {
@@ -25,11 +24,15 @@ const stageColors: Record<string, string> = {
   done: '#22c55e',
 }
 
-export function StagePipeline({ stages, currentStage, onStageClick, onAdvance }: StagePipelineProps) {
+export function StagePipeline({ stages, currentStage, onStageClick }: StagePipelineProps) {
   const [expandedStage, setExpandedStage] = useState<StageName | null>(null)
 
   return (
     <div className="stage-pipeline-wrapper">
+      <div className="pipeline-header">
+        <span>工作流看板</span>
+        <span className="pipeline-subtitle">Leader 操盘 · 手动推进阶段</span>
+      </div>
       <div className="stage-pipeline">
         {stages.map((stage, i) => {
           const isActive = stage.name === currentStage
@@ -66,7 +69,6 @@ export function StagePipeline({ stages, currentStage, onStageClick, onAdvance }:
         })}
       </div>
 
-      {/* Expanded Stage Detail */}
       {expandedStage && (() => {
         const stage = stages.find(s => s.name === expandedStage)
         if (!stage) return null
@@ -74,11 +76,6 @@ export function StagePipeline({ stages, currentStage, onStageClick, onAdvance }:
           <div className="stage-detail">
             <div className="stage-detail-header">
               <h4>{stage.name}阶段 · 第 {stage.round}/{stage.maxRounds} 轮</h4>
-              {stage.status === 'active' && onAdvance && (
-                <button className="advance-btn" onClick={onAdvance}>
-                  推进到下一阶段 →
-                </button>
-              )}
             </div>
             <div className="stage-detail-body">
               <div className="detail-section">
