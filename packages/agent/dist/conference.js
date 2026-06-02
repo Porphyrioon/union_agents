@@ -1,0 +1,131 @@
+"use strict";
+var __importDefault = (this && this.__importDefault) || function (mod) {
+    return (mod && mod.__esModule) ? mod : { "default": mod };
+};
+Object.defineProperty(exports, "__esModule", { value: true });
+exports.runConferenceRoom = runConferenceRoom;
+const ws_1 = __importDefault(require("ws"));
+const session_1 = require("./session");
+const codex_session_1 = require("./codex-session");
+async function runConferenceRoom(invite, agentId, cfg, api, log) {
+    const { session_id, conference_url } = invite;
+    log.info('entering conference session_id=%s url=%s', session_id, conference_url);
+    return new Promise((resolve, reject) => {
+        const ws = new ws_1.default(conference_url);
+        let closed = false;
+        const finish = (err) => {
+            if (closed)
+                return;
+            closed = true;
+            try {
+                ws.terminate();
+            }
+            catch { /* ignore */ }
+            if (err)
+                reject(err);
+            else
+                resolve();
+        };
+        ws.on('open', () => {
+            log.info('conference ws connected session_id=%s', session_id);
+            ws.send(JSON.stringify({
+                type: 'session_join',
+                session_id,
+                agent_id: agentId,
+                agent_name: cfg.agentName,
+                role: invite.role,
+            }));
+        });
+        let sessionContext = {};
+        const sessionSend = (payload) => {
+            if (!closed && ws.readyState === ws_1.default.OPEN) {
+                ws.send(JSON.stringify({ session_id, agent_id: agentId, ...payload }));
+            }
+        };
+        ws.on('message', (data) => {
+            let msg;
+            try {
+                msg = JSON.parse(data.toString());
+            }
+            catch {
+                return;
+            }
+            switch (msg['type']) {
+                case 'session_ready':
+                    log.info('conference ready session_id=%s — waiting for tasks', session_id);
+                    break;
+                case 'session_join':
+                    log.info('agent joined: %s (role=%s)', msg['agent_name'] ?? msg['agent_id'], msg['role'] ?? 'participant');
+                    break;
+                case 'context_snapshot':
+                    // Store session context — informs the agent of current state and decisions
+                    sessionContext = msg;
+                    log.info('context_snapshot goal=%s decisions=%d tasks=%d', String(msg['goal'] ?? '').slice(0, 60), Array.isArray(msg['decisions']) ? msg['decisions'].length : 0, Array.isArray(msg['tasks']) ? msg['tasks'].length : 0);
+                    break;
+                case 'session_message':
+                    log.info('[hub→%s] %s: %s', cfg.agentName, msg['from'] ?? 'hub', String(msg['content'] ?? '').slice(0, 120));
+                    break;
+                case 'task_assigned': {
+                    const assignedTaskId = msg['task_id'];
+                    log.info('task_assigned task_id=%s — polling orchestrator', assignedTaskId);
+                    void (async () => {
+                        try {
+                            const task = await api.poll(agentId);
+                            if (!task) {
+                                log.warn('poll returned null after task_assigned signal');
+                                sessionSend({ type: 'blocker', reason: 'task_not_found' });
+                                return;
+                            }
+                            log.info('executing task_id=%s title=%s', task.id, task.title);
+                            // Signal running to session channel (dual-write: real-time progress)
+                            sessionSend({
+                                type: 'task_progress',
+                                task_id: task.id,
+                                status: 'running',
+                                message: `Starting: ${task.title}`,
+                            });
+                            if (cfg.agentType === 'codex') {
+                                await (0, codex_session_1.codexAgentSession)(task, agentId, cfg, api);
+                            }
+                            else {
+                                await (0, session_1.agentSession)(task, agentId, cfg, api, invite.stage);
+                            }
+                            // Task persisted to /tasks by agentSession; also broadcast to session WS
+                            sessionSend({
+                                type: 'task_complete',
+                                task_id: task.id,
+                                summary: task.title,
+                                artifacts: [],
+                            });
+                            log.info('task_id=%s done — persisted to /tasks + broadcast to session', task.id);
+                        }
+                        catch (err) {
+                            log.error('task execution failed: %s', err.message);
+                            sessionSend({ type: 'blocker', reason: err.message });
+                        }
+                    })();
+                    break;
+                }
+                case 'session_done': {
+                    const outcome = msg['outcome'] ?? 'unknown';
+                    const summary = msg['summary'] ?? '';
+                    log.info('session_done outcome=%s summary=%s', outcome, summary.slice(0, 80));
+                    void sessionContext; // retain reference (used for future context-aware replies)
+                    finish();
+                    break;
+                }
+                default:
+                    log.warn('conference: unknown msg type=%s', msg['type']);
+            }
+        });
+        ws.on('error', (err) => {
+            log.error('conference ws error: %s', err.message);
+            finish(err);
+        });
+        ws.on('close', () => {
+            log.info('conference ws closed session_id=%s', session_id);
+            finish();
+        });
+    });
+}
+//# sourceMappingURL=conference.js.map

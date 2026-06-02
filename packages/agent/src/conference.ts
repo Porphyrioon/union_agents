@@ -10,6 +10,9 @@ export interface SessionInvite {
   session_id: string;
   goal: string;
   role: string;
+  stage?: string;
+  stage_round?: number;
+  max_rounds?: number;
   hub_agent_id?: string;
   conference_url: string;
   required_capabilities?: Record<string, unknown>;
@@ -114,7 +117,7 @@ export async function runConferenceRoom(
               if (cfg.agentType === 'codex') {
                 await codexAgentSession(task, agentId, cfg, api);
               } else {
-                await agentSession(task, agentId, cfg, api);
+                await agentSession(task, agentId, cfg, api, invite.stage);
               }
 
               // Task persisted to /tasks by agentSession; also broadcast to session WS
