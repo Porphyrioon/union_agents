@@ -1,5 +1,6 @@
 from __future__ import annotations
 
+import logging
 import asyncio
 import json
 import os
@@ -21,6 +22,8 @@ EVENT_REPLAY_LIMIT = int(os.environ.get("EVENT_REPLAY_LIMIT", "200"))
 PUBLIC_GATEWAY_WS_URL = os.environ.get("PUBLIC_GATEWAY_WS_URL", "ws://111.228.42.18:8001")
 ORCHESTRATOR_URL = os.environ.get("ORCHESTRATOR_URL", "http://***REMOVED***:8000")
 
+
+logger = logging.getLogger("streaming_gateway")
 AgentOutputType = Literal[
     "init",
     "thinking",
@@ -394,11 +397,12 @@ def template_agent_type(template_id: str) -> str:
 def machine_snapshot() -> list[DormMachine]:
     machines = {machine_id: dict(machine) for machine_id, machine in STATIC_MACHINES.items()}
     for machine_id in launcher_connections:
+        reg = machine_registry.get(machine_id, {})
         machine = machines.setdefault(
             machine_id,
             {
                 "machineId": machine_id,
-                "displayName": machine_id,
+                "displayName": reg.get("display_name") or machine_id,
                 "location": "other",
                 "status": "online",
                 "launcherStatus": "connected",
@@ -407,6 +411,11 @@ def machine_snapshot() -> list[DormMachine]:
         )
         machine["status"] = "online"
         machine["launcherStatus"] = "connected"
+        # Overlay display_name + agents from register event (dynamic machines)
+        if reg.get("display_name"):
+            machine["displayName"] = reg["display_name"]
+        if reg.get("agents"):
+            machine["agents"] = reg["agents"]
 
     for agent_id, profile in agent_profiles.items():
         host = str(profile.get("host_id") or profile.get("agent_name") or "")
@@ -899,11 +908,6 @@ async def launcher_ws(websocket: WebSocket, machine_id: str) -> None:
                     "display_name": display_name,
                     "agents": launcher_event.agents,
                 })
-                # Sync into STATIC_MACHINES so machine_snapshot() sees the registered agents
-                if machine_id in STATIC_MACHINES:
-                    STATIC_MACHINES[machine_id]["displayName"] = display_name
-                    if launcher_event.agents:
-                        STATIC_MACHINES[machine_id]["agents"] = launcher_event.agents
                 logger.info(
                     "launcher registered machine_id=%s display=%s agents=%d",
                     machine_id, display_name, len(launcher_event.agents),
