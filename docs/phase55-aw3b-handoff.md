@@ -59,6 +59,17 @@ while True:
 
 `canvas/src/AgentWindow.tsx`
 
+### 设计边界
+
+卡片不是工作态。Codex 验收不能停在“DormSidebar 卡片显示状态/摘要”。
+
+```text
+AgentCard = folded state
+AgentWindow = working state
+```
+
+从 DormSidebar 拉 Agent 后，必须出现可交互 `AgentWindow`，里面是 xterm.js 真终端。收起窗口可以缩回卡片/任务栏，但 PTY/CLI 继续运行。
+
 ### 改动
 
 ```typescript
@@ -82,7 +93,7 @@ const wsUrl = `ws://${gateway}/ws/pty/${agentId}/${terminalId}`
 | 谁 | 验证方式 | 通过标准 |
 |----|---------|---------|
 | CC | wscat 连 Launcher PTY → 输入 `echo hello` | 看到 `hello` |
-| Codex | DormSidebar 拉 Agent → AgentWindow xterm | 看到 CLI stdout |
+| Codex | DormSidebar 拉 Agent → AgentWindow xterm | 看到 CLI stdout；卡片只能作为折叠态 |
 
 **两人都通过 = AW3b 完成。不需要联调。**
 

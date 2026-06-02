@@ -1,12 +1,24 @@
 import { useEffect } from 'react'
 import type { StageState, StageName } from './StagePipeline'
 
-const API_BASE = import.meta.env.VITE_ORCHESTRATOR_URL ?? 'http://111.228.42.18:8000'
+const STREAMING_BASE = import.meta.env.VITE_STREAMING_URL ?? 'http://111.228.42.18:8001'
 
 interface SessionEvent {
-  event_type: string
+  type?: string
+  event_type?: string
   payload: Record<string, unknown>
-  created_at: string
+  agent_id?: string
+  timestamp?: string
+  created_at?: string
+}
+
+interface GatewayHealth {
+  sessions?: Array<{
+    session_id: string
+    status: string
+    participants?: string[]
+    connections?: number
+  }>
 }
 
 export function useSessionStage(
@@ -18,19 +30,18 @@ export function useSessionStage(
 
     async function load() {
       try {
-        // Fetch latest active session
-        const sessionsResp = await fetch(`${API_BASE}/hub-sessions`)
-        const sessions = await sessionsResp.json() as Array<{ id: string }>
-        if (!sessions.length) return
+        const healthResp = await fetch(`${STREAMING_BASE}/health`)
+        if (!healthResp.ok) return
+        const health = await healthResp.json() as GatewayHealth
+        const sessions = health.sessions ?? []
+        const latestSessionId = sessions[sessions.length - 1]?.session_id
+        if (!latestSessionId) return
 
-        const latestSessionId = sessions[sessions.length - 1].id
-
-        // Fetch session events
-        const eventsResp = await fetch(`${API_BASE}/sessions/${latestSessionId}/events`)
+        const eventsResp = await fetch(`${STREAMING_BASE}/sessions/${latestSessionId}/events`)
+        if (!eventsResp.ok) return
         const events = await eventsResp.json() as SessionEvent[]
         if (cancelled) return
 
-        // Parse events into stage states
         const stageMap: Record<string, Partial<StageState>> = {
           '论证': { name: '论证', round: 0, maxRounds: 2, status: 'pending', participants: [], deliverables: [{ label: '署名意见', done: false }] },
           '决策': { name: '决策', round: 0, maxRounds: 1, status: 'pending', participants: [], deliverables: [{ label: '决策文档', done: false }] },
@@ -48,22 +59,24 @@ export function useSessionStage(
           if (!stage || !stageMap[stage]) continue
 
           const s = stageMap[stage]
-          const from = payload.from as string | undefined
+          const from = (payload.from as string | undefined) ?? event.agent_id
 
-          // Track participants
           if (from && !s.participants?.find(p => p.name === from)) {
             s.participants = [...(s.participants || []), { name: from, status: 'done' }]
           }
 
-          // Track stage status
           if (payload.status === 'done') {
             s.status = 'done'
             if (s.deliverables) s.deliverables.forEach(d => d.done = true)
             const idx = stageOrder.indexOf(stage as StageName)
             if (idx > currentStageIdx) currentStageIdx = idx
-          } else if (payload.status === 'active' || payload.status === 'in_progress') {
+          } else if (payload.status === 'active' || payload.status === 'in_progress'
+            || (payload.event_type as string | undefined) === 'session_message'
+            || event.type === 'session_message') {
             s.status = 'active'
-            if (s.round !== undefined) s.round = Math.max(s.round || 1, Number(payload.round) || 1)
+            if (s.round !== undefined) {
+              s.round = Math.max(s.round || 1, Number(payload.round ?? payload.stage_round) || 1)
+            }
             const idx = stageOrder.indexOf(stage as StageName)
             if (idx > currentStageIdx) currentStageIdx = idx
           }
@@ -85,5 +98,5 @@ export function useSessionStage(
     load()
     const timer = setInterval(load, 5000)
     return () => { cancelled = true; clearInterval(timer) }
-  }, [])
+  }, [setCurrentStage, setStages])
 }

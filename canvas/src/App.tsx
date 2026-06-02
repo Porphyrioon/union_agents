@@ -1,13 +1,4 @@
-import { useCallback, useEffect, useMemo, useRef, useState } from 'react'
-import {
-  Background,
-  Controls,
-  MiniMap,
-  ReactFlow,
-  type Connection,
-  type Edge,
-  type Node,
-} from '@xyflow/react'
+import { useCallback, useEffect, useMemo, useRef, useState, type MouseEvent as ReactMouseEvent, type WheelEvent } from 'react'
 import {
   Activity,
   AlertTriangle,
@@ -17,21 +8,33 @@ import {
   Clock3,
   GitBranch,
   Loader2,
+  LocateFixed,
   Megaphone,
+  Minus,
   Play,
+  Plus,
   RefreshCw,
   ShieldCheck,
   Square,
+  ZoomIn,
+  ZoomOut,
   X,
 } from 'lucide-react'
 import { Terminal } from '@xterm/xterm'
 import '@xyflow/react/dist/style.css'
 import '@xterm/xterm/css/xterm.css'
 import './App.css'
-import { LayoutToolbar, applyLayout, type LayoutConfig } from './LayoutToolbar'
+import { LayoutToolbar, type LayoutConfig } from './LayoutToolbar'
 import { ChatInput } from './ChatInput'
-import { StagePipeline, type StageState, type StageName } from './StagePipeline'
-import { AgentStreamPanel } from './AgentStreamPanel'
+import { StagePipeline, type StageName, type StageState } from './StagePipeline'
+import { DormSidebar, type DormAgent, type DormMachine, type SessionRole } from './DormSidebar'
+import { WindowManager } from './WindowManager'
+import type { AgentWindowState } from './AgentWindow'
+// applyLayout removed — no longer using ReactFlow nodes
+import { StatusFooter } from './StatusFooter'
+import { SessionRecord, type SessionRecordEvent } from './SessionRecord'
+import { useSessionStage } from './useSessionStage'
+import { RoundPanel } from './RoundPanel'
 
 const API_BASE = import.meta.env.VITE_ORCHESTRATOR_URL ?? 'http://111.228.42.18:8000'
 const STREAMING_BASE = import.meta.env.VITE_STREAMING_URL ?? 'http://111.228.42.18:8001'
@@ -152,14 +155,16 @@ type BroadcastForm = {
   maxHermes: number
 }
 
-type SessionCreateResponse = {
+
+type GatewaySessionCreateResponse = {
   session_id: string
+}
+
+type ParticipantCreateResponse = {
+  participant_id: string
+  terminal_id: string
+  pty_ws_url: string
   status: string
-  gateway: {
-    invited?: string[]
-    skipped?: Array<Record<string, unknown>>
-    error?: string
-  }
 }
 
 const statusColor: Record<string, string> = {
@@ -326,87 +331,6 @@ function TerminalPanel({ events, sessionId }: { events: AgentStreamEvent[]; sess
   return <div ref={elementRef} className="terminal-panel" />
 }
 
-function layoutTasks(tasks: Task[], streamEvents: Record<string, AgentStreamEvent[]>): Node[] {
-  const depthCache = new Map<string, number>()
-  const byId = new Map(tasks.map((task) => [task.id, task]))
-
-  const depthOf = (task: Task): number => {
-    const cached = depthCache.get(task.id)
-    if (cached !== undefined) return cached
-    const deps = task.dependencies ?? []
-    if (!deps.length) {
-      depthCache.set(task.id, 0)
-      return 0
-    }
-    const depth = Math.max(
-      0,
-      ...deps.map((dep) => {
-        const depTask = byId.get(dep)
-        return depTask ? depthOf(depTask) + 1 : 0
-      }),
-    )
-    depthCache.set(task.id, depth)
-    return depth
-  }
-
-  const rows = new Map<number, number>()
-  return tasks
-    .slice()
-    .sort((a, b) => a.created_at.localeCompare(b.created_at))
-    .map((task) => {
-      const depth = depthOf(task)
-      const row = rows.get(depth) ?? 0
-      rows.set(depth, row + 1)
-      return {
-        id: task.id,
-        type: 'default',
-        position: { x: 80 + depth * 320, y: 80 + row * 150 },
-        data: {
-          label: (
-            <div className="task-node">
-              <div className="task-node__top">
-                <span
-                  className="status-dot"
-                  style={{ background: statusColor[task.status] ?? '#64748b' }}
-                />
-                <span>{task.status}</span>
-              </div>
-              <strong>{task.title}</strong>
-              <small>{task.task_type}</small>
-              <div className="node-terminal-preview">
-                {(streamEvents[task.id] ?? []).slice(-3).map((event) => (
-                  <span key={event.msg_id}>{streamLine(event)}</span>
-                ))}
-                {!(streamEvents[task.id] ?? []).length && <span>waiting for stream</span>}
-              </div>
-            </div>
-          ),
-        },
-        style: {
-          borderColor: statusColor[task.status] ?? '#64748b',
-          borderWidth: 2,
-          borderRadius: 8,
-          width: 240,
-        },
-      } satisfies Node
-    })
-}
-
-function buildEdges(tasks: Task[]): Edge[] {
-  const ids = new Set(tasks.map((task) => task.id))
-  return tasks.flatMap((task) =>
-    (task.dependencies ?? [])
-      .filter((dep) => ids.has(dep))
-      .map((dep) => ({
-        id: `${dep}->${task.id}`,
-        source: dep,
-        target: task.id,
-        animated: task.status === 'running' || task.status === 'leased',
-        style: { stroke: '#64748b', strokeWidth: 2 },
-      })),
-  )
-}
-
 function formatTime(value: string | null) {
   if (!value) return 'never'
   return new Date(value).toLocaleString()
@@ -425,6 +349,42 @@ function displayAgentType(agentType: string) {
   return agentType
 }
 
+function resolveGatewayWsUrl(url: string) {
+  const gatewayBase = STREAMING_BASE.replace(/^http/, 'ws').replace(/\/$/, '')
+  try {
+    const parsed = new URL(url)
+    return `${gatewayBase}${parsed.pathname}${parsed.search}`
+  } catch {
+    if (url.startsWith('/')) return `${gatewayBase}${url}`
+    return url
+  }
+}
+
+function performanceLevel(agentCount: number, cores: number) {
+  const ratio = agentCount / Math.max(1, cores)
+  if (ratio <= 2) return { level: 'green', label: '轻载' }
+  if (ratio <= 3) return { level: 'yellow', label: '中载' }
+  return { level: 'red', label: '重载' }
+}
+
+function clampScale(value: number) {
+  return Math.min(2, Math.max(0.25, Number(value.toFixed(2))))
+}
+
+function seatColorFor(agentType: string, role: SessionRole) {
+  if (role === 'leader') return 'rgba(203, 213, 225, 0.06)'
+  const colors: Record<string, string> = {
+    reasonix: 'rgba(148, 163, 184, 0.06)',
+    codex: 'rgba(251, 191, 36, 0.04)',
+    claude: 'rgba(249, 115, 22, 0.04)',
+    claude_code: 'rgba(34, 197, 94, 0.04)',
+    scc: 'rgba(34, 197, 94, 0.04)',
+    hermes: 'rgba(59, 130, 246, 0.04)',
+    leader: 'rgba(203, 213, 225, 0.06)',
+  }
+  return colors[agentType] ?? 'rgba(148, 163, 184, 0.03)'
+}
+
 function App() {
   const [tasks, setTasks] = useState<Task[]>([])
   const [agents, setAgents] = useState<Agent[]>([])
@@ -438,18 +398,26 @@ function App() {
   const [showBroadcast, setShowBroadcast] = useState(false)
   const [broadcastForm, setBroadcastForm] = useState<BroadcastForm>(emptyBroadcast)
   const [gatewayHealth, setGatewayHealth] = useState<GatewayHealth | null>(null)
+  const [machines, setMachines] = useState<DormMachine[]>([])
+  const [agentWindows, setAgentWindows] = useState<AgentWindowState[]>([])
+  const [focusedWindowId, setFocusedWindowId] = useState<string | null>(null)
   const [activeSessionId, setActiveSessionId] = useState<string | null>(null)
+  const [lastChatMessage, setLastChatMessage] = useState('')
+  const [stages, setStages] = useState<StageState[]>([])
+  const [currentStage, setCurrentStage] = useState<StageName | null>(null)
+  const [canvasScale, setCanvasScale] = useState(1)
+  const [canvasOffset, setCanvasOffset] = useState({ x: 0, y: 0 })
+  const panStartRef = useRef<{ x: number; y: number; offsetX: number; offsetY: number } | null>(null)
   const [layout, setLayout] = useState<LayoutConfig>({
     mode: "grid",
     sortBy: "status",
     groupBy: "none",
   })
-  const [_stages, _setStages] = useState<StageState[]>([])
-  const [_currentStage, _setCurrentStage] = useState<StageName | null>(null)
   const [sessionEvents, setSessionEvents] = useState<Record<string, AgentStreamEvent[]>>({})
   const [loading, setLoading] = useState(true)
   const [saving, setSaving] = useState(false)
   const [error, setError] = useState<string | null>(null)
+  const [pwaCacheControlled] = useState(() => Boolean(navigator.serviceWorker?.controller))
 
   const selectedTask = useMemo(
     () => tasks.find((task) => task.id === selectedTaskId) ?? null,
@@ -461,18 +429,86 @@ function App() {
     [activeSessionId, gatewayHealth],
   )
 
-  const nodes = useMemo(() => layoutTasks(tasks, streamEvents), [streamEvents, tasks])
-  const edges = useMemo(() => buildEdges(tasks), [tasks])
+  const localCores = useMemo(() => navigator.hardwareConcurrency || 4, [])
+  const perf = useMemo(
+    () => performanceLevel(agentWindows.length, localCores),
+    [agentWindows.length, localCores],
+  )
+  const costGuardWarnings = useMemo(() => {
+    return Object.entries(gatewayHealth?.cost_guard ?? {}).flatMap(([agentType, guard]) => {
+      if (guard.max == null || guard.active <= guard.max) return []
+      return [`${agentType} ${guard.active}/${guard.max}`]
+    })
+  }, [gatewayHealth])
+  const sessionRecordEvents = useMemo<SessionRecordEvent[]>(() => {
+    if (!activeSessionId) return []
+    return (sessionEvents[activeSessionId] ?? []).map((event) => ({
+      timestamp: event.timestamp,
+      type: event.type,
+      agentId: event.agent_id,
+      content: streamLine(event),
+    }))
+  }, [activeSessionId, sessionEvents])
+  const footerStats = useMemo(() => {
+    const completedRounds = tasks.filter((task) => task.status === 'done').length
+    const stalledRounds = tasks.filter((task) => task.status.startsWith('blocked')).length
+    const currentRound = completedRounds + stalledRounds + tasks.filter((task) =>
+      task.status === 'running' || task.status === 'leased',
+    ).length
+    const participantExpected = Math.max(
+      activeSession?.participants.length ?? 0,
+      agentWindows.length,
+      gatewayHealth?.agents?.length ?? 0,
+    )
+    const participantPresent = Math.max(
+      activeSession?.connections ?? 0,
+      gatewayHealth?.agents?.filter((agent) => agent.status === 'online').length ?? 0,
+      agentWindows.filter((window) => window.status !== 'left').length,
+    )
+    return {
+      totalRounds: tasks.length,
+      currentRound,
+      completedRounds,
+      stalledRounds,
+      participantExpected,
+      participantPresent,
+      participantMissing: Math.max(0, participantExpected - participantPresent),
+    }
+  }, [activeSession, agentWindows, gatewayHealth, tasks])
+  const activeRound = useMemo(() => {
+    const stageRound = stages.find((stage) => stage.name === currentStage)?.round
+    return Math.max(1, stageRound ?? footerStats.currentRound ?? 1)
+  }, [currentStage, footerStats.currentRound, stages])
+  const roundParticipants = useMemo(() => {
+    const sessionParticipants = activeSession?.participants ?? []
+    if (sessionParticipants.length) {
+      return sessionParticipants.map((agentId) => {
+        const agent = gatewayHealth?.agents?.find((item) => item.agent_id === agentId)
+        return {
+          name: agent?.agent_name ?? agentId,
+          role: agent?.agent_type ?? 'participant',
+          status: agent?.status ?? 'unknown',
+        }
+      })
+    }
+    return agentWindows.map((window) => ({
+      name: window.agentName,
+      role: window.role,
+      status: window.status,
+    }))
+  }, [activeSession, agentWindows, gatewayHealth])
 
   const loadTasks = useCallback(async () => {
-    const [taskRows, agentRows, gateway] = await Promise.all([
+    const [taskRows, agentRows, gateway, machineRows] = await Promise.all([
       api<Task[]>('/tasks'),
       api<Agent[]>('/agents'),
       streamingApi<GatewayHealth>('/health').catch(() => null),
+      streamingApi<DormMachine[]>('/machines').catch(() => []),
     ])
     setTasks(taskRows)
     setAgents(agentRows)
     setGatewayHealth(gateway)
+    setMachines(machineRows)
   }, [])
 
   const refresh = useCallback(async () => {
@@ -486,14 +522,24 @@ function App() {
     }
   }, [loadTasks])
 
+  useSessionStage(setStages, setCurrentStage)
+
   useEffect(() => {
     const initial = window.setTimeout(() => void refresh(), 0)
     const timer = window.setInterval(() => void refresh(), 3000)
+    console.info('[Canvas] STREAMING_BASE', STREAMING_BASE)
     return () => {
       window.clearTimeout(initial)
       window.clearInterval(timer)
     }
   }, [refresh])
+
+  const resetPwaCache = useCallback(async () => {
+    if (!('serviceWorker' in navigator)) return
+    const registrations = await navigator.serviceWorker.getRegistrations()
+    await Promise.all(registrations.map((registration) => registration.unregister()))
+    window.location.reload()
+  }, [])
 
   useEffect(() => {
     if (!selectedTaskId) {
@@ -567,29 +613,6 @@ function App() {
     })
     return () => source.close()
   }, [activeSessionId])
-
-  const onConnect = useCallback(
-    async (connection: Connection) => {
-      if (!connection.source || !connection.target) return
-      const target = tasks.find((task) => task.id === connection.target)
-      if (!target) return
-      const dependencies = Array.from(new Set([...(target.dependencies ?? []), connection.source]))
-      setTasks((current) =>
-        current.map((task) => (task.id === target.id ? { ...task, dependencies } : task)),
-      )
-      try {
-        await api<Task>(`/tasks/${target.id}`, {
-          method: 'PATCH',
-          body: JSON.stringify({ dependencies }),
-        })
-        await refresh()
-      } catch (err) {
-        setError(err instanceof Error ? err.message : String(err))
-        await refresh()
-      }
-    },
-    [refresh, tasks],
-  )
 
   const onCreate = async () => {
     setSaving(true)
@@ -673,7 +696,7 @@ function App() {
         broadcastForm.selectedAgentIds.includes(agent.id),
       )
       const requiredNames = selectedAgents.map((agent) => agent.name)
-      const response = await api<SessionCreateResponse>('/sessions', {
+      const response = await streamingApi<{ session_id: string }>('/sessions/invite', {
         method: 'POST',
         body: JSON.stringify({
           goal: broadcastForm.goal,
@@ -691,10 +714,10 @@ function App() {
               reasonix: broadcastForm.maxReasonix,
               hermes: broadcastForm.maxHermes,
             },
-            prefer_existing_participants: true,
-            spawn_only_if_role_vacant: true,
           },
-          owner: 'canvas',
+          stage: '论证',
+          stage_round: 1,
+          max_rounds: 2,
         }),
       })
       setActiveSessionId(response.session_id)
@@ -729,6 +752,243 @@ function App() {
       setSaving(false)
     }
   }
+
+  const postSessionMessage = useCallback(async (body: Record<string, unknown>) => {
+    if (!activeSessionId) {
+      throw new Error('No active Gateway session.')
+    }
+    await streamingApi(`/sessions/${activeSessionId}/message`, {
+      method: 'POST',
+      body: JSON.stringify(body),
+    })
+  }, [activeSessionId])
+
+  const handleNewRound = useCallback(async (instruction: string) => {
+    const nextRound = activeRound + 1
+    setLastChatMessage(instruction)
+    await postSessionMessage({
+      type: 'round_instruction',
+      message: instruction,
+      payload: { stage: currentStage ?? '论证', stage_round: nextRound, status: 'active' },
+      round: nextRound,
+    })
+    await refresh()
+  }, [activeRound, currentStage, postSessionMessage, refresh])
+
+  const handleCloseRound = useCallback(async () => {
+    await postSessionMessage({
+      type: 'round_closed',
+      payload: { stage: currentStage ?? '论证', stage_round: activeRound, status: 'done' },
+      round: activeRound,
+    })
+    await refresh()
+  }, [activeRound, currentStage, postSessionMessage, refresh])
+
+  const handleLeaderSubmit = useCallback(async (
+    _windowId: string,
+    kind: 'audit' | 'deployment' | 'decision',
+    value: string,
+  ) => {
+    const body =
+      kind === 'audit'
+        ? { type: 'leader_audit', audit_opinion: value, round: activeRound }
+        : kind === 'deployment'
+          ? { type: 'leader_deployment', deployment_opinion: value, round: activeRound }
+          : { type: 'round_decision', decision: value, round: activeRound }
+    await postSessionMessage(body)
+    await refresh()
+  }, [activeRound, postSessionMessage, refresh])
+
+  const focusWindow = useCallback((id: string) => {
+    setAgentWindows((current) => {
+      const nextZ = Math.max(1, ...current.map((item) => item.z)) + 1
+      return current.map((item) => item.id === id ? { ...item, z: nextZ } : item)
+    })
+    setFocusedWindowId(id)
+  }, [])
+
+  const patchWindow = useCallback((id: string, patch: Partial<AgentWindowState>) => {
+    setAgentWindows((current) =>
+      current.map((item) => item.id === id ? { ...item, ...patch } : item),
+    )
+  }, [])
+
+  const minimizeWindow = useCallback((id: string) => {
+    patchWindow(id, { minimized: true })
+  }, [patchWindow])
+
+  const restoreWindow = useCallback((id: string) => {
+    patchWindow(id, { minimized: false })
+  }, [patchWindow])
+
+  const closeWindow = useCallback((id: string) => {
+    setAgentWindows((current) => current.filter((item) => item.id !== id))
+    setFocusedWindowId((current) => current === id ? null : current)
+  }, [])
+
+  const ensureGatewaySession = useCallback(async () => {
+    if (activeSessionId) return activeSessionId
+    const response = await streamingApi<GatewaySessionCreateResponse>('/sessions', {
+      method: 'POST',
+      body: JSON.stringify({
+        agent_name: 'canvas',
+        agent_type: 'leader',
+        tools: ['agent_window', 'dorm_sidebar'],
+      }),
+    })
+    setActiveSessionId(response.session_id)
+    return response.session_id
+  }, [activeSessionId])
+
+  const summonDormAgent = useCallback(async (
+    machine: DormMachine,
+    agent: DormAgent,
+    role: SessionRole,
+  ) => {
+    setSaving(true)
+    setError(null)
+    try {
+      const sessionId = await ensureGatewaySession()
+      const response = await streamingApi<ParticipantCreateResponse>(`/sessions/${sessionId}/participants`, {
+        method: 'POST',
+        body: JSON.stringify({
+          machine_id: machine.machineId,
+          agent_template_id: agent.agentTemplateId,
+          role,
+          mode: 'pty',
+          initial_context: {
+            stage: 'standby',
+            goal: 'Canvas AgentWindow summoned from DormSidebar.',
+          },
+        }),
+      })
+      const index = agentWindows.length
+      const id = response.participant_id
+      const newWindow: AgentWindowState = {
+        id,
+        participantId: response.participant_id,
+        terminalId: response.terminal_id,
+        agentId: `${machine.machineId}:${agent.agentTemplateId}`,
+        agentName: agent.agentName,
+        agentType: agent.agentType,
+        machineName: machine.displayName,
+        role,
+        status: 'summoned',
+        wsUrl: resolveGatewayWsUrl(response.pty_ws_url),
+        x: 24 + (index % 2) * 430,
+        y: 24 + Math.floor(index / 2) * 300,
+        width: 480,
+        height: 520,
+        z: 10 + index,
+        minimized: false,
+        seatColor: seatColorFor(agent.agentType, role),
+        instruction: lastChatMessage || undefined,
+      }
+      setAgentWindows((current) => [...current, newWindow])
+      setFocusedWindowId(id)
+      await refresh()
+    } catch (err) {
+      setError(err instanceof Error ? err.message : String(err))
+    } finally {
+      setSaving(false)
+    }
+  }, [agentWindows.length, ensureGatewaySession, lastChatMessage, refresh])
+
+  const handleChatSend = useCallback(async (message: string) => {
+    setSaving(true)
+    setError(null)
+    try {
+      setLastChatMessage(message)
+      const response = await streamingApi<GatewaySessionCreateResponse>('/sessions', {
+        method: 'POST',
+        body: JSON.stringify({ agent_name: 'canvas', agent_type: 'leader' }),
+      })
+      setActiveSessionId(response.session_id)
+      const health = await streamingApi<GatewayHealth>('/health')
+      setGatewayHealth(health)
+      const onlineAgents = (health.agents ?? []).filter((agent) => agent.status === 'online_idle')
+      if (onlineAgents.length > 0) {
+        await streamingApi(`/sessions/${response.session_id}/invite`, {
+          method: 'POST',
+          body: JSON.stringify({
+            goal: message,
+            invite: {
+              capabilities: {},
+              min_count: Math.min(onlineAgents.length, 2),
+            },
+            cost_policy: {
+              max_active_by_agent_type: { reasonix: 2, codex: 1, scc: 1 },
+            },
+            stage: '论证',
+            stage_round: 1,
+            max_rounds: 2,
+          }),
+        })
+      }
+      await streamingApi(`/sessions/${response.session_id}/message`, {
+        method: 'POST',
+        body: JSON.stringify({
+          type: 'session_message',
+          message,
+          payload: { stage: '论证', stage_round: 1 },
+        }),
+      })
+      await refresh()
+    } catch (err) {
+      const message = err instanceof Error ? err.message : String(err)
+      console.error('[Canvas] ChatInput send failed', err)
+      setError(message)
+      throw err
+    } finally {
+      setSaving(false)
+    }
+  }, [refresh])
+
+  const zoomCanvas = useCallback((delta: number) => {
+    setCanvasScale((scale) => clampScale(scale + delta))
+  }, [])
+
+  const fitCanvas = useCallback(() => {
+    setCanvasScale(1)
+    setCanvasOffset({ x: 0, y: 0 })
+  }, [])
+
+  const handleCanvasWheel = useCallback((event: WheelEvent<HTMLDivElement>) => {
+    if (!event.ctrlKey) return
+    event.preventDefault()
+    const direction = event.deltaY > 0 ? -0.08 : 0.08
+    setCanvasScale((scale) => clampScale(scale + direction))
+  }, [])
+
+  const handleCanvasMouseDown = useCallback((event: ReactMouseEvent<HTMLDivElement>) => {
+    if (event.button !== 0) return
+    const target = event.target as HTMLElement
+    if (target.closest('.agent-window, .agent-taskbar, .layout-toolbar, .zoom-toolbar, .chat-input-bar, .react-flow, .stage-pipeline-wrapper')) {
+      return
+    }
+    event.preventDefault()
+    panStartRef.current = {
+      x: event.clientX,
+      y: event.clientY,
+      offsetX: canvasOffset.x,
+      offsetY: canvasOffset.y,
+    }
+    const move = (moveEvent: MouseEvent) => {
+      const start = panStartRef.current
+      if (!start) return
+      setCanvasOffset({
+        x: start.offsetX + moveEvent.clientX - start.x,
+        y: start.offsetY + moveEvent.clientY - start.y,
+      })
+    }
+    const up = () => {
+      panStartRef.current = null
+      document.removeEventListener('mousemove', move)
+      document.removeEventListener('mouseup', up)
+    }
+    document.addEventListener('mousemove', move)
+    document.addEventListener('mouseup', up)
+  }, [canvasOffset])
 
   const publishMockStream = async () => {
     if (!selectedTask) return
@@ -790,6 +1050,14 @@ function App() {
           </div>
         </section>
 
+        <DormSidebar
+          machines={machines}
+          ***REMOVED***d={saving}
+          onSummon={(machine, agent, role) => {
+            void summonDormAgent(machine, agent, role)
+          }}
+        />
+
         <section>
           <div className="section-title">
             <h2>Agent templates</h2>
@@ -831,11 +1099,6 @@ function App() {
               </div>
             ))}
           </div>
-            <div className="agent-stream-panels">
-              {agents.filter(a => streamEvents[a.id]?.length > 0).map(agent => (
-                <AgentStreamPanel key={agent.id} agentName={agent.name} status={agent.status === "online" ? "online_idle" : "offline"} events={streamEvents[agent.id] || []} />
-              ))}
-            </div>
         </section>
       </aside>
 
@@ -847,12 +1110,22 @@ function App() {
             <span>{STREAMING_BASE}</span>
           </div>
           <div className="topbar-actions">
+            <div className={`performance-pill ${perf.level}`}>
+              <span className={`performance-dot ${perf.level}`} />
+              <strong>与会 {agentWindows.length} Agent</strong>
+              <span>本机 {perf.label} ({localCores}核)</span>
+            </div>
             <div className="cost-guard">
               <ShieldCheck size={15} />
               <span>Codex {gatewayHealth?.cost_guard?.codex?.active ?? 0}/1</span>
               <span>SCC {gatewayHealth?.cost_guard?.scc?.active ?? 0}/1</span>
               <span>Reasonix {gatewayHealth?.cost_guard?.reasonix?.active ?? 0}/2</span>
             </div>
+            {pwaCacheControlled && (
+              <button className="ghost-button" onClick={() => void resetPwaCache()}>
+                Clear SW
+              </button>
+            )}
             <button className="ghost-button" onClick={() => void refresh()}>
               {loading ? <Loader2 className="spin" size={16} /> : <RefreshCw size={16} />}
               Refresh
@@ -872,6 +1145,8 @@ function App() {
 
         <div
           className="flow-wrap"
+          onWheel={handleCanvasWheel}
+          onMouseDown={handleCanvasMouseDown}
           onDrop={(event) => {
             event.preventDefault()
             const type = event.dataTransfer.getData('task-type')
@@ -887,26 +1162,82 @@ function App() {
           }}
           onDragOver={(event) => event.preventDefault()}
         >
-          <LayoutToolbar config={layout} onChange={setLayout} />
-          <StagePipeline stages={[]} currentStage={null} />
-          <ReactFlow
-            nodes={applyLayout(nodes, layout)}
-            edges={edges}
-            onConnect={(connection) => {
-              void onConnect(connection)
+          <div className="zoom-toolbar">
+            <button title="Zoom out" onClick={() => zoomCanvas(-0.1)}>
+              <ZoomOut size={15} />
+            </button>
+            <button title="Zoom in" onClick={() => zoomCanvas(0.1)}>
+              <ZoomIn size={15} />
+            </button>
+            <button title="Reset zoom" onClick={() => setCanvasScale(1)}>
+              <LocateFixed size={15} />
+              <span>{Math.round(canvasScale * 100)}%</span>
+            </button>
+            <button title="Fit workspace" onClick={fitCanvas}>
+              <Minus size={15} />
+              <Plus size={15} />
+              <span>Fit</span>
+            </button>
+          </div>
+          <div
+            className="canvas-viewport"
+            style={{
+              transform: `translate(${canvasOffset.x}px, ${canvasOffset.y}px)`,
             }}
-            onNodeClick={(_, node) => setSelectedTaskId(node.id)}
-            fitView
           >
-            <Background />
-            <MiniMap nodeStrokeWidth={3} pannable zoomable />
-            <Controls />
-          </ReactFlow>
-          <ChatInput onSend={(msg) => { console.log("Boss -> Leader:", msg); }} />
+            <div
+              className="canvas-workspace"
+              style={{
+                transform: `scale(${canvasScale})`,
+              }}
+            >
+              <LayoutToolbar config={layout} onChange={setLayout} />
+              <StagePipeline stages={stages} currentStage={currentStage} />
+              <RoundPanel
+                sessionId={activeSessionId}
+                currentRound={activeRound}
+                maxRounds={stages.find((stage) => stage.name === currentStage)?.maxRounds ?? 2}
+                leaderInstruction={lastChatMessage}
+                participants={roundParticipants}
+                onNewRound={handleNewRound}
+                onCloseRound={handleCloseRound}
+              />
+              <WindowManager
+                windows={agentWindows}
+                focusedId={focusedWindowId}
+                sessionId={activeSessionId}
+                currentRound={activeRound}
+                onFocus={focusWindow}
+                onPatch={patchWindow}
+                onMinimize={minimizeWindow}
+                onRestore={restoreWindow}
+                onClose={closeWindow}
+                onLeaderSubmit={handleLeaderSubmit}
+              />
+            </div>
+          </div>
+          <ChatInput onSend={handleChatSend} ***REMOVED***d={saving} />
         </div>
       </section>
 
-      <aside className={`drawer ${selectedTask || activeSessionId ? 'open' : ''}`}>
+      <StatusFooter
+        totalRounds={footerStats.totalRounds}
+        currentRound={footerStats.currentRound}
+        completedRounds={footerStats.completedRounds}
+        stalledRounds={footerStats.stalledRounds}
+        participantExpected={footerStats.participantExpected}
+        participantPresent={footerStats.participantPresent}
+        participantMissing={footerStats.participantMissing}
+        activeAgents={footerStats.participantPresent}
+        costGuardWarnings={costGuardWarnings}
+      />
+
+      <aside className="right-rail">
+        <SessionRecord
+          sessionId={activeSessionId}
+          events={sessionRecordEvents}
+        />
+        <section className={`drawer ${selectedTask || activeSessionId ? 'open' : ''}`}>
         {activeSessionId ? (
           <>
             <button className="close-button" onClick={() => setActiveSessionId(null)}>
@@ -1070,7 +1401,20 @@ function App() {
             <span>Select a task</span>
           </div>
         )}
+        </section>
       </aside>
+
+      <StatusFooter
+        totalRounds={footerStats.totalRounds}
+        currentRound={footerStats.currentRound}
+        completedRounds={footerStats.completedRounds}
+        stalledRounds={footerStats.stalledRounds}
+        participantExpected={footerStats.participantExpected}
+        participantPresent={footerStats.participantPresent}
+        participantMissing={footerStats.participantMissing}
+        activeAgents={agentWindows.length}
+        costGuardWarnings={costGuardWarnings}
+      />
 
       {showCreate && (
         <div className="modal-backdrop">
