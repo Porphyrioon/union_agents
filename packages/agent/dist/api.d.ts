@@ -1,0 +1,24 @@
+import { AgentConfig } from './config';
+export interface Task {
+    id: string;
+    title: string;
+    task_type: string;
+    status: string;
+    attempt_no: number;
+    payload: Record<string, unknown>;
+    acceptance_check: Record<string, unknown> | null;
+    dependencies: string[];
+    priority: number;
+    required_capabilities: Record<string, unknown> | string[] | null;
+}
+export declare class OrchestratorApi {
+    private cfg;
+    constructor(cfg: AgentConfig);
+    private url;
+    private post;
+    register(fingerprint: Record<string, unknown>): Promise<string>;
+    poll(agentId: string): Promise<Task | null>;
+    heartbeat(taskId: string, agentId: string): Promise<void>;
+    complete(taskId: string, agentId: string, summary: string, artifactUris: string[], acceptanceResult: string): Promise<void>;
+    fail(taskId: string, agentId: string, errorType: string, errorMessage: string, blockedUntil?: string): Promise<void>;
+}

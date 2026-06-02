@@ -1,0 +1,171 @@
+"use strict";
+var __importDefault = (this && this.__importDefault) || function (mod) {
+    return (mod && mod.__esModule) ? mod : { "default": mod };
+};
+Object.defineProperty(exports, "__esModule", { value: true });
+exports.runBedroomLoop = runBedroomLoop;
+const ws_1 = __importDefault(require("ws"));
+const logger_1 = require("./logger");
+const conference_1 = require("./conference");
+async function runBedroomLoop(agentId, capabilities, cfg, api) {
+    const log = (0, logger_1.makeLogger)('bedroom');
+    let stopping = false;
+    process.once('SIGINT', () => { stopping = true; });
+    process.once('SIGTERM', () => { stopping = true; });
+    // Derive bedroom WS URL: replace http(s) with ws(s), connect to /ws/agents/{id}
+    const base = cfg.gatewayUrl.replace(/^http/, 'ws');
+    const wsUrl = `${base}/ws/agents/${agentId}`;
+    log.info('standby mode agent_id=%s ws=%s', agentId, wsUrl);
+    while (!stopping) {
+        try {
+            await connectBedroom(wsUrl, agentId, capabilities, cfg, api, log, () => stopping);
+        }
+        catch (err) {
+            if (stopping)
+                break;
+            log.warn('bedroom disconnected: %s — reconnecting in 5s', err.message);
+            await sleep(5000);
+        }
+    }
+    log.info('bedroom loop stopped');
+}
+async function connectBedroom(wsUrl, agentId, capabilities, cfg, api, log, isStopping) {
+    return new Promise((resolve, reject) => {
+        const ws = new ws_1.default(wsUrl);
+        let status = 'online_idle';
+        let pingTimer = null;
+        const cleanup = (err) => {
+            if (pingTimer)
+                clearInterval(pingTimer);
+            try {
+                ws.terminate();
+            }
+            catch { /* ignore */ }
+            if (err)
+                reject(err);
+            else
+                resolve();
+        };
+        ws.on('open', () => {
+            log.info('bedroom ws connected');
+            ws.send(JSON.stringify({
+                type: 'identify',
+                agent_id: agentId,
+                agent_name: cfg.agentName,
+                agent_type: cfg.agentType,
+                capabilities,
+                status: 'online_idle',
+            }));
+        });
+        ws.on('message', (data) => {
+            let msg;
+            try {
+                msg = JSON.parse(data.toString());
+            }
+            catch {
+                return;
+            }
+            switch (msg['type']) {
+                case 'gateway_ready':
+                    log.info('gateway ready — standing by (ping every 30s)');
+                    pingTimer = setInterval(() => {
+                        if (ws.readyState === ws_1.default.OPEN) {
+                            ws.send(JSON.stringify({ type: 'ping' }));
+                        }
+                    }, 30_000);
+                    break;
+                case 'pong':
+                    break;
+                case 'session_invite': {
+                    const invite = msg;
+                    log.info('session_invite session_id=%s role=%s goal=%s', invite.session_id, invite.role, (invite.goal ?? '').slice(0, 60));
+                    if (status !== 'online_idle') {
+                        log.warn('busy (status=%s) — declining session_id=%s', status, invite.session_id);
+                        ws.send(JSON.stringify({
+                            type: 'session_decline',
+                            session_id: invite.session_id,
+                            agent_id: agentId,
+                            reason: 'busy',
+                        }));
+                        break;
+                    }
+                    // Capability check (Gateway already filters, this is a safety net)
+                    const required = (invite.required_capabilities ?? {});
+                    if (!matchCapabilities(capabilities, required)) {
+                        log.warn('capability_mismatch — declining session_id=%s', invite.session_id);
+                        ws.send(JSON.stringify({
+                            type: 'session_decline',
+                            session_id: invite.session_id,
+                            agent_id: agentId,
+                            reason: 'capability_mismatch',
+                        }));
+                        break;
+                    }
+                    // Accept
+                    status = 'summoned';
+                    ws.send(JSON.stringify({
+                        type: 'session_join',
+                        session_id: invite.session_id,
+                        agent_id: agentId,
+                        agent_name: cfg.agentName,
+                        role: invite.role,
+                    }));
+                    status = 'in_session_idle';
+                    // Resolve conference_url to absolute WS URL if Gateway sent a relative path
+                    const gatewayBase = cfg.gatewayUrl.replace(/^http/, 'ws').replace(/\/$/, '');
+                    const conferenceUrl = invite.conference_url.startsWith('/')
+                        ? `${gatewayBase}${invite.conference_url}`
+                        : invite.conference_url;
+                    const resolvedInvite = { ...invite, conference_url: conferenceUrl };
+                    // Run conference room async — block further invites until done
+                    void (async () => {
+                        try {
+                            await (0, conference_1.runConferenceRoom)(resolvedInvite, agentId, cfg, api, log);
+                        }
+                        catch (err) {
+                            log.error('conference error: %s', err.message);
+                        }
+                        finally {
+                            status = 'online_idle';
+                            log.info('returned to bedroom online_idle');
+                            // Use session_leave (handled by Gateway) to reset agent status
+                            if (ws.readyState === ws_1.default.OPEN) {
+                                ws.send(JSON.stringify({
+                                    type: 'session_leave',
+                                    session_id: invite.session_id,
+                                    agent_id: agentId,
+                                }));
+                            }
+                        }
+                    })();
+                    break;
+                }
+                default:
+                    log.warn('bedroom: unknown msg type=%s', msg['type']);
+            }
+        });
+        ws.on('error', (err) => {
+            log.error('ws error: %s', err.message);
+            cleanup(err);
+        });
+        ws.on('close', () => {
+            if (pingTimer)
+                clearInterval(pingTimer);
+            if (isStopping())
+                resolve();
+            else
+                reject(new Error('bedroom ws closed unexpectedly'));
+        });
+    });
+}
+function matchCapabilities(agentCaps, required) {
+    for (const [k, v] of Object.entries(required)) {
+        if (agentCaps[k] !== v)
+            return false;
+    }
+    return true;
+}
+function sleep(ms) {
+    return new Promise(resolve => setTimeout(resolve, ms));
+}
+//# sourceMappingURL=bedroom.js.map

@@ -21,13 +21,22 @@ function loadSkill(skillPath: string): string {
   }
 }
 
-function buildSystemPrompt(task: Task, workspacePath: string, cfg: AgentConfig): string {
+const STAGE_PROMPTS: Record<string, string> = {
+  '论证': '你是论证者。对提案给出署名意见，包括：同意/反对、理由、风险。格式：签署方 + 结论 + 论据。完成后输出 <<<FINISH>>>。',
+  '决策': '你是决策者。综合各方意见，做出最终裁决。署名并给出理由。完成后输出 <<<FINISH>>>。',
+  '实施': '你是实施者。按行动计划执行任务，完成后输出 <<<FINISH>>>。',
+};
+
+function buildSystemPrompt(task: Task, workspacePath: string, cfg: AgentConfig, stage?: string): string {
   const instruction =
     (task.payload['instruction'] as string | undefined) ??
     task.title ??
     '(no instruction)';
 
   const skillBlock = loadSkill(cfg.skill);
+  const stageBlock = stage && STAGE_PROMPTS[stage]
+    ? `\n\n—— STAGE ROLE ——\n\nStage: ${stage}\n${STAGE_PROMPTS[stage]}`
+    : '';
 
   return `You are a Reasonix coding agent executing a UnionAgents task.
 
@@ -59,7 +68,7 @@ blocked_until: <ISO8601 timestamp, ONLY for blocked_rate_limit>
 - Destructive operations (rm -rf, git push --force, DROP TABLE) are forbidden.
 - Do NOT ask the user questions — this is a headless execution.
 - Use ${cfg.model}. Quality over speed.
-- Start by exploring the workspace with list_dir and read_file before making changes.${skillBlock}`;
+- Start by exploring the workspace with list_dir and read_file before making changes.${stageBlock}${skillBlock}`;
 }
 
 function initWorkspace(task: Task, workspacePath: string, artifactsPath: string): void {
@@ -110,6 +119,7 @@ export async function agentSession(
   agentId: string,
   cfg: AgentConfig,
   api: OrchestratorApi,
+  stage?: string,
 ): Promise<void> {
   const log = makeLogger(`session:${task.id.slice(0, 8)}`);
   const sessionRoot   = path.join(cfg.workspaceRoot, task.id);
@@ -131,7 +141,7 @@ export async function agentSession(
   const client   = new DeepSeekClient(cfg);
 
   const messages: Message[] = [
-    { role: 'system', content: buildSystemPrompt(task, workspacePath, cfg) },
+    { role: 'system', content: buildSystemPrompt(task, workspacePath, cfg, stage) },
     { role: 'user',   content: 'Begin executing the task.' },
   ];
 
