@@ -766,3 +766,29 @@ textarea {
 }
 .chat-send-btn:hover { background: #2563eb; }
 .chat-send-btn:***REMOVED***d { background: #334155; color: #64748b; cursor: not-allowed; }
+
+/* ── Agent Stream Panel ── */
+.agent-stream-card {
+  background: #1e293b;
+  border: 1px solid #334155;
+  border-radius: 10px;
+  padding: 12px;
+  margin-bottom: 8px;
+}
+.agent-stream-card.running { border-color: #22c55e; }
+.agent-stream-card.in_session_idle { border-color: #3b82f6; }
+.asc-header { display: flex; align-items: center; gap: 8px; margin-bottom: 8px; }
+.asc-icon { color: #3b82f6; }
+.asc-name { font-size: 13px; font-weight: 600; color: #e2e8f0; }
+.asc-badge { font-size: 10px; color: #fff; padding: 2px 8px; border-radius: 10px; }
+.asc-opinion { background: #0f172a; border-radius: 6px; padding: 8px; margin-bottom: 8px; }
+.asc-opinion-text { font-size: 12px; color: #e2e8f0; font-style: italic; }
+.asc-opinion-sig { font-size: 10px; color: #64748b; margin-top: 4px; text-align: right; }
+.asc-output { font-size: 11px; color: #94a3b8; }
+.asc-empty { color: #475569; padding: 4px 0; }
+.asc-last-text { margin-bottom: 4px; }
+.asc-last-label { color: #64748b; margin-right: 4px; }
+.asc-last-tool, .asc-finish, .asc-issue { display: flex; align-items: center; gap: 4px; padding: 2px 0; }
+.asc-last-tool { color: #a78bfa; }
+.asc-finish { color: #22c55e; }
+.asc-issue { color: #f59e0b; }
