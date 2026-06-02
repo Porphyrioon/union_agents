@@ -31,6 +31,7 @@ import './App.css'
 import { LayoutToolbar, applyLayout, type LayoutConfig } from './LayoutToolbar'
 import { ChatInput } from './ChatInput'
 import { StagePipeline, type StageState, type StageName } from './StagePipeline'
+import { AgentStreamPanel } from './AgentStreamPanel'
 
 const API_BASE = import.meta.env.VITE_ORCHESTRATOR_URL ?? 'http://111.228.42.18:8000'
 const STREAMING_BASE = import.meta.env.VITE_STREAMING_URL ?? 'http://111.228.42.18:8001'
@@ -830,6 +831,11 @@ function App() {
               </div>
             ))}
           </div>
+            <div className="agent-stream-panels">
+              {agents.filter(a => streamEvents[a.id]?.length > 0).map(agent => (
+                <AgentStreamPanel key={agent.id} agentName={agent.name} status={agent.status === "online" ? "online_idle" : "offline"} events={streamEvents[agent.id] || []} />
+              ))}
+            </div>
         </section>
       </aside>
 
