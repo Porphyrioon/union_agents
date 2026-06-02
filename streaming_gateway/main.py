@@ -44,6 +44,7 @@ class AgentStreamEvent(BaseModel):
     type: AgentOutputType
     payload: dict[str, Any] = Field(default_factory=dict)
     timestamp: datetime = Field(default_factory=lambda: datetime.now(timezone.utc))
+    seq: int = 0  # monotonic per-session sequence number, assigned by publish_event
 
 
 class LauncherControlMessage(BaseModel):
@@ -61,14 +62,15 @@ class LauncherControlMessage(BaseModel):
 
 class LauncherEvent(BaseModel):
     msg_id: str = Field(default_factory=lambda: str(uuid4()))
-    type: Literal["spawned", "stdout", "stderr", "exit", "status", "error"]
-    session_id: str
+    type: Literal["spawned", "stdout", "stderr", "exit", "status", "error", "register"]
+    session_id: str = ""
     pid: int | None = None
     data: str | None = None
     exit_code: int | None = None
     running: bool | None = None
     uptime_seconds: int | None = None
     message: str | None = None
+    agents: list[dict[str, Any]] = Field(default_factory=list)  # for register type
 
 
 class SessionCreateRequest(BaseModel):
@@ -110,6 +112,38 @@ class SessionMessageRequest(BaseModel):
     message: str | None = None
 
 
+class ParticipantCreateRequest(BaseModel):
+    machine_id: str
+    agent_template_id: str
+    role: Literal["leader", "reviewer", "implementer", "ops", "observer"] = "observer"
+    mode: Literal["pty"] = "pty"
+    initial_context: dict[str, Any] = Field(default_factory=dict)
+
+
+class ParticipantCreateResponse(BaseModel):
+    participant_id: str
+    terminal_id: str
+    pty_ws_url: str
+    status: str = "summoned"
+
+
+class DormAgent(BaseModel):
+    agentTemplateId: str
+    agentName: str
+    agentType: str
+    status: Literal["standby", "busy", "offline", "error"] = "standby"
+    capabilities: dict[str, Any] = Field(default_factory=dict)
+
+
+class DormMachine(BaseModel):
+    machineId: str
+    displayName: str
+    location: str = "other"
+    status: Literal["online", "offline", "unknown", "error"] = "unknown"
+    launcherStatus: Literal["connected", "disconnected", "starting"] = "disconnected"
+    agents: list[DormAgent] = Field(default_factory=list)
+
+
 app = FastAPI(
     title="UnionAgents Streaming Gateway",
     version="0.1.0",
@@ -127,13 +161,74 @@ session_subscribers: dict[str, set[asyncio.Queue[AgentStreamEvent]]] = defaultdi
 session_history: dict[str, deque[AgentStreamEvent]] = defaultdict(
     lambda: deque(maxlen=EVENT_REPLAY_LIMIT)
 )
+session_seq_counters: dict[str, int] = defaultdict(int)
 launcher_connections: dict[str, WebSocket] = {}
+machine_registry: dict[str, dict[str, Any]] = {}
 agent_connections: dict[str, WebSocket] = {}
 agent_profiles: dict[str, dict[str, Any]] = {}
 agent_status: dict[str, str] = {}
 session_agents: dict[str, set[str]] = defaultdict(set)
 session_ws_connections: dict[str, set[WebSocket]] = defaultdict(set)
 session_status: dict[str, str] = defaultdict(lambda: "active")
+session_participants: dict[str, dict[str, dict[str, Any]]] = defaultdict(dict)
+terminal_sessions: dict[str, dict[str, Any]] = {}
+
+
+STATIC_MACHINES: dict[str, dict[str, Any]] = {
+    "local": {
+        "machineId": "local",
+        "displayName": "本地电脑",
+        "location": "local",
+        "status": "online",
+        "launcherStatus": "disconnected",
+        "agents": [
+            {"agentTemplateId": "reasonix-local", "agentName": "Reasonix", "agentType": "reasonix", "status": "standby", "capabilities": {"agent": "reasonix"}},
+            {"agentTemplateId": "codex-local", "agentName": "Codex", "agentType": "codex", "status": "standby", "capabilities": {"agent": "codex"}},
+            {"agentTemplateId": "claude-local", "agentName": "Claude", "agentType": "claude", "status": "standby", "capabilities": {"agent": "claude"}},
+            {"agentTemplateId": "opencode-local", "agentName": "OpenCode", "agentType": "opencode", "status": "standby", "capabilities": {"agent": "opencode"}},
+        ],
+    },
+    "wuying-01": {
+        "machineId": "wuying-01",
+        "displayName": "无影-01",
+        "location": "wuying",
+        "status": "online",
+        "launcherStatus": "disconnected",
+        "agents": [
+            {"agentTemplateId": "reasonix-wuying-01", "agentName": "Reasonix", "agentType": "reasonix", "status": "standby", "capabilities": {"agent": "reasonix"}},
+            {"agentTemplateId": "codex-wuying-01", "agentName": "Codex", "agentType": "codex", "status": "standby", "capabilities": {"agent": "codex"}},
+        ],
+    },
+    "wuying-02": {
+        "machineId": "wuying-02",
+        "displayName": "无影-02",
+        "location": "wuying",
+        "status": "offline",
+        "launcherStatus": "disconnected",
+        "agents": [],
+    },
+    "jd-ecs": {
+        "machineId": "jd-ecs",
+        "displayName": "JD-ECS",
+        "location": "jd-ecs",
+        "status": "online",
+        "launcherStatus": "disconnected",
+        "agents": [
+            {"agentTemplateId": "hermes-jd-ecs", "agentName": "Hermes", "agentType": "hermes", "status": "standby", "capabilities": {"agent": "hermes"}},
+            {"agentTemplateId": "scc-jd-ecs", "agentName": "SCC", "agentType": "scc", "status": "standby", "capabilities": {"agent": "claude"}},
+        ],
+    },
+    "aws-hk": {
+        "machineId": "aws-hk",
+        "displayName": "AWS-HK",
+        "location": "aws-hk",
+        "status": "online",
+        "launcherStatus": "disconnected",
+        "agents": [
+            {"agentTemplateId": "reasonix-aws-hk", "agentName": "Reasonix", "agentType": "reasonix", "status": "standby", "capabilities": {"agent": "reasonix", "international": True}},
+        ],
+    },
+}
 
 
 def sse_frame(event: AgentStreamEvent) -> str:
@@ -142,6 +237,8 @@ def sse_frame(event: AgentStreamEvent) -> str:
 
 
 async def publish_event(event: AgentStreamEvent) -> None:
+    event.seq = session_seq_counters[event.session_id]
+    session_seq_counters[event.session_id] += 1
     session_history[event.session_id].append(event)
     subscribers = list(session_subscribers[event.session_id])
     for queue in subscribers:
@@ -273,6 +370,118 @@ def cost_guard_snapshot(cost_policy: dict[str, Any] | None = None) -> dict[str, 
         }
         for agent_type in sorted(types)
     }
+
+
+def template_agent_type(template_id: str) -> str:
+    lowered = template_id.lower()
+    if "codex" in lowered:
+        return "codex"
+    if "scc" in lowered:
+        return "scc"
+    if "claude" in lowered:
+        return "claude"
+    if "hermes" in lowered:
+        return "hermes"
+    if "opencode" in lowered:
+        return "opencode"
+    if "reasonix" in lowered:
+        return "reasonix"
+    return "generic"
+
+
+def machine_snapshot() -> list[DormMachine]:
+    machines = {machine_id: dict(machine) for machine_id, machine in STATIC_MACHINES.items()}
+    for machine_id in launcher_connections:
+        machine = machines.setdefault(
+            machine_id,
+            {
+                "machineId": machine_id,
+                "displayName": machine_id,
+                "location": "other",
+                "status": "online",
+                "launcherStatus": "connected",
+                "agents": [],
+            },
+        )
+        machine["status"] = "online"
+        machine["launcherStatus"] = "connected"
+
+    for agent_id, profile in agent_profiles.items():
+        host = str(profile.get("host_id") or profile.get("agent_name") or "")
+        machine_id = "wuying-01" if "wuying" in host else "jd-ecs" if "silicon" in host else "local"
+        machine = machines.setdefault(
+            machine_id,
+            {
+                "machineId": machine_id,
+                "displayName": machine_id,
+                "location": "other",
+                "status": "online",
+                "launcherStatus": "disconnected",
+                "agents": [],
+            },
+        )
+        agent_name = str(profile.get("agent_name") or agent_id)
+        agent_type = agent_type_for(agent_id)
+        status_value = "standby" if agent_status.get(agent_id) == "online_idle" else "busy"
+        existing = {
+            str(agent.get("agentTemplateId"))
+            for agent in machine.get("agents", [])
+            if isinstance(agent, dict)
+        }
+        template_id = f"{agent_type}-{machine_id}-{agent_id[:8]}"
+        if template_id not in existing:
+            machine.setdefault("agents", []).append(
+                {
+                    "agentTemplateId": template_id,
+                    "agentName": agent_name,
+                    "agentType": agent_type,
+                    "status": status_value,
+                    "capabilities": profile.get("capabilities") or {},
+                }
+            )
+
+    return [DormMachine.model_validate(machine) for machine in machines.values()]
+
+
+async def record_agent_output(
+    session_id: str,
+    agent_id: str,
+    terminal_id: str,
+    stream: str,
+    content: str,
+    seq: int,
+) -> None:
+    await publish_event(
+        AgentStreamEvent(
+            session_id=session_id,
+            agent_id=agent_id,
+            type="text" if stream == "stdout" else "warning",
+            payload={
+                "event_type": "agent.output",
+                "terminal_id": terminal_id,
+                "stream": stream,
+                "seq": seq,
+                "content": content,
+                "truncated": False,
+            },
+        )
+    )
+    asyncio.create_task(
+        asyncio.to_thread(
+            post_orchestrator_session_event,
+            session_id,
+            {
+                "type": "agent.output",
+                "session_id": session_id,
+                "agent_id": agent_id,
+                "terminal_id": terminal_id,
+                "stream": stream,
+                "seq": seq,
+                "content": content,
+                "truncated": False,
+            },
+        )
+    )
 
 
 def select_invite_targets(
@@ -449,6 +658,19 @@ def health() -> dict[str, Any]:
     }
 
 
+@app.get("/machines", response_model=list[DormMachine])
+def list_machines() -> list[DormMachine]:
+    return machine_snapshot()
+
+
+@app.get("/machines/{machine_id}/agents", response_model=list[DormAgent])
+def list_machine_agents(machine_id: str) -> list[DormAgent]:
+    for machine in machine_snapshot():
+        if machine.machineId == machine_id:
+            return machine.agents
+    raise HTTPException(status_code=status.HTTP_404_NOT_FOUND, detail="Machine not found.")
+
+
 @app.post("/sessions", response_model=SessionCreateResponse, status_code=status.HTTP_201_CREATED)
 async def create_session(request: SessionCreateRequest) -> SessionCreateResponse:
     session_id = request.session_id or str(uuid4())
@@ -508,6 +730,41 @@ async def append_session_event(session_id: str, event: AgentStreamEvent) -> dict
     return {"status": "accepted"}
 
 
+@app.get("/sessions/{session_id}/events")
+async def get_session_events(
+    session_id: str,
+    event_type: str | None = None,
+    from_seq: int = 0,
+) -> list[dict[str, Any]]:
+    """Return session event history for xterm replay. Supports from_seq for incremental loads."""
+    history = list(session_history.get(session_id, []))
+    result = []
+    for event in history:
+        if event.seq < from_seq:
+            continue
+        if event_type:
+            payload_etype = event.payload.get("event_type") or event.payload.get("type")
+            if payload_etype != event_type:
+                continue
+        result.append(event.model_dump(mode="json"))
+    return result
+
+
+@app.get("/machines")
+async def list_machines() -> list[dict[str, Any]]:
+    """Return all registered machines and their status."""
+    return list(machine_registry.values())
+
+
+@app.get("/machines/{machine_id}/agents")
+async def get_machine_agents(machine_id: str) -> list[dict[str, Any]]:
+    """Return agents registered under a specific machine."""
+    machine = machine_registry.get(machine_id)
+    if not machine:
+        raise HTTPException(status_code=status.HTTP_404_NOT_FOUND, detail="Machine not found")
+    return machine.get("agents", [])
+
+
 @app.post("/sessions/{session_id}/message", status_code=status.HTTP_202_ACCEPTED)
 async def send_session_message(session_id: str, request: SessionMessageRequest) -> dict[str, str]:
     message = {
@@ -524,6 +781,70 @@ async def send_session_message(session_id: str, request: SessionMessageRequest) 
         message["message"] = request.message
     await publish_session_message(session_id, message)
     return {"status": "sent"}
+
+
+@app.post("/sessions/{session_id}/participants", response_model=ParticipantCreateResponse)
+async def create_participant(session_id: str, request: ParticipantCreateRequest) -> ParticipantCreateResponse:
+    machines = {machine.machineId: machine for machine in machine_snapshot()}
+    machine = machines.get(request.machine_id)
+    if machine is None:
+        raise HTTPException(status_code=status.HTTP_404_NOT_FOUND, detail="Machine not found.")
+    if machine.status != "online":
+        raise HTTPException(status_code=status.HTTP_409_CONFLICT, detail="Machine is offline.")
+
+    agent = next((item for item in machine.agents if item.agentTemplateId == request.agent_template_id), None)
+    if agent is None:
+        raise HTTPException(status_code=status.HTTP_404_NOT_FOUND, detail="Agent template not found.")
+    if agent.status not in {"standby", "busy"}:
+        raise HTTPException(status_code=status.HTTP_409_CONFLICT, detail="Agent is not available.")
+
+    participant_id = str(uuid4())
+    terminal_id = str(uuid4())
+    agent_id = f"{request.machine_id}:{request.agent_template_id}"
+    session_participants[session_id][participant_id] = {
+        "session_id": session_id,
+        "participant_id": participant_id,
+        "machine_id": request.machine_id,
+        "agent_template_id": request.agent_template_id,
+        "agent_name": agent.agentName,
+        "agent_type": agent.agentType,
+        "terminal_id": terminal_id,
+        "role": request.role,
+        "status": "summoned",
+        "initial_context": request.initial_context,
+    }
+    terminal_sessions[terminal_id] = {
+        "session_id": session_id,
+        "participant_id": participant_id,
+        "machine_id": request.machine_id,
+        "agent_template_id": request.agent_template_id,
+        "agent_name": agent.agentName,
+        "agent_type": agent.agentType,
+        "role": request.role,
+        "agent_id": agent_id,
+        "seq": 0,
+    }
+    session_agents[session_id].add(agent_id)
+    await publish_session_message(
+        session_id,
+        {
+            "type": "session.participant_summoned",
+            "session_id": session_id,
+            "agent_id": agent_id,
+            "participant_id": participant_id,
+            "terminal_id": terminal_id,
+            "machine_id": request.machine_id,
+            "agent_template_id": request.agent_template_id,
+            "agent_name": agent.agentName,
+            "agent_type": agent.agentType,
+            "role": request.role,
+        },
+    )
+    return ParticipantCreateResponse(
+        participant_id=participant_id,
+        terminal_id=terminal_id,
+        pty_ws_url=f"{PUBLIC_GATEWAY_WS_URL.rstrip('/')}/ws/pty/{agent_id}/{terminal_id}?session_id={session_id}",
+    )
 
 
 @app.get("/stream/sessions/{session_id}")
@@ -563,6 +884,12 @@ async def stream_session(session_id: str, request: Request) -> StreamingResponse
 async def launcher_ws(websocket: WebSocket, machine_id: str) -> None:
     await websocket.accept()
     launcher_connections[machine_id] = websocket
+    machine_registry[machine_id] = {
+        "machine_id": machine_id,
+        "status": "online",
+        "agents": [],
+        "connected_at": datetime.now(timezone.utc).isoformat(),
+    }
     try:
         async for raw_message in websocket.iter_text():
             try:
@@ -577,12 +904,73 @@ async def launcher_ws(websocket: WebSocket, machine_id: str) -> None:
                     )
                 )
                 continue
+            if launcher_event.type == "register":
+                machine_registry[machine_id].update({
+                    "status": launcher_event.data or "online",
+                    "agents": launcher_event.agents,
+                })
+                continue
             await publish_event(launcher_event_to_agent_event(machine_id, launcher_event))
     except WebSocketDisconnect:
         pass
     finally:
         if launcher_connections.get(machine_id) is websocket:
             launcher_connections.pop(machine_id, None)
+        if machine_id in machine_registry:
+            machine_registry[machine_id]["status"] = "offline"
+
+
+@app.websocket("/ws/pty/{agent_id}/{terminal_id}")
+async def pty_ws(websocket: WebSocket, agent_id: str, terminal_id: str) -> None:
+    await websocket.accept()
+    session_id = websocket.query_params.get("session_id") or terminal_sessions.get(terminal_id, {}).get("session_id") or terminal_id
+    terminal = terminal_sessions.setdefault(
+        terminal_id,
+        {
+            "session_id": session_id,
+            "agent_id": agent_id,
+            "agent_name": agent_id,
+            "agent_type": template_agent_type(agent_id),
+            "seq": 0,
+        },
+    )
+    terminal["session_id"] = session_id
+    terminal["agent_id"] = agent_id
+    seq = int(terminal.get("seq") or 0)
+
+    async def send_output(stream: str, content: str) -> None:
+        nonlocal seq
+        seq += 1
+        terminal["seq"] = seq
+        await websocket.send_json({"type": stream, "data": content, "seq": seq})
+        await record_agent_output(session_id, agent_id, terminal_id, stream, content, seq)
+
+    try:
+        await send_output(
+            "stdout",
+            f"UnionAgents PTY bridge attached: {agent_id} terminal={terminal_id}\r\n",
+        )
+        await send_output(
+            "stdout",
+            "AW3a echo/smoke mode active. Real Launcher PTY will attach in AW3b.\r\n",
+        )
+        async for message in websocket.iter_json():
+            message_type = str(message.get("type") or "")
+            if message_type == "stdin":
+                data = str(message.get("data") or "")
+                await send_output("stdout", data)
+            elif message_type == "resize":
+                await send_output(
+                    "stdout",
+                    f"\r\n[resize rows={message.get('rows')} cols={message.get('cols')}]\r\n",
+                )
+            elif message_type == "close":
+                await websocket.send_json({"type": "exit", "exit_code": 0})
+                break
+            else:
+                await send_output("stderr", f"Unknown PTY message: {message_type}\r\n")
+    except WebSocketDisconnect:
+        pass
 
 
 @app.post("/launchers/{machine_id}/control", status_code=status.HTTP_202_ACCEPTED)
