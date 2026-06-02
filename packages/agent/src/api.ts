@@ -10,7 +10,7 @@ export interface Task {
   acceptance_check: Record<string, unknown> | null;
   dependencies: string[];
   priority: number;
-  required_capabilities: string[] | null;
+  required_capabilities: Record<string, unknown> | string[] | null;
 }
 
 export class OrchestratorApi {
@@ -36,6 +36,13 @@ export class OrchestratorApi {
   }
 
   async register(fingerprint: Record<string, unknown>): Promise<string> {
+    const agentType = this.cfg.agentType;
+    const capabilities = {
+      agent: agentType,
+      [agentType]: true,
+      coding: true,
+    };
+
     const body = {
       name: this.cfg.agentName,
       agent_type: this.cfg.agentType,
@@ -43,7 +50,7 @@ export class OrchestratorApi {
       model_policy: this.cfg.model,
       max_concurrency: this.cfg.maxConcurrency,
       network_capabilities: ['outbound-http'],
-      capabilities: { reasonix: true, coding: true },
+      capabilities,
       ...fingerprint,
     };
     const res = await this.post<{ agent_id: string }>('/agents/register', body);

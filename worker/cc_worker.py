@@ -16,6 +16,8 @@ from __future__ import annotations
 import json
 import logging
 import os
+from pathlib import Path
+import shutil
 import subprocess
 import sys
 import threading
@@ -95,6 +97,40 @@ def fail_task(base_url: str, task_id: str, agent_id: str, error_type: str, messa
 # Task execution — calls `claude -p` CLI (subscription, not API key)
 # ---------------------------------------------------------------------------
 
+def claude_command(extra_args: list[str]) -> list[str]:
+    cli = shutil.which("claude") or shutil.which("claude.cmd")
+    if cli:
+        suffix = Path(cli).suffix.lower()
+        if suffix == ".ps1":
+            return [
+                "powershell",
+                "-NoProfile",
+                "-ExecutionPolicy",
+                "Bypass",
+                "-File",
+                cli,
+                *extra_args,
+            ]
+        return [cli, *extra_args]
+
+    npm_dir = Path.home() / "AppData" / "Roaming" / "npm"
+    for candidate in (npm_dir / "claude.cmd", npm_dir / "claude.ps1"):
+        if candidate.exists():
+            if candidate.suffix.lower() == ".ps1":
+                return [
+                    "powershell",
+                    "-NoProfile",
+                    "-ExecutionPolicy",
+                    "Bypass",
+                    "-File",
+                    str(candidate),
+                    *extra_args,
+                ]
+            return [str(candidate), *extra_args]
+
+    raise FileNotFoundError("claude CLI not found in PATH")
+
+
 def execute_task(base_url: str, task: dict[str, Any], agent_id: str) -> None:
     task_id = task["id"]
     payload = task.get("payload", {})
@@ -126,7 +162,7 @@ def execute_task(base_url: str, task: dict[str, Any], agent_id: str) -> None:
     try:
         # Use Claude Code CLI with --output-format stream-json (subscription OAuth)
         result = subprocess.run(
-            ["claude", "-p", prompt, "--output-format", "stream-json"],
+            claude_command(["-p", prompt, "--output-format", "stream-json", "--verbose"]),
             capture_output=True,
             text=True,
             timeout=CLAUDE_TIMEOUT,
@@ -206,7 +242,7 @@ def main() -> int:
     # Verify claude CLI is available before registering
     try:
         ver = subprocess.run(
-            ["claude", "--version"], capture_output=True, text=True, timeout=10
+            claude_command(["--version"]), capture_output=True, text=True, timeout=10
         )
         logger.info("Claude Code CLI: %s", ver.stdout.strip() or "ok")
     except FileNotFoundError:

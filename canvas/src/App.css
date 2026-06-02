@@ -631,6 +631,14 @@ textarea {
   border-bottom: 1px solid #334155;
   flex-shrink: 0;
 }
+.pipeline-header {
+  display: flex; justify-content: space-between; align-items: center;
+  padding: 8px 16px 4px;
+  color: #e2e8f0; font-size: 13px; font-weight: 600;
+}
+.pipeline-subtitle {
+  color: #64748b; font-size: 11px; font-weight: 400;
+}
 .stage-pipeline {
   display: flex;
   align-items: center;
