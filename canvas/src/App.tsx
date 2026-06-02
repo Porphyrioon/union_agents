@@ -31,7 +31,7 @@ import './App.css'
 import { LayoutToolbar, applyLayout, type LayoutConfig } from './LayoutToolbar'
 import { ChatInput } from './ChatInput'
 import { StagePipeline, type StageState, type StageName } from './StagePipeline'
-// AgentSlot will be used in sidebar when stages are active
+import { useSessionStage } from './useSessionStage'
 
 const API_BASE = import.meta.env.VITE_ORCHESTRATOR_URL ?? 'http://111.228.42.18:8000'
 const STREAMING_BASE = import.meta.env.VITE_STREAMING_URL ?? 'http://111.228.42.18:8001'
@@ -444,14 +444,10 @@ function App() {
     sortBy: "status",
     groupBy: "none",
   })
-  const [stages, setStages] = useState<StageState[]>([
-    { name: "论证", round: 0, maxRounds: 2, status: "pending", participants: [], deliverables: [{ label: "署名意见", done: false }] },
-    { name: "决策", round: 0, maxRounds: 1, status: "pending", participants: [], deliverables: [{ label: "决策文档", done: false }] },
-    { name: "计划", round: 0, maxRounds: 1, status: "pending", participants: [], deliverables: [{ label: "行动计划", done: false }, { label: "Handoff", done: false }] },
-    { name: "实施", round: 0, maxRounds: 5, status: "pending", participants: [], deliverables: [{ label: "代码", done: false }, { label: "测试", done: false }] },
-    { name: "验收", round: 0, maxRounds: 1, status: "pending", participants: [], deliverables: [{ label: "老板确认", done: false }] },
-  ])
+  const [stages, setStages] = useState<StageState[]>([])
+  // useSessionStage called below after state declarations
   const [currentStage, setCurrentStage] = useState<StageName | null>(null)
+  useSessionStage(setStages, setCurrentStage)
   const [sessionEvents, setSessionEvents] = useState<Record<string, AgentStreamEvent[]>>({})
   const [loading, setLoading] = useState(true)
   const [saving, setSaving] = useState(false)
@@ -903,7 +899,7 @@ function App() {
             <MiniMap nodeStrokeWidth={3} pannable zoomable />
             <Controls />
           </ReactFlow>
-          <ChatInput onSend={(_msg) => { setCurrentStage("论证"); setStages(s => s.map(st => st.name === "论证" ? {...st, status: "active", round: 1} : st)); }} />
+          <ChatInput onSend={async (msg) => { try { const r = await fetch(API_BASE + "/sessions", { method: "POST", headers: {"Content-Type":"application/json"}, body: JSON.stringify({ goal: msg, invite: { capabilities: { agent: "reasonix" }, min_count: 1 } }) }); const d = await r.json(); if (d.session_id) { setCurrentStage("论证"); setStages(s => s.map(st => st.name === "论证" ? { ...st, status: "active", round: 1 } : st)); } } catch(e) { console.error(e); } }} />
         </div>
       </section>
 
