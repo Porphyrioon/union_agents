@@ -133,7 +133,7 @@ class ParticipantCreateResponse(BaseModel):
 
 
 class DormAgent(BaseModel):
-    agentTemplateId: str
+    agentTemplateId: str | None = None
     agentName: str
     agentType: str
     status: Literal["standby", "busy", "offline", "error"] = "standby"
