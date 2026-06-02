@@ -12,6 +12,11 @@ from typing import Any, Literal
 from uuid import UUID, uuid4
 
 from fastapi import FastAPI, HTTPException, Request, WebSocket, WebSocketDisconnect, status
+
+try:
+    from . import db as gateway_db
+except ImportError:
+    gateway_db = None
 from fastapi.middleware.cors import CORSMiddleware
 from fastapi.responses import StreamingResponse
 from pydantic import BaseModel, Field
@@ -132,6 +137,23 @@ class ParticipantCreateResponse(BaseModel):
     status: str = "summoned"
 
 
+class RoundCreateRequest(BaseModel):
+    round: int
+    leader_instruction: str = ""
+
+
+class RoundUpdateRequest(BaseModel):
+    decision: str = ""  # continue|rework|reassign|deploy|accept|dismiss
+    leader_review: str = ""
+    deployment_opinion: str = ""
+    next_action: str = ""
+
+
+class TaskAssignRequest(BaseModel):
+    agent_id: str
+    task: dict[str, Any] = Field(default_factory=dict)
+
+
 class DormAgent(BaseModel):
     agentTemplateId: str | None = None
     agentName: str
@@ -162,6 +184,18 @@ app.add_middleware(
     allow_headers=["*"],
 )
 
+
+@app.on_event("startup")
+async def _startup_db() -> None:
+    if gateway_db:
+        try:
+            pool = await gateway_db._get_pool()
+            if pool:
+                logger.info("Postgres persistence enabled")
+        except Exception:
+            pass
+
+
 session_subscribers: dict[str, set[asyncio.Queue[AgentStreamEvent]]] = defaultdict(set)
 session_history: dict[str, deque[AgentStreamEvent]] = defaultdict(
     lambda: deque(maxlen=EVENT_REPLAY_LIMIT)
@@ -177,6 +211,8 @@ session_ws_connections: dict[str, set[WebSocket]] = defaultdict(set)
 session_status: dict[str, str] = defaultdict(lambda: "active")
 session_participants: dict[str, dict[str, dict[str, Any]]] = defaultdict(dict)
 terminal_sessions: dict[str, dict[str, Any]] = {}
+pty_bridges: dict[str, asyncio.Queue] = {}
+session_rounds: dict[str, list[dict[str, Any]]] = defaultdict(list)
 
 
 STATIC_MACHINES: dict[str, dict[str, Any]] = {
@@ -245,6 +281,11 @@ async def publish_event(event: AgentStreamEvent) -> None:
     event.seq = session_seq_counters[event.session_id]
     session_seq_counters[event.session_id] += 1
     session_history[event.session_id].append(event)
+    if gateway_db:
+        asyncio.create_task(gateway_db.save_event(
+            event.session_id, event.seq, event.msg_id, event.agent_id,
+            event.type, event.payload, event.timestamp.isoformat(),
+        ))
     subscribers = list(session_subscribers[event.session_id])
     for queue in subscribers:
         if queue.full():
@@ -416,6 +457,12 @@ def machine_snapshot() -> list[DormMachine]:
             machine["displayName"] = reg["display_name"]
         if reg.get("agents"):
             machine["agents"] = reg["agents"]
+            # Ensure every agent has an agentTemplateId
+            for agent_entry in machine["agents"]:
+                if isinstance(agent_entry, dict) and not agent_entry.get("agentTemplateId"):
+                    agent_type = str(agent_entry.get("agentType") or "generic")
+                    agent_name = str(agent_entry.get("agentName") or "unknown")
+                    agent_entry["agentTemplateId"] = f"{agent_type}-{machine_id}-{agent_name}"
 
     for agent_id, profile in agent_profiles.items():
         host = str(profile.get("host_id") or profile.get("agent_name") or "")
@@ -504,8 +551,8 @@ def select_invite_targets(
     required_names = invite.get("required_names") or []
     explicit_min_count = "min_count" in invite and invite.get("min_count") is not None
     min_count = int(invite.get("min_count") or 1)
-    if not capabilities and not required_names:
-        raise ValueError("empty invite not allowed")
+    if not capabilities and not required_names and not explicit_min_count:
+        raise ValueError("empty invite: specify capabilities, required_names, or min_count")
 
     candidates: list[str] = []
     skipped: list[dict[str, Any]] = []
@@ -843,6 +890,86 @@ async def create_participant(session_id: str, request: ParticipantCreateRequest)
     )
 
 
+# ── Round management ──
+
+@app.get("/sessions/{session_id}/rounds")
+async def list_rounds(session_id: str) -> list[dict[str, Any]]:
+    return session_rounds.get(session_id, [])
+
+
+@app.post("/sessions/{session_id}/rounds", status_code=status.HTTP_201_CREATED)
+async def create_round(session_id: str, request: RoundCreateRequest) -> dict[str, Any]:
+    now = datetime.now(timezone.utc).isoformat()
+    round_record = {
+        "round_id": request.round,
+        "session_id": session_id,
+        "leader_instruction": request.leader_instruction,
+        "participant_assignments": {},
+        "agent_outputs": {},
+        "artifacts": [],
+        "blockers": [],
+        "leader_review": "",
+        "deployment_opinion": "",
+        "decision": "",
+        "next_action": "",
+        "created_at": now,
+        "closed_at": "",
+    }
+    session_rounds[session_id].append(round_record)
+    if gateway_db:
+        asyncio.create_task(gateway_db.save_round(session_id, round_record))
+    await publish_session_message(session_id, {
+        "type": "round_created",
+        "round": request.round,
+        "leader_instruction": request.leader_instruction,
+    })
+    return round_record
+
+
+@app.put("/sessions/{session_id}/rounds/{round_num}")
+async def close_round(session_id: str, round_num: int, request: RoundUpdateRequest) -> dict[str, Any]:
+    rounds = session_rounds.get(session_id, [])
+    target = next((r for r in rounds if r["round_id"] == round_num), None)
+    if not target:
+        raise HTTPException(status_code=status.HTTP_404_NOT_FOUND, detail="Round not found")
+    now = datetime.now(timezone.utc).isoformat()
+    target.update({
+        "decision": request.decision,
+        "leader_review": request.leader_review,
+        "deployment_opinion": request.deployment_opinion,
+        "next_action": request.next_action,
+        "closed_at": now,
+    })
+    if gateway_db:
+        asyncio.create_task(gateway_db.save_round(session_id, target))
+    await publish_session_message(session_id, {
+        "type": "round_closed",
+        "round": round_num,
+        "decision": request.decision,
+        "leader_review": request.leader_review,
+        "deployment_opinion": request.deployment_opinion,
+        "next_action": request.next_action,
+    })
+    return target
+
+
+# ── Task assignment ──
+
+@app.post("/sessions/{session_id}/assign", status_code=status.HTTP_202_ACCEPTED)
+async def assign_task(session_id: str, request: TaskAssignRequest) -> dict[str, str]:
+    agent_ws = agent_connections.get(request.agent_id)
+    if not agent_ws:
+        raise HTTPException(status_code=status.HTTP_404_NOT_FOUND, detail="Agent not connected")
+    task_msg = {
+        "type": "task_assigned",
+        "session_id": session_id,
+        "agent_id": request.agent_id,
+        "task": request.task,
+    }
+    await agent_ws.send_json(task_msg)
+    return {"status": "assigned", "agent_id": request.agent_id}
+
+
 @app.get("/stream/sessions/{session_id}")
 async def stream_session(session_id: str, request: Request) -> StreamingResponse:
     queue: asyncio.Queue[AgentStreamEvent] = asyncio.Queue(maxsize=MAX_EVENT_QUEUE_SIZE)
@@ -889,8 +1016,31 @@ async def launcher_ws(websocket: WebSocket, machine_id: str) -> None:
     }
     try:
         async for raw_message in websocket.iter_text():
+            # Route PTY messages (stdout/stderr/exit with terminal_id) to pty_bridges
             try:
-                launcher_event = LauncherEvent.model_validate_json(raw_message)
+                raw_obj = json.loads(raw_message)
+            except json.JSONDecodeError:
+                await publish_event(
+                    AgentStreamEvent(
+                        session_id=f"launcher-{machine_id}",
+                        agent_id=machine_id,
+                        type="error",
+                        payload={"message": "Invalid JSON from launcher", "recoverable": True},
+                    )
+                )
+                continue
+
+            # PTY routing: messages with terminal_id go to the PTY bridge
+            pty_tid = raw_obj.get("terminal_id") or ""
+            if pty_tid and pty_tid in pty_bridges:
+                try:
+                    pty_bridges[pty_tid].put_nowait(raw_obj)
+                except asyncio.QueueFull:
+                    pass
+                continue
+
+            try:
+                launcher_event = LauncherEvent.model_validate(raw_obj)
             except ValueError:
                 await publish_event(
                     AgentStreamEvent(
@@ -948,32 +1098,99 @@ async def pty_ws(websocket: WebSocket, agent_id: str, terminal_id: str) -> None:
         await websocket.send_json({"type": stream, "data": content, "seq": seq})
         await record_agent_output(session_id, agent_id, terminal_id, stream, content, seq)
 
-    try:
+    # Try to bridge to Launcher
+    machine_id = agent_id.split(":")[0] if ":" in agent_id else ""
+    launcher = launcher_connections.get(machine_id)
+    agent_type = terminal.get("agent_type") or template_agent_type(agent_id)
+
+    if launcher:
+        await send_output("stdout", f"PTY bridging to Launcher: {machine_id} ({agent_type})\r\n")
+        await send_output("stdout", f"terminal={terminal_id}\r\n\r\n")
+
+        # Create queue for this PTY bridge
+        pty_bridges[terminal_id] = asyncio.Queue(maxsize=256)
+        launcher_done = asyncio.Event()
+
+        async def _forward_launcher_output():
+            nonlocal seq
+            queue = pty_bridges.get(terminal_id)
+            if not queue:
+                return
+            while not launcher_done.is_set():
+                try:
+                    msg = await asyncio.wait_for(queue.get(), timeout=0.5)
+                except asyncio.TimeoutError:
+                    continue
+                msg_type = msg.get("type") or ""
+                if msg_type in ("stdout", "stderr"):
+                    await send_output(msg_type, msg.get("data") or "")
+                elif msg_type == "exit":
+                    launcher_done.set()
+                    await send_output("stdout", f"\r\n[PTY exited {msg.get('exit_code')}]\r\n")
+                elif msg_type == "pty_error":
+                    await send_output("stderr", f"\r\n[PTY error: {msg.get('message')}]\r\n")
+                    launcher_done.set()
+
+        # Spawn PTY on Launcher
+        await launcher.send_json({
+            "action": "pty_spawn",
+            "terminal_id": terminal_id,
+            "agent_type": agent_type,
+        })
+
+        forward_task = asyncio.create_task(_forward_launcher_output())
+
+        try:
+            async for message in websocket.iter_json():
+                msg_type = str(message.get("type") or "")
+                if msg_type == "stdin":
+                    await launcher.send_json({
+                        "action": "pty_stdin",
+                        "terminal_id": terminal_id,
+                        "data": str(message.get("data") or ""),
+                    })
+                elif msg_type == "close":
+                    await launcher.send_json({
+                        "action": "pty_signal",
+                        "terminal_id": terminal_id,
+                        "signal": "SIGTERM",
+                    })
+                    break
+                elif msg_type == "resize":
+                    pass  # future: forward resize
+        except WebSocketDisconnect:
+            pass
+        finally:
+            launcher_done.set()
+            pty_bridges.pop(terminal_id, None)
+            forward_task.cancel()
+            try:
+                await forward_task
+            except asyncio.CancelledError:
+                pass
+
+    else:
+        # Fallback: echo/smoke mode when no Launcher connected
         await send_output(
             "stdout",
             f"UnionAgents PTY bridge attached: {agent_id} terminal={terminal_id}\r\n",
         )
         await send_output(
             "stdout",
-            "AW3a echo/smoke mode active. Real Launcher PTY will attach in AW3b.\r\n",
+            "AW3a echo/smoke mode. No Launcher connected for this machine.\r\n",
         )
         async for message in websocket.iter_json():
             message_type = str(message.get("type") or "")
             if message_type == "stdin":
                 data = str(message.get("data") or "")
                 await send_output("stdout", data)
-            elif message_type == "resize":
-                await send_output(
-                    "stdout",
-                    f"\r\n[resize rows={message.get('rows')} cols={message.get('cols')}]\r\n",
-                )
             elif message_type == "close":
                 await websocket.send_json({"type": "exit", "exit_code": 0})
                 break
-            else:
-                await send_output("stderr", f"Unknown PTY message: {message_type}\r\n")
-    except WebSocketDisconnect:
-        pass
+    return  # pty_ws
+
+# Legacy: the launcher_ws handler needs to route pty-related messages to the PTY bridge
+# We hook into the existing launcher message loop to route stdout/stderr/exit to pty clients
 
 
 @app.post("/launchers/{machine_id}/control", status_code=status.HTTP_202_ACCEPTED)

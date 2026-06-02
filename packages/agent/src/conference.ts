@@ -1,6 +1,6 @@
 import WebSocket from 'ws';
 import { AgentConfig } from './config';
-import { OrchestratorApi } from './api';
+import { OrchestratorApi, Task } from './api';
 import { agentSession } from './session';
 import { codexAgentSession } from './codex-session';
 import { makeLogger } from './logger';
@@ -92,21 +92,46 @@ export async function runConferenceRoom(
           break;
 
         case 'task_assigned': {
-          const assignedTaskId = msg['task_id'] as string | undefined;
-          log.info('task_assigned task_id=%s — polling orchestrator', assignedTaskId);
+          const assignedTaskId = (msg['task_id'] as string) || (msg['task'] as Record<string,unknown>)?.title as string || 'task';
+          const inlineTask = msg['task'] as Record<string, unknown> | undefined;
+          log.info('task_assigned task_id=%s inline=%s', assignedTaskId, inlineTask ? 'yes' : 'no');
 
           void (async () => {
             try {
-              const task = await api.poll(agentId);
+              // Try polling orchestrator first; fall back to inline task from message
+              const polled = await api.poll(agentId);
+              const task: Task | null = polled || (inlineTask ? {
+                id: `gw-${crypto.randomUUID()}` as string,
+                title: (inlineTask['title'] as string) || (inlineTask['description'] as string) || assignedTaskId,
+                description: (inlineTask['description'] as string) || (inlineTask['title'] as string) || '',
+                task_type: (inlineTask['task_type'] as string) || 'feature-implementation',
+                status: 'running',
+                payload: {
+                  instruction: inlineTask['description'] || inlineTask['title'] || '',
+                  ...inlineTask,
+                },
+                acceptance_check: {},
+                required_capabilities: {},
+                dependencies: [],
+                priority: 100,
+                max_attempts: 1,
+                attempt_no: 1,
+                lease_owner: agentId,
+                created_by: 'gateway',
+              } as unknown as Task : null);
+              if (polled) {
+                log.info('using orchestrator task: %s', polled.title);
+              } else if (inlineTask) {
+                log.info('using inline task: %s', task?.title);
+              }
               if (!task) {
-                log.warn('poll returned null after task_assigned signal');
+                log.warn('no task found (orchestrator poll returned null, no inline task)');
                 sessionSend({ type: 'blocker', reason: 'task_not_found' });
                 return;
               }
 
               log.info('executing task_id=%s title=%s', task.id, task.title);
 
-              // Signal running to session channel (dual-write: real-time progress)
               sessionSend({
                 type: 'task_progress',
                 task_id: task.id,
@@ -120,14 +145,13 @@ export async function runConferenceRoom(
                 await agentSession(task, agentId, cfg, api, invite.stage);
               }
 
-              // Task persisted to /tasks by agentSession; also broadcast to session WS
               sessionSend({
                 type: 'task_complete',
                 task_id: task.id,
                 summary: task.title,
                 artifacts: [],
               });
-              log.info('task_id=%s done — persisted to /tasks + broadcast to session', task.id);
+              log.info('task_id=%s done', task.id);
 
             } catch (err) {
               log.error('task execution failed: %s', (err as Error).message);

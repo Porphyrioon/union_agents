@@ -66,18 +66,44 @@ async function runConferenceRoom(invite, agentId, cfg, api, log) {
                     log.info('[hub→%s] %s: %s', cfg.agentName, msg['from'] ?? 'hub', String(msg['content'] ?? '').slice(0, 120));
                     break;
                 case 'task_assigned': {
-                    const assignedTaskId = msg['task_id'];
-                    log.info('task_assigned task_id=%s — polling orchestrator', assignedTaskId);
+                    const assignedTaskId = msg['task_id'] || msg['task']?.title || 'task';
+                    const inlineTask = msg['task'];
+                    log.info('task_assigned task_id=%s inline=%s', assignedTaskId, inlineTask ? 'yes' : 'no');
                     void (async () => {
                         try {
-                            const task = await api.poll(agentId);
+                            // Try polling orchestrator first; fall back to inline task from message
+                            const polled = await api.poll(agentId);
+                            const task = polled || (inlineTask ? {
+                                id: `gw-${crypto.randomUUID()}`,
+                                title: inlineTask['title'] || inlineTask['description'] || assignedTaskId,
+                                description: inlineTask['description'] || inlineTask['title'] || '',
+                                task_type: inlineTask['task_type'] || 'feature-implementation',
+                                status: 'running',
+                                payload: {
+                                    instruction: inlineTask['description'] || inlineTask['title'] || '',
+                                    ...inlineTask,
+                                },
+                                acceptance_check: {},
+                                required_capabilities: {},
+                                dependencies: [],
+                                priority: 100,
+                                max_attempts: 1,
+                                attempt_no: 1,
+                                lease_owner: agentId,
+                                created_by: 'gateway',
+                            } : null);
+                            if (polled) {
+                                log.info('using orchestrator task: %s', polled.title);
+                            }
+                            else if (inlineTask) {
+                                log.info('using inline task: %s', task?.title);
+                            }
                             if (!task) {
-                                log.warn('poll returned null after task_assigned signal');
+                                log.warn('no task found (orchestrator poll returned null, no inline task)');
                                 sessionSend({ type: 'blocker', reason: 'task_not_found' });
                                 return;
                             }
                             log.info('executing task_id=%s title=%s', task.id, task.title);
-                            // Signal running to session channel (dual-write: real-time progress)
                             sessionSend({
                                 type: 'task_progress',
                                 task_id: task.id,
@@ -90,14 +116,13 @@ async function runConferenceRoom(invite, agentId, cfg, api, log) {
                             else {
                                 await (0, session_1.agentSession)(task, agentId, cfg, api, invite.stage);
                             }
-                            // Task persisted to /tasks by agentSession; also broadcast to session WS
                             sessionSend({
                                 type: 'task_complete',
                                 task_id: task.id,
                                 summary: task.title,
                                 artifacts: [],
                             });
-                            log.info('task_id=%s done — persisted to /tasks + broadcast to session', task.id);
+                            log.info('task_id=%s done', task.id);
                         }
                         catch (err) {
                             log.error('task execution failed: %s', err.message);
