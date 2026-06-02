@@ -34,6 +34,18 @@ IS_WINDOWS = platform.system() == "Windows"
 # session_id → running asyncio.subprocess.Process
 _sessions: dict[str, asyncio.subprocess.Process] = {}
 
+# terminal_id → running PTY subprocess
+_pty_sessions: dict[str, asyncio.subprocess.Process] = {}
+
+# CLI command to spawn per agent type (PTY interactive mode)
+AGENT_LAUNCH_COMMANDS: dict[str, list[str]] = {
+    "reasonix": ["bash"] if not IS_WINDOWS else ["cmd.exe", "/Q"],
+    "codex":    ["codex"],
+    "claude":   ["claude"],
+    "scc":      ["bash"] if not IS_WINDOWS else ["cmd.exe", "/Q"],
+    "shell":    ["bash"] if not IS_WINDOWS else ["cmd.exe", "/Q"],
+}
+
 
 # ---------------------------------------------------------------------------
 # Helpers
@@ -117,6 +129,110 @@ async def _stream_output(
         "session_id": session_id,
         "exit_code": exit_code,
     })
+
+
+# ---------------------------------------------------------------------------
+# PTY handler  (Canvas → Launcher direct connection)
+# ---------------------------------------------------------------------------
+
+async def _pty_handler(websocket: Any, agent_id: str, terminal_id: str) -> None:
+    """Spawn a CLI process and bridge its stdin/stdout over the WebSocket."""
+    cmd = AGENT_LAUNCH_COMMANDS.get(agent_id) or (
+        ["bash"] if not IS_WINDOWS else ["cmd.exe", "/Q"]
+    )
+    logger.info("PTY connect agent=%s terminal=%s cmd=%s", agent_id, terminal_id, cmd)
+
+    try:
+        proc = await asyncio.create_subprocess_exec(
+            *cmd,
+            stdin=asyncio.subprocess.PIPE,
+            stdout=asyncio.subprocess.PIPE,
+            stderr=asyncio.subprocess.STDOUT,  # merge stderr → single stream
+        )
+    except FileNotFoundError:
+        await websocket.send(json.dumps({
+            "type": "error",
+            "data": f"Command not found: {cmd[0]!r}",
+        }))
+        return
+
+    _pty_sessions[terminal_id] = proc
+
+    async def _read_stdout() -> None:
+        assert proc.stdout
+        while True:
+            chunk = await proc.stdout.read(4096)
+            if not chunk:
+                break
+            try:
+                await websocket.send(json.dumps({
+                    "type": "stdout",
+                    "data": chunk.decode(errors="replace"),
+                }))
+            except Exception:
+                break
+        exit_code = await proc.wait()
+        _pty_sessions.pop(terminal_id, None)
+        try:
+            await websocket.send(json.dumps({"type": "exit", "exit_code": exit_code}))
+        except Exception:
+            pass
+
+    async def _read_ws() -> None:
+        try:
+            async for raw in websocket:
+                try:
+                    msg = json.loads(raw)
+                except json.JSONDecodeError:
+                    continue
+                if msg.get("type") == "stdin" and proc.stdin:
+                    data = msg.get("data", "")
+                    proc.stdin.write(data.encode())
+                    await proc.stdin.drain()
+                elif msg.get("type") == "signal":
+                    if IS_WINDOWS:
+                        proc.terminate()
+                    else:
+                        sig = getattr(signal, msg.get("signal", "SIGINT"), signal.SIGINT)
+                        proc.send_signal(sig)
+        except Exception:
+            pass
+
+    stdout_task = asyncio.create_task(_read_stdout())
+    ws_task = asyncio.create_task(_read_ws())
+    await asyncio.wait([stdout_task, ws_task], return_when=asyncio.FIRST_COMPLETED)
+    stdout_task.cancel()
+    ws_task.cancel()
+
+    # Cleanup process
+    if proc.returncode is None:
+        try:
+            proc.terminate()
+            await asyncio.wait_for(proc.wait(), timeout=3)
+        except Exception:
+            proc.kill()
+    _pty_sessions.pop(terminal_id, None)
+    logger.info("PTY closed agent=%s terminal=%s exit=%s", agent_id, terminal_id, proc.returncode)
+
+
+def _parse_pty_path(path: str) -> tuple[str, str] | None:
+    """Return (agent_id, terminal_id) if path matches /ws/pty/{a}/{t}, else None."""
+    parts = [p for p in path.strip("/").split("/") if p]
+    if len(parts) == 4 and parts[0] == "ws" and parts[1] == "pty":
+        return parts[2], parts[3]
+    return None
+
+
+async def _route_handler(websocket: Any, token: str) -> None:
+    """Route incoming WS connections: PTY paths go to _pty_handler, rest to _handler."""
+    req = getattr(websocket, "request", None)
+    path = req.path if req and hasattr(req, "path") else getattr(websocket, "path", "/")
+    pty = _parse_pty_path(path)
+    if pty:
+        agent_id, terminal_id = pty
+        await _pty_handler(websocket, agent_id, terminal_id)
+    else:
+        await _handler(websocket, token)
 
 
 # ---------------------------------------------------------------------------
@@ -229,7 +345,7 @@ def main() -> int:
     async def _serve() -> None:
         from websockets.server import serve
 
-        async with serve(lambda ws: _handler(ws, args.token), args.host, args.port):
+        async with serve(lambda ws: _route_handler(ws, args.token), args.host, args.port):
             logger.info(
                 "Launcher Daemon on ws://%s:%d  token=%s",
                 args.host, args.port,
