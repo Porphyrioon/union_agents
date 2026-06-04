@@ -277,13 +277,36 @@ STATIC_MACHINES: dict[str, dict[str, Any]] = {
         "status": "online",
         "launcherStatus": "disconnected",
         "agents": [
-            {"agentTemplateId": "reasonix-aws-hk", "agentName": "Reasonix", "agentType": "reasonix", "status": "standby", "capabilities": {"agent": "reasonix", "international": True}},
+            {"agentTemplateId": "reasonix-aws-hk", "agentName": "小弟", "agentType": "reasonix", "status": "standby", "capabilities": {"agent": "reasonix", "international": True}},
+        ],
+    },
+    "thinkbook14": {
+        "machineId": "thinkbook14",
+        "displayName": "ThinkBook（老何日常用机）",
+        "location": "local",
+        "status": "online",
+        "launcherStatus": "disconnected",
+        "agents": [
+            {"agentTemplateId": "tcc-thinkbook14", "agentName": "桃叉叉", "agentType": "claude_code", "status": "standby", "capabilities": {"agent": "claude"}},
+            {"agentTemplateId": "codex-xiaokou-ua-server", "agentName": "小寇", "agentType": "codex", "status": "standby", "capabilities": {"agent": "codex"}},
+            {"agentTemplateId": "老三", "agentName": "老三", "agentType": "reasonix", "status": "standby", "capabilities": {"agent": "reasonix"}},
+        ],
+    },
+    "taipei-ecs": {
+        "machineId": "taipei-ecs",
+        "displayName": "台北 ECS",
+        "location": "taipei",
+        "status": "online",
+        "launcherStatus": "disconnected",
+        "agents": [
+            {"agentTemplateId": "sandbox-guardian-taipei", "agentName": "沙箱守护者", "agentType": "sandbox_guardian", "status": "standby", "capabilities": {"agent": "sandbox_guardian", "git_review": True}},
         ],
     },
 }
 
 # wake_on_knock_patched
 AGENT_SPAWN_TEMPLATES: dict[str, dict] = {
+    # ── JD-ECS (Linux, 内网 ***REMOVED***) ──────────────────────────────────────
     "scc-jd-ecs": {
         "machine_id": "jd-ecs",
         "command": [
@@ -298,6 +321,64 @@ AGENT_SPAWN_TEMPLATES: dict[str, dict] = {
             "--max-concurrency", "1",
         ],
         "cwd": "/root/UnionAgents",
+        "env": {},
+    },
+    # ── ThinkBook（Windows，连公网 JD-ECS）───────────────────────────────────
+    "tcc-thinkbook14": {
+        "machine_id": "thinkbook14",
+        "command": [
+            "node", "D:\\UnionAgents\\packages\\agent\\dist\\cli.js", "run",
+            "--mode", "standby",
+            "--agent-name", "tcc-thinkbook14",
+            "--agent-type", "claude_code",
+            "--orchestrator-url", "http://111.228.42.18:8000",
+            "--gateway-url", "ws://111.228.42.18:8001",
+            "--workspace-root", "D:\\UnionAgents",
+            "--skill", "D:\\UnionAgents\\skills\\iron-law-standard\\SKILL.md",
+            "--max-concurrency", "1",
+        ],
+        "cwd": "D:\\UnionAgents",
+        "env": {},
+    },
+    "codex-xiaokou-ua-server": {
+        "machine_id": "thinkbook14",
+        "command": [
+            "node", "D:\\UnionAgents\\packages\\agent\\dist\\cli.js", "run",
+            "--mode", "standby",
+            "--agent-name", "codex-xiaokou-ua-server",
+            "--agent-type", "codex",
+            "--orchestrator-url", "http://111.228.42.18:8000",
+            "--gateway-url", "ws://111.228.42.18:8001",
+            "--workspace-root", "D:\\UnionAgents",
+            "--skill", "D:\\UnionAgents\\skills\\iron-law-standard\\SKILL.md",
+            "--max-concurrency", "1",
+        ],
+        "cwd": "D:\\UnionAgents",
+        "env": {},
+    },
+    "老三": {
+        "machine_id": "thinkbook14",
+        "command": [
+            "node", "D:\\UnionAgents\\packages\\agent\\dist\\cli.js", "run",
+            "--mode", "standby",
+            "--agent-name", "老三",
+            "--agent-type", "reasonix",
+            "--orchestrator-url", "http://111.228.42.18:8000",
+            "--gateway-url", "ws://111.228.42.18:8001",
+            "--workspace-root", "D:\\UnionAgents",
+            "--skill", "D:\\UnionAgents\\skills\\iron-law-standard\\SKILL.md",
+            "--max-concurrency", "1",
+        ],
+        "cwd": "D:\\UnionAgents",
+        "env": {},
+    },
+    # ── 台北 ECS（Ubuntu，连公网 JD-ECS）────────────────────────────────────
+    "sandbox-guardian-taipei": {
+        "machine_id": "taipei-ecs",
+        "command": [
+            "python3", "/home/ubuntu/sandbox_guardian.py",
+        ],
+        "cwd": "/home/ubuntu",
         "env": {},
     },
 }
