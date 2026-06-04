@@ -282,6 +282,93 @@ STATIC_MACHINES: dict[str, dict[str, Any]] = {
     },
 }
 
+# wake_on_knock_patched
+AGENT_SPAWN_TEMPLATES: dict[str, dict] = {
+    "scc-jd-ecs": {
+        "machine_id": "jd-ecs",
+        "command": [
+            "node", "/root/UnionAgents/packages/agent/dist/cli.js", "run",
+            "--mode", "standby",
+            "--agent-name", "scc-jd-ecs",
+            "--agent-type", "claude_code",
+            "--orchestrator-url", "http://***REMOVED***:8000",
+            "--gateway-url", "ws://***REMOVED***:8001",
+            "--workspace-root", "/root/UnionAgents",
+            "--skill", "/root/UnionAgents/skills/iron-law-standard/SKILL.md",
+            "--max-concurrency", "1",
+        ],
+        "cwd": "/root/UnionAgents",
+        "env": {},
+    },
+}
+
+
+def _spawn_template_for(agent_id: str) -> dict | None:
+    tmpl = AGENT_SPAWN_TEMPLATES.get(agent_id)
+    if tmpl:
+        return tmpl
+    profile = agent_profiles.get(agent_id) or {}
+    agent_name = str(profile.get("agent_name") or "")
+    if agent_name:
+        return AGENT_SPAWN_TEMPLATES.get(agent_name)
+    return None
+
+
+def _agent_to_machine(agent_id: str) -> str | None:
+    tmpl = _spawn_template_for(agent_id)
+    if tmpl:
+        return tmpl["machine_id"]
+    for mid, machine in STATIC_MACHINES.items():
+        for a in machine.get("agents", []):
+            agent_name = str(a.get("agentName") or "").lower()
+            profile_name = str((agent_profiles.get(agent_id) or {}).get("agent_name") or "").lower()
+            if agent_name and (agent_name in agent_id.lower() or agent_name == profile_name):
+                return mid
+    return None
+
+
+def _can_wake_agent(agent_id: str) -> bool:
+    machine_id = _agent_to_machine(agent_id)
+    return bool(machine_id and launcher_connections.get(machine_id) and _spawn_template_for(agent_id))
+
+
+async def _wake_and_invite(machine_id: str, agent_id: str, session_id: str, invite_payload: dict) -> None:
+    tmpl = _spawn_template_for(agent_id)
+    if not tmpl:
+        return
+    launcher_ws = launcher_connections.get(machine_id)
+    if not launcher_ws:
+        logger.warning("wake_on_knock: launcher offline machine=%s", machine_id)
+        return
+    import uuid as _uuid
+    try:
+        await launcher_ws.send_json({
+            "action": "spawn",
+            "session_id": "wake-" + _uuid.uuid4().hex[:8],
+            "command": tmpl["command"],
+            "env": tmpl.get("env", {}),
+            "cwd": tmpl.get("cwd", "/root/UnionAgents"),
+        })
+        logger.info("wake_on_knock: spawn sent agent=%s", agent_id)
+    except Exception as exc:
+        logger.warning("wake_on_knock: spawn failed: %s", exc)
+        return
+    for _ in range(40):
+        await asyncio.sleep(0.5)
+        ws = agent_connections.get(agent_id)
+        if ws:
+            try:
+                await ws.send_json(invite_payload)
+                agent_status[agent_id] = "summoned"
+                session_agents[session_id].add(agent_id)
+                logger.info("wake_on_knock: agent %s invited", agent_id)
+            except Exception as exc:
+                logger.warning("wake_on_knock: invite failed: %s", exc)
+            return
+    logger.warning("wake_on_knock: timeout waiting for agent %s", agent_id)
+
+
+
 
 def sse_frame(event: AgentStreamEvent) -> str:
     payload = event.model_dump(mode="json")
@@ -572,6 +659,9 @@ def select_invite_targets(
         if required_names and name not in required_names:
             continue
         if agent_status.get(agent_id) != "online_idle":
+            if required_names and _can_wake_agent(agent_id):
+                candidates.append(agent_id)
+                continue
             skipped.append({"agent_id": agent_id, "reason": "busy_or_offline"})
             continue
         agent_caps = profile.get("capabilities") or {}
@@ -628,7 +718,14 @@ async def invite_to_session(request: SessionInviteRequest) -> SessionInviteRespo
     for agent_id in selected:
         websocket = agent_connections.get(agent_id)
         if not websocket:
-            skipped.append({"agent_id": agent_id, "reason": "disconnected"})
+            machine_id = _agent_to_machine(agent_id)
+            launcher_ws = launcher_connections.get(machine_id) if machine_id else None
+            if launcher_ws and _spawn_template_for(agent_id):
+                asyncio.create_task(_wake_and_invite(machine_id, agent_id, session_id, invite_payload))
+                invited.append(agent_id)
+                logger.info("wake_on_knock scheduled agent=%s machine=%s", agent_id, machine_id)
+            else:
+                skipped.append({"agent_id": agent_id, "reason": "disconnected"})
             continue
         await websocket.send_json(invite_payload)
         agent_status[agent_id] = "summoned"
