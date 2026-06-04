@@ -34,9 +34,12 @@ async function connectBedroom(wsUrl, agentId, capabilities, cfg, api, log, isSto
         const ws = new ws_1.default(wsUrl);
         let status = 'online_idle';
         let pingTimer = null;
+        let heartbeatTimer = null;
         const cleanup = (err) => {
             if (pingTimer)
                 clearInterval(pingTimer);
+            if (heartbeatTimer)
+                clearInterval(heartbeatTimer);
             try {
                 ws.terminate();
             }
@@ -67,7 +70,15 @@ async function connectBedroom(wsUrl, agentId, capabilities, cfg, api, log, isSto
             }
             switch (msg['type']) {
                 case 'gateway_ready':
-                    log.info('gateway ready — standing by (ping every 30s)');
+                    log.info('gateway ready - standing by (heartbeat every %ss)', cfg.heartbeatInterval);
+                    void api.agentHeartbeat(agentId).catch(err => {
+                        log.warn('agent heartbeat failed: %s', err.message);
+                    });
+                    heartbeatTimer = setInterval(() => {
+                        void api.agentHeartbeat(agentId).catch(err => {
+                            log.warn('agent heartbeat failed: %s', err.message);
+                        });
+                    }, cfg.heartbeatInterval * 1000);
                     pingTimer = setInterval(() => {
                         if (ws.readyState === ws_1.default.OPEN) {
                             ws.send(JSON.stringify({ type: 'ping' }));
@@ -151,6 +162,8 @@ async function connectBedroom(wsUrl, agentId, capabilities, cfg, api, log, isSto
         ws.on('close', () => {
             if (pingTimer)
                 clearInterval(pingTimer);
+            if (heartbeatTimer)
+                clearInterval(heartbeatTimer);
             if (isStopping())
                 resolve();
             else

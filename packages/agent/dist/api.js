@@ -50,6 +50,9 @@ class OrchestratorApi {
     async heartbeat(taskId, agentId) {
         await this.post(`/tasks/${taskId}/heartbeat`, { agent_id: agentId });
     }
+    async agentHeartbeat(agentId) {
+        await this.post(`/agents/${agentId}/heartbeat`, {});
+    }
     async complete(taskId, agentId, summary, artifactUris, acceptanceResult) {
         await this.post(`/tasks/${taskId}/complete`, {
             agent_id: agentId,

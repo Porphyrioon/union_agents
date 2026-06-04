@@ -50,9 +50,11 @@ async function connectBedroom(
     const ws = new WebSocket(wsUrl);
     let status: BedroomStatus = 'online_idle';
     let pingTimer: ReturnType<typeof setInterval> | null = null;
+    let heartbeatTimer: ReturnType<typeof setInterval> | null = null;
 
     const cleanup = (err?: Error) => {
       if (pingTimer) clearInterval(pingTimer);
+      if (heartbeatTimer) clearInterval(heartbeatTimer);
       try { ws.terminate(); } catch { /* ignore */ }
       if (err) reject(err);
       else resolve();
@@ -77,7 +79,15 @@ async function connectBedroom(
 
       switch (msg['type'] as string) {
         case 'gateway_ready':
-          log.info('gateway ready — standing by (ping every 30s)');
+          log.info('gateway ready - standing by (heartbeat every %ss)', cfg.heartbeatInterval);
+          void api.agentHeartbeat(agentId).catch(err => {
+            log.warn('agent heartbeat failed: %s', (err as Error).message);
+          });
+          heartbeatTimer = setInterval(() => {
+            void api.agentHeartbeat(agentId).catch(err => {
+              log.warn('agent heartbeat failed: %s', (err as Error).message);
+            });
+          }, cfg.heartbeatInterval * 1000);
           pingTimer = setInterval(() => {
             if (ws.readyState === WebSocket.OPEN) {
               ws.send(JSON.stringify({ type: 'ping' }));
@@ -169,6 +179,7 @@ async function connectBedroom(
 
     ws.on('close', () => {
       if (pingTimer) clearInterval(pingTimer);
+      if (heartbeatTimer) clearInterval(heartbeatTimer);
       if (isStopping()) resolve();
       else reject(new Error('bedroom ws closed unexpectedly'));
     });

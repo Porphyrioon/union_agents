@@ -78,8 +78,9 @@ program
         process.exit(1);
     }
     const apiKey = process.env['DEEPSEEK_API_KEY'] ?? '';
-    const providerAuthRequired = mode !== 'standby' && agentType !== 'codex';
-    const hasProviderKey = !providerAuthRequired || !!apiKey;
+    const providerUsesDeepSeek = agentType !== 'codex';
+    const providerAuthRequired = mode !== 'standby' && providerUsesDeepSeek;
+    const hasProviderKey = !providerUsesDeepSeek || !!apiKey;
     // Security: enforce official DeepSeek API only — no OpenRouter or proxies
     const apiBase = opts['apiBase'];
     if (providerAuthRequired && apiKey && !apiBase.includes('api.deepseek.com')) {
@@ -114,6 +115,7 @@ program
         agent: cfg.agentType,
         [cfg.agentType]: true,
         provider_auth: hasProviderKey,
+        standby: mode === 'standby',
     };
     // Only declare coding:true when model execution is actually available.
     if (hasProviderKey) {
