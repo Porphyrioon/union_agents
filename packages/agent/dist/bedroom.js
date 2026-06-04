@@ -7,6 +7,8 @@ exports.runBedroomLoop = runBedroomLoop;
 const ws_1 = __importDefault(require("ws"));
 const logger_1 = require("./logger");
 const conference_1 = require("./conference");
+const session_1 = require("./session");
+const codex_session_1 = require("./codex-session");
 async function runBedroomLoop(agentId, capabilities, cfg, api) {
     const log = (0, logger_1.makeLogger)('bedroom');
     let stopping = false;
@@ -155,30 +157,43 @@ async function connectBedroom(wsUrl, agentId, capabilities, cfg, api, log, isSto
                     const taskTitle = msg['task'] && msg['task']['title']
                         ? String(msg['task']['title'])
                         : (msg['title'] || msg['task_id'] || '(unknown)');
-                    const taskDesc = msg['task'] && msg['task']['description']
-                        ? String(msg['task']['description'])
-                        : (msg['description'] || '');
-                    console.log('\n═══════════════════════════════════════════════════');
-                    console.log('  📋 收到新任务！');
-                    console.log('  ┌─────────────────────────────────────────────');
-                    console.log('  │ 任务: ' + String(taskTitle));
-                    if (taskDesc) {
-                        console.log('  │ 描述: ' + String(taskDesc));
-                    }
-                    console.log('  │ 来源: Gateway (task_assigned)');
-                    console.log('  └─────────────────────────────────────────────');
-                    console.log('  💬 老板，来活了！您看怎么搞？');
-                    console.log('═══════════════════════════════════════════════════\n');
-                    log.info('task_assigned: %s', String(taskTitle));
-                    // Notify Gateway we received it
+                    log.info('task_assigned notification: %s (status=%s)', String(taskTitle), status);
                     if (ws.readyState === ws_1.default.OPEN) {
                         ws.send(JSON.stringify({
                             type: 'task_received',
                             agent_id: agentId,
                             task_id: msg['task_id'] || (msg['task']?.['id']),
-                            status: 'pending_discussion',
+                            status: 'acknowledged',
                         }));
                     }
+                    if (status !== 'online_idle') {
+                        log.warn('busy (status=%s) — skipping task_assigned poll', status);
+                        break;
+                    }
+                    status = 'running';
+                    void (async () => {
+                        try {
+                            const task = await api.poll(agentId);
+                            if (!task) {
+                                log.info('task_assigned: poll empty (race lost or no matching task)');
+                                return;
+                            }
+                            log.info('leased task_id=%s title=%s', task.id, task.title);
+                            if (cfg.agentType === 'codex') {
+                                await (0, codex_session_1.codexAgentSession)(task, agentId, cfg, api);
+                            }
+                            else {
+                                await (0, session_1.agentSession)(task, agentId, cfg, api);
+                            }
+                        }
+                        catch (err) {
+                            log.error('task execution error: %s', err.message);
+                        }
+                        finally {
+                            status = 'online_idle';
+                            log.info('returned to online_idle after task');
+                        }
+                    })();
                     break;
                 }
                 default:

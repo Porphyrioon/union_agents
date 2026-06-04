@@ -17,6 +17,7 @@ try:
     from . import db as gateway_db
 except ImportError:
     gateway_db = None
+from . import auth
 from fastapi.middleware.cors import CORSMiddleware
 from fastapi.responses import StreamingResponse
 from pydantic import BaseModel, Field
@@ -194,6 +195,8 @@ app.add_middleware(
     allow_methods=["*"],
     allow_headers=["*"],
 )
+
+app.middleware("http")(auth.auth_middleware)
 
 
 @app.on_event("startup")
@@ -905,6 +908,27 @@ def health() -> dict[str, Any]:
     }
 
 
+@app.post("/auth/login")
+async def auth_login(request: Request) -> dict[str, Any]:
+    try:
+        body = await request.json()
+    except Exception:
+        raise HTTPException(status_code=status.HTTP_400_BAD_REQUEST, detail="Invalid JSON")
+    username = str(body.get("username") or "")
+    password = str(body.get("password") or "")
+    from .auth import login as auth_login
+    token = auth_login(username, password)
+    if token is None:
+        raise HTTPException(status_code=status.HTTP_401_UNAUTHORIZED, detail="Invalid credentials")
+    return {"token": token}
+
+
+@app.post("/auth/logout")
+async def auth_logout(request: Request) -> dict[str, str]:
+    token = auth.extract_token(request)
+    ok = await auth.logout(token)
+    return {"status": "logged_out" if ok else "token_not_found"}
+
 @app.get("/machines", response_model=list[DormMachine])
 def list_machines() -> list[DormMachine]:
     return machine_snapshot()
@@ -1168,6 +1192,38 @@ async def assign_task(session_id: str, request: TaskAssignRequest) -> dict[str, 
     return {"status": "assigned", "agent_id": request.agent_id}
 
 
+class TaskDispatchRequest(BaseModel):
+    task_id: str
+    required_capabilities: dict[str, Any] = Field(default_factory=dict)
+    task: dict[str, Any] = Field(default_factory=dict)
+
+
+@app.post("/tasks/dispatch", status_code=status.HTTP_202_ACCEPTED)
+async def dispatch_task(request: TaskDispatchRequest) -> dict[str, Any]:
+    """Orchestrator calls this after create_task to push task_assigned to matching online agents."""
+    notified: list[str] = []
+    for agent_id, profile in list(agent_profiles.items()):
+        if agent_status.get(agent_id) != "online_idle":
+            continue
+        if request.required_capabilities:
+            agent_caps = profile.get("capabilities") or {}
+            if not capabilities_match(agent_caps, request.required_capabilities):
+                continue
+        ws = agent_connections.get(agent_id)
+        if ws is None:
+            continue
+        try:
+            await ws.send_json({
+                "type": "task_assigned",
+                "task_id": request.task_id,
+                "task": request.task,
+            })
+            notified.append(agent_id)
+        except Exception:
+            pass
+    return {"notified": notified, "count": len(notified)}
+
+
 @app.get("/stream/sessions/{session_id}")
 async def stream_session(session_id: str, request: Request) -> StreamingResponse:
     queue: asyncio.Queue[AgentStreamEvent] = asyncio.Queue(maxsize=MAX_EVENT_QUEUE_SIZE)
@@ -1203,6 +1259,9 @@ async def stream_session(session_id: str, request: Request) -> StreamingResponse
 
 @app.websocket("/ws/launchers/{machine_id}")
 async def launcher_ws(websocket: WebSocket, machine_id: str) -> None:
+    if not auth.ws_auth_from_url(websocket.url):
+        await websocket.close(code=4001, reason="Unauthorized")
+        return
     await websocket.accept()
     launcher_connections[machine_id] = websocket
     machine_registry[machine_id] = {
@@ -1273,6 +1332,9 @@ async def launcher_ws(websocket: WebSocket, machine_id: str) -> None:
 
 @app.websocket("/ws/pty/{agent_id}/{terminal_id}")
 async def pty_ws(websocket: WebSocket, agent_id: str, terminal_id: str) -> None:
+    if not auth.ws_auth_from_url(websocket.url):
+        await websocket.close(code=4001, reason="Unauthorized")
+        return
     await websocket.accept()
     session_id = websocket.query_params.get("session_id") or terminal_sessions.get(terminal_id, {}).get("session_id") or terminal_id
     terminal = terminal_sessions.setdefault(
@@ -1412,6 +1474,9 @@ async def get_session_snapshot(session_id: str, project: str = "omima") -> dict:
 
 @app.websocket("/ws/agents/{agent_id}")
 async def agent_bedroom_ws(websocket: WebSocket, agent_id: str) -> None:
+    if not auth.ws_auth_from_url(websocket.url):
+        await websocket.close(code=4001, reason="Unauthorized")
+        return
     await websocket.accept()
     agent_connections[agent_id] = websocket
     agent_status[agent_id] = "online_idle"
@@ -1467,6 +1532,9 @@ async def agent_bedroom_ws(websocket: WebSocket, agent_id: str) -> None:
 
 @app.websocket("/ws/sessions/{session_id}")
 async def session_room_ws(websocket: WebSocket, session_id: str) -> None:
+    if not auth.ws_auth_from_url(websocket.url):
+        await websocket.close(code=4001, reason="Unauthorized")
+        return
     await websocket.accept()
     session_ws_connections[session_id].add(websocket)
     session_status[session_id] = "active"

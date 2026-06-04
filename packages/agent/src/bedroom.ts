@@ -3,6 +3,8 @@ import { AgentConfig } from './config';
 import { OrchestratorApi } from './api';
 import { makeLogger } from './logger';
 import { runConferenceRoom, SessionInvite } from './conference';
+import { agentSession } from './session';
+import { codexAgentSession } from './codex-session';
 
 type BedroomStatus = 'online_idle' | 'summoned' | 'in_session_idle' | 'running' | 'draining';
 
@@ -171,30 +173,43 @@ async function connectBedroom(
           const taskTitle = msg['task'] && (msg['task'] as Record<string, unknown>)['title']
             ? String((msg['task'] as Record<string, unknown>)['title'])
             : (msg['title'] || msg['task_id'] || '(unknown)');
-          const taskDesc = msg['task'] && (msg['task'] as Record<string, unknown>)['description']
-            ? String((msg['task'] as Record<string, unknown>)['description'])
-            : (msg['description'] || '');
-          console.log('\n═══════════════════════════════════════════════════');
-          console.log('  📋 收到新任务！');
-          console.log('  ┌─────────────────────────────────────────────');
-          console.log('  │ 任务: ' + String(taskTitle));
-          if (taskDesc) {
-            console.log('  │ 描述: ' + String(taskDesc));
-          }
-          console.log('  │ 来源: Gateway (task_assigned)');
-          console.log('  └─────────────────────────────────────────────');
-          console.log('  💬 老板，来活了！您看怎么搞？');
-          console.log('═══════════════════════════════════════════════════\n');
-          log.info('task_assigned: %s', String(taskTitle));
-          // Notify Gateway we received it
+          log.info('task_assigned notification: %s (status=%s)', String(taskTitle), status);
+
           if (ws.readyState === WebSocket.OPEN) {
             ws.send(JSON.stringify({
               type: 'task_received',
               agent_id: agentId,
               task_id: msg['task_id'] || ((msg['task'] as Record<string, unknown>)?.['id']),
-              status: 'pending_discussion',
+              status: 'acknowledged',
             }));
           }
+
+          if (status !== 'online_idle') {
+            log.warn('busy (status=%s) — skipping task_assigned poll', status);
+            break;
+          }
+
+          status = 'running';
+          void (async () => {
+            try {
+              const task = await api.poll(agentId);
+              if (!task) {
+                log.info('task_assigned: poll empty (race lost or no matching task)');
+                return;
+              }
+              log.info('leased task_id=%s title=%s', task.id, task.title);
+              if (cfg.agentType === 'codex') {
+                await codexAgentSession(task, agentId, cfg, api);
+              } else {
+                await agentSession(task, agentId, cfg, api);
+              }
+            } catch (err) {
+              log.error('task execution error: %s', (err as Error).message);
+            } finally {
+              status = 'online_idle';
+              log.info('returned to online_idle after task');
+            }
+          })();
           break;
         }
 
