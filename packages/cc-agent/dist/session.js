@@ -45,7 +45,7 @@ function buildPrompt(task) {
 }
 function executeWithClaude(prompt, timeoutSec, tag) {
     return new Promise((resolve, reject) => {
-        const proc = (0, child_process_1.spawn)('claude', ['-p', prompt, '--output-format', 'stream-json'], {
+        const proc = (0, child_process_1.spawn)('claude', ['-p', prompt, '--output-format', 'stream-json', '--verbose'], {
             stdio: ['ignore', 'pipe', 'pipe'],
         });
         let stdout = '';
@@ -64,7 +64,8 @@ function executeWithClaude(prompt, timeoutSec, tag) {
                 return;
             }
             if (code !== 0) {
-                reject(new Error(stderr.trim() || `claude exited with code ${code}`));
+                const detail = (stderr.trim() || stdout.trim() || `claude exited with code ${code}`).slice(0, 2000);
+                reject(new Error(detail));
                 return;
             }
             const summary = extractSummary(stdout);

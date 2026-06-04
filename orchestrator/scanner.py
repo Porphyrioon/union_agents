@@ -11,6 +11,7 @@ import logging
 from datetime import datetime, timedelta, timezone
 
 import psycopg
+from psycopg.rows import dict_row
 from psycopg.types.json import Jsonb
 
 SCAN_INTERVAL_SECONDS = 60
@@ -32,7 +33,7 @@ async def scan_loop(
     """
     while True:
         try:
-            with psycopg.connect(database_url) as conn:
+            with psycopg.connect(database_url, row_factory=dict_row) as conn:
                 _scan_expired_leases(conn)
                 _scan_unblock_rate_limited(conn)
                 _scan_failed_retryable(conn)
