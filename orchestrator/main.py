@@ -18,6 +18,7 @@ from psycopg.types.json import Jsonb
 from pydantic import BaseModel, Field
 
 from orchestrator.scanner import scan_loop
+from iron_law.intake import router as iron_law_router
 
 DATABASE_URL_ENV = "DATABASE_URL"
 LEASE_SECONDS = 90
@@ -170,6 +171,21 @@ class EventResponse(BaseModel):
     level: str
     payload: dict[str, Any]
     created_at: datetime
+
+
+MODEL_EXECUTION_AGENTS = {"reasonix", "claude", "claude_code", "codex", "hermes"}
+
+
+def normalize_task_capabilities(task_type: str | None, required: dict[str, Any] | None) -> dict[str, Any]:
+    """Keep standby liveness separate from model execution readiness."""
+    caps = dict(required or {})
+    if caps.get("provider_auth") is not None:
+        return caps
+
+    agent = caps.get("agent")
+    if (task_type or "").lower() == "coding" and isinstance(agent, str) and agent in MODEL_EXECUTION_AGENTS:
+        caps["provider_auth"] = True
+    return caps
 
 
 class SessionEventCreateRequest(BaseModel):
@@ -896,6 +912,11 @@ def create_task(
     request: TaskCreateRequest,
     conn: psycopg.Connection = Depends(db_connection),
 ) -> TaskResponse:
+    required_capabilities = normalize_task_capabilities(
+        request.task_type,
+        request.required_capabilities,
+    )
+
     row = conn.execute(
         """
         INSERT INTO tasks (
@@ -912,7 +933,7 @@ def create_task(
             request.task_type,
             request.priority,
             Jsonb(request.dependencies),
-            Jsonb(request.required_capabilities),
+            Jsonb(required_capabilities),
             Jsonb(request.acceptance_check),
             Jsonb(request.payload),
             request.max_attempts,
@@ -953,6 +974,18 @@ def patch_task(
     conn: psycopg.Connection = Depends(db_connection),
 ) -> TaskResponse:
     updates = request.model_dump(exclude_unset=True)
+    if "required_capabilities" in updates or "task_type" in updates:
+        current = conn.execute(
+            "SELECT task_type, required_capabilities FROM tasks WHERE id = %s",
+            (task_id,),
+        ).fetchone()
+        if not current:
+            raise HTTPException(status_code=status.HTTP_404_NOT_FOUND, detail="Task not found.")
+        updates["required_capabilities"] = normalize_task_capabilities(
+            updates.get("task_type", current["task_type"]),
+            updates.get("required_capabilities", current["required_capabilities"] or {}),
+        )
+
     if not updates:
         row = conn.execute("SELECT * FROM tasks WHERE id = %s", (task_id,)).fetchone()
         if not row:
@@ -1455,3 +1488,6 @@ def get_hub_session(
 def get_routing_policy() -> dict[str, Any]:
     from orchestrator.policy import get_policy as _get_policy
     return _get_policy()
+
+# Iron Law System
+app.include_router(iron_law_router)
