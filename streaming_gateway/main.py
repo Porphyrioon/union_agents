@@ -21,6 +21,17 @@ from fastapi.middleware.cors import CORSMiddleware
 from fastapi.responses import StreamingResponse
 from pydantic import BaseModel, Field
 
+# iron_law_rounds_patched
+try:
+    from iron_law.context import get_rounds_from_db as _get_rounds_from_db
+    from iron_law.context import assemble_leader_snapshot as _assemble_leader_snapshot
+    _iron_law_available = True
+except ImportError:
+    _iron_law_available = False
+    def _get_rounds_from_db(session_id, limit=5): return []
+    def _assemble_leader_snapshot(session_id, project="omima"): return {}
+
+
 HEARTBEAT_INTERVAL_SECONDS = int(os.environ.get("HEARTBEAT_INTERVAL_SSE", "30"))
 MAX_EVENT_QUEUE_SIZE = int(os.environ.get("MAX_EVENT_QUEUE_SIZE", "1000"))
 EVENT_REPLAY_LIMIT = int(os.environ.get("EVENT_REPLAY_LIMIT", "200"))
@@ -894,7 +905,16 @@ async def create_participant(session_id: str, request: ParticipantCreateRequest)
 
 @app.get("/sessions/{session_id}/rounds")
 async def list_rounds(session_id: str) -> list[dict[str, Any]]:
-    return session_rounds.get(session_id, [])
+    in_memory = session_rounds.get(session_id, [])
+    if in_memory:
+        return in_memory
+    # DB 回落：服务重启后从持久化层恢复
+    if _iron_law_available:
+        db_rounds = _get_rounds_from_db(session_id)
+        if db_rounds:
+            session_rounds[session_id] = db_rounds
+            return db_rounds
+    return []
 
 
 @app.post("/sessions/{session_id}/rounds", status_code=status.HTTP_201_CREATED)
@@ -1201,6 +1221,16 @@ async def send_launcher_control(machine_id: str, message: LauncherControlMessage
     await websocket.send_json(message.model_dump(mode="json"))
     return {"status": "sent"}
 
+
+
+
+@app.get("/sessions/{session_id}/snapshot")
+async def get_session_snapshot(session_id: str, project: str = "omima") -> dict:
+    """Leader 启动时调用：读全局快照（目标、Agent、开放任务、事件）。
+    代理到 iron-law 系统的 assemble_leader_snapshot。"""
+    if _iron_law_available:
+        return _assemble_leader_snapshot(session_id=session_id, project=project)
+    return {"session_id": session_id, "error": "iron_law not available"}
 
 @app.websocket("/ws/agents/{agent_id}")
 async def agent_bedroom_ws(websocket: WebSocket, agent_id: str) -> None:

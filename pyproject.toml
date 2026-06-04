@@ -15,4 +15,4 @@ dependencies = [
 factory = false
 
 [tool.setuptools.packages.find]
-include = ["orchestrator*", "streaming_gateway*", "worker*"]
+include = ["orchestrator*", "streaming_gateway*", "worker*", "iron_law*"]
