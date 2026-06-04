@@ -18,6 +18,7 @@ from psycopg.types.json import Jsonb
 from pydantic import BaseModel, Field
 
 from orchestrator.scanner import scan_loop
+from orchestrator.state_machine import apply_transition
 from iron_law.intake import router as iron_law_router
 
 DATABASE_URL_ENV = "DATABASE_URL"
@@ -1143,7 +1144,12 @@ def reset_task(
     task_id: UUID,
     conn: psycopg.Connection = Depends(db_connection),
 ) -> StatusResponse:
-    """Force a failed_retryable task back to queued (bypasses backoff)."""
+    """Force a retryable or review-blocked task back to queued.
+
+    This endpoint is intentionally unavailable for terminal states.
+    It follows the central state machine so timeout_silent / needs_review
+    tasks can be recovered without ad hoc database edits.
+    """
     with conn.transaction():
         task = conn.execute(
             "SELECT * FROM tasks WHERE id = %s FOR UPDATE",
@@ -1151,17 +1157,32 @@ def reset_task(
         ).fetchone()
         if not task:
             raise HTTPException(status_code=status.HTTP_404_NOT_FOUND, detail="Task not found.")
-        if task["status"] != "failed_retryable":
+        try:
+            apply_transition(task["status"], "queued")
+        except ValueError as exc:
             raise HTTPException(
                 status_code=status.HTTP_409_CONFLICT,
-                detail=f"Task status is '{task['status']}', expected 'failed_retryable'.",
-            )
+                detail=str(exc),
+            ) from exc
         conn.execute(
             """
             UPDATE tasks
             SET status = 'queued',
+                lease_owner = NULL,
+                lease_expires_at = NULL,
+                blocked_until = NULL,
                 updated_at = now()
             WHERE id = %s
+            """,
+            (task_id,),
+        )
+        conn.execute(
+            """
+            UPDATE task_attempts
+            SET status = 'cancelled',
+                updated_at = now()
+            WHERE task_id = %s
+              AND status IN ('leased', 'running')
             """,
             (task_id,),
         )
