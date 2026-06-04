@@ -1144,6 +1144,24 @@ def list_agents(
     ]
 
 
+@app.post("/agents/{agent_id}/heartbeat", response_model=StatusResponse)
+def heartbeat_agent(
+    agent_id: UUID,
+    conn: psycopg.Connection = Depends(db_connection),
+) -> StatusResponse:
+    ensure_agent_exists(conn, agent_id)
+    conn.execute(
+        """
+        UPDATE agents
+        SET status = 'online', last_heartbeat_at = now(), updated_at = now()
+        WHERE id = %s
+        """,
+        (agent_id,),
+    )
+    conn.commit()
+    return StatusResponse(status="online")
+
+
 @app.get("/agents/{agent_id}")
 def get_agent(
     agent_id: UUID,

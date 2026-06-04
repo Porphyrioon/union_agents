@@ -66,6 +66,10 @@ export class OrchestratorApi {
     await this.post(`/tasks/${taskId}/heartbeat`, { agent_id: agentId });
   }
 
+  async agentHeartbeat(agentId: string): Promise<void> {
+    await this.post(`/agents/${agentId}/heartbeat`, {});
+  }
+
   async complete(
     taskId: string,
     agentId: string,
