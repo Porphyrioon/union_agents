@@ -7,7 +7,7 @@
     "ua-agent": "dist/cli.js"
   },
   "scripts": {
-    "build": "tsc",
+    "build": "node node_modules/typescript/bin/tsc",
     "start": "node dist/cli.js",
     "dev": "ts-node src/cli.ts"
   },

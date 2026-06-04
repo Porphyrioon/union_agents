@@ -16,7 +16,7 @@ export declare class OrchestratorApi {
     constructor(cfg: AgentConfig);
     private url;
     private post;
-    register(fingerprint: Record<string, unknown>): Promise<string>;
+    register(fingerprint: Record<string, unknown>, capabilities?: Record<string, unknown>): Promise<string>;
     poll(agentId: string): Promise<Task | null>;
     heartbeat(taskId: string, agentId: string): Promise<void>;
     complete(taskId: string, agentId: string, summary: string, artifactUris: string[], acceptanceResult: string): Promise<void>;

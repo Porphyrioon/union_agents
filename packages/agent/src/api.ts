@@ -35,9 +35,9 @@ export class OrchestratorApi {
     return text ? (JSON.parse(text) as T) : ({} as T);
   }
 
-  async register(fingerprint: Record<string, unknown>): Promise<string> {
+  async register(fingerprint: Record<string, unknown>, capabilities?: Record<string, unknown>): Promise<string> {
     const agentType = this.cfg.agentType;
-    const capabilities = {
+    const caps = capabilities ?? {
       agent: agentType,
       [agentType]: true,
       coding: true,
@@ -50,7 +50,7 @@ export class OrchestratorApi {
       model_policy: this.cfg.model,
       max_concurrency: this.cfg.maxConcurrency,
       network_capabilities: ['outbound-http'],
-      capabilities,
+      capabilities: caps,
       ...fingerprint,
     };
     const res = await this.post<{ agent_id: string }>('/agents/register', body);
