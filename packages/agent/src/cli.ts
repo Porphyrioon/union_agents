@@ -62,15 +62,12 @@ program
     }
 
     const apiKey = process.env['DEEPSEEK_API_KEY'] ?? '';
-    // standby mode does not call DeepSeek directly — skip API key check
-    if (mode !== 'standby' && agentType !== 'codex' && !apiKey) {
-      log.error('DEEPSEEK_API_KEY environment variable is required');
-      process.exit(1);
-    }
+    const providerAuthRequired = mode !== 'standby' && agentType !== 'codex';
+    const hasProviderKey = !providerAuthRequired || !!apiKey;
 
     // Security: enforce official DeepSeek API only — no OpenRouter or proxies
     const apiBase = opts['apiBase'] as string;
-    if (mode !== 'standby' && agentType !== 'codex' && !apiBase.includes('api.deepseek.com')) {
+    if (providerAuthRequired && apiKey && !apiBase.includes('api.deepseek.com')) {
       log.error('Only the official DeepSeek API (api.deepseek.com) is permitted. Got: %s', apiBase);
       process.exit(1);
     }
@@ -94,6 +91,7 @@ program
                          (opts['orchestratorUrl'] as string).replace(':8000', ':8001'),
     };
 
+    // Step 1: collect fingerprint, even without a provider API key.
     log.info('collecting fingerprint...');
     const fp = collectFingerprint(cfg.workspaceRoot);
     log.info('os=%s shell=%s cmds=%s tools=%s',
@@ -101,10 +99,36 @@ program
 
     const api = new OrchestratorApi(cfg);
 
-    log.info('registering with orchestrator url=%s name=%s', cfg.orchestratorUrl, cfg.agentName);
+    // Step 2: build capabilities with an explicit provider_auth flag.
+    const capabilities: Record<string, unknown> = {
+      agent: cfg.agentType,
+      [cfg.agentType]: true,
+      provider_auth: hasProviderKey,
+    };
+
+    // Only declare coding:true when model execution is actually available.
+    if (hasProviderKey) {
+      if (cfg.agentType === 'reasonix') {
+        capabilities['coding'] = true;
+        capabilities['reasoning'] = true;
+      }
+      if (cfg.agentType === 'codex') {
+        capabilities['coding'] = true;
+        capabilities['codex'] = true;
+      }
+    }
+
+    // Add tool capabilities from fingerprint
+    for (const t of fp.tools) {
+      capabilities[t] = true;
+    }
+
+    // Step 3: register identity before checking provider credentials.
+    log.info('registering with orchestrator url=%s name=%s caps=%s',
+      cfg.orchestratorUrl, cfg.agentName, JSON.stringify(capabilities));
     let agentId: string;
     try {
-      agentId = await api.register(fp as unknown as Record<string, unknown>);
+      agentId = await api.register(fp as unknown as Record<string, unknown>, capabilities);
     } catch (err) {
       log.error('registration failed: %s', (err as Error).message);
       process.exit(1);
@@ -112,14 +136,16 @@ program
     log.info('registered: agent_id=%s', agentId);
     console.log(`[agent] registered: agent_id=${agentId}`);
 
+    // Step 4: handle missing provider credentials after registration.
+    if (providerAuthRequired && !apiKey) {
+      log.warn('DEEPSEEK_API_KEY is not set - provider_auth=false, cannot execute coding tasks');
+      console.log('[agent] blocked_auth: DEEPSEEK_API_KEY is not set. Agent registered without coding capability.');
+      console.log('[agent] Exiting - set DEEPSEEK_API_KEY and restart to poll for coding tasks.');
+      process.exit(0);
+    }
+
+    // Step 5: enter the execution loop.
     if (mode === 'standby') {
-      // Build capabilities from fingerprint + agent type
-      const capabilities: Record<string, unknown> = {
-        agent: cfg.agentType,
-        ...(cfg.agentType === 'reasonix' ? { coding: true, reasoning: true } : {}),
-        ...(cfg.agentType === 'codex'    ? { coding: true, codex: true }     : {}),
-        ...fp.tools.reduce((acc, t) => ({ ...acc, [t]: true }), {} as Record<string, unknown>),
-      };
       log.info('standby gateway=%s capabilities=%s', cfg.gatewayUrl, JSON.stringify(capabilities));
       await runBedroomLoop(agentId, capabilities, cfg, api);
     } else {
