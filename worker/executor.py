@@ -8,6 +8,8 @@ import urllib.request
 from pathlib import Path
 from typing import Any
 
+from orchestrator.acceptance import run_acceptance_check
+
 DEEPSEEK_BASE = "https://api.deepseek.com"
 DEEPSEEK_MODEL = "deepseek-chat"
 MAX_FILE_CHARS = 4000
@@ -44,6 +46,7 @@ class CodingExecutor:
                 "plan": "",
                 "files_changed": [],
                 "fix_attempts": 0,
+                "acceptance_check": task.get("acceptance_check") or {},
             }
         try:
             result = self._run(state)
@@ -69,7 +72,7 @@ class CodingExecutor:
             self._save_state(state)
 
         if state["phase"] == "building":
-            return self._build_loop(state)
+            return self._acceptance_loop(state)
 
         return "needs_review", "unknown phase"
 
@@ -108,7 +111,17 @@ class CodingExecutor:
         response = self._deepseek([{"role": "user", "content": prompt}])
         return self._apply(response)
 
-    def _build_loop(self, state: dict) -> tuple[str, str]:
+    def _acceptance_loop(self, state: dict) -> tuple[str, str]:
+        check = state.get("acceptance_check") or {}
+        check_type = (check.get("type") or "").strip().lower()
+        if check_type:
+            result = run_acceptance_check(check)
+            summary = (
+                f"Acceptance check {check_type} returned {result}. "
+                f"Files changed: {', '.join(state['files_changed']) or 'none'}"
+            )
+            return result, summary
+
         ok, out = self._build()
         if ok:
             summary = f"Build passed. Files changed: {', '.join(state['files_changed']) or 'none'}"
