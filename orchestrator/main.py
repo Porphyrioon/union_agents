@@ -18,7 +18,6 @@ from psycopg.types.json import Jsonb
 from pydantic import BaseModel, Field
 
 from orchestrator.scanner import scan_loop
-from orchestrator.state_machine import apply_transition
 from iron_law.intake import router as iron_law_router
 
 DATABASE_URL_ENV = "DATABASE_URL"
@@ -361,6 +360,36 @@ def notify_gateway_session_invite(
             return json.loads(text) if text else {}
     except (urllib.error.URLError, TimeoutError, json.JSONDecodeError) as err:
         return {"status": "gateway_notify_failed", "error": str(err)}
+
+
+def notify_gateway_task_dispatch(
+    task_id: UUID,
+    required_capabilities: dict[str, Any],
+    task_row: dict[str, Any],
+) -> None:
+    payload = {
+        "task_id": str(task_id),
+        "required_capabilities": required_capabilities,
+        "task": {
+            "id": str(task_row["id"]),
+            "title": task_row.get("title") or "",
+            "description": task_row.get("description") or "",
+            "task_type": task_row.get("task_type") or "",
+            "priority": task_row.get("priority") or 0,
+            "payload": task_row.get("payload") or {},
+        },
+    }
+    body = json.dumps(payload).encode("utf-8")
+    req = urllib.request.Request(
+        f"{STREAMING_GATEWAY_URL.rstrip('/')}/tasks/dispatch",
+        data=body,
+        headers={"Content-Type": "application/json"},
+        method="POST",
+    )
+    try:
+        urllib.request.urlopen(req, timeout=5)
+    except Exception:
+        pass  # Non-blocking: task is in DB regardless
 
 
 @asynccontextmanager
@@ -977,6 +1006,7 @@ def create_task(
         ),
     )
     conn.commit()
+    notify_gateway_task_dispatch(row["id"], required_capabilities, dict(row))
     return TaskResponse(**row)
 
 
@@ -1144,12 +1174,7 @@ def reset_task(
     task_id: UUID,
     conn: psycopg.Connection = Depends(db_connection),
 ) -> StatusResponse:
-    """Force a retryable or review-blocked task back to queued.
-
-    This endpoint is intentionally unavailable for terminal states.
-    It follows the central state machine so timeout_silent / needs_review
-    tasks can be recovered without ad hoc database edits.
-    """
+    """Force a failed_retryable task back to queued (bypasses backoff)."""
     with conn.transaction():
         task = conn.execute(
             "SELECT * FROM tasks WHERE id = %s FOR UPDATE",
@@ -1157,32 +1182,17 @@ def reset_task(
         ).fetchone()
         if not task:
             raise HTTPException(status_code=status.HTTP_404_NOT_FOUND, detail="Task not found.")
-        try:
-            apply_transition(task["status"], "queued")
-        except ValueError as exc:
+        if task["status"] != "failed_retryable":
             raise HTTPException(
                 status_code=status.HTTP_409_CONFLICT,
-                detail=str(exc),
-            ) from exc
+                detail=f"Task status is '{task['status']}', expected 'failed_retryable'.",
+            )
         conn.execute(
             """
             UPDATE tasks
             SET status = 'queued',
-                lease_owner = NULL,
-                lease_expires_at = NULL,
-                blocked_until = NULL,
                 updated_at = now()
             WHERE id = %s
-            """,
-            (task_id,),
-        )
-        conn.execute(
-            """
-            UPDATE task_attempts
-            SET status = 'cancelled',
-                updated_at = now()
-            WHERE task_id = %s
-              AND status IN ('leased', 'running')
             """,
             (task_id,),
         )
