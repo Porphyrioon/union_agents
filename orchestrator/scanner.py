@@ -15,6 +15,7 @@ from psycopg.rows import dict_row
 from psycopg.types.json import Jsonb
 
 SCAN_INTERVAL_SECONDS = 60
+AGENT_OFFLINE_AFTER_SECONDS = 180
 
 logger = logging.getLogger("***REMOVED***.scanner")
 
@@ -37,6 +38,7 @@ async def scan_loop(
                 _scan_expired_leases(conn)
                 _scan_unblock_rate_limited(conn)
                 _scan_failed_retryable(conn)
+                _scan_offline_agents(conn)
                 conn.commit()
         except Exception:
             logger.exception("scanner cycle failed")
@@ -212,3 +214,50 @@ def _scan_failed_retryable(conn: psycopg.Connection) -> None:
             task_id,
             backoff_seconds,
         )
+
+
+# -- scan step 4: stale agent heartbeats -> offline -------------------------
+
+def _scan_offline_agents(conn: psycopg.Connection) -> None:
+    """Mark agents offline when their process heartbeat goes stale.
+
+    Standby liveness is deliberately lightweight: an ECS/Agent process that
+    heartbeats stays online, regardless of provider API credential state.
+    """
+    now = _utcnow()
+    cutoff = now - timedelta(seconds=AGENT_OFFLINE_AFTER_SECONDS)
+    rows = conn.execute(
+        """
+        UPDATE agents
+        SET status = 'offline', updated_at = %(now)s
+        WHERE status = 'online'
+          AND last_heartbeat_at IS NOT NULL
+          AND last_heartbeat_at < %(cutoff)s
+        RETURNING id, name, host_id, last_heartbeat_at
+        """,
+        {"now": now, "cutoff": cutoff},
+    ).fetchall()
+
+    for row in rows:
+        conn.execute(
+            """
+            INSERT INTO events (agent_id, event_type, message, level, payload)
+            VALUES (%(agent_id)s, 'agent.offline', %(msg)s, 'warn', %(payload)s)
+            """,
+            {
+                "agent_id": row["id"],
+                "msg": "Agent heartbeat stale - marked offline.",
+                "payload": Jsonb(
+                    {
+                        "scanned_at": now.isoformat(),
+                        "offline_after_seconds": AGENT_OFFLINE_AFTER_SECONDS,
+                        "last_heartbeat_at": row["last_heartbeat_at"].isoformat()
+                        if row["last_heartbeat_at"]
+                        else None,
+                        "name": row["name"],
+                        "host_id": row["host_id"],
+                    }
+                ),
+            },
+        )
+        logger.info("scanner: agent %s (%s) -> offline", row["id"], row["name"])
