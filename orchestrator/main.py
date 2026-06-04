@@ -726,6 +726,29 @@ def complete_task(
                 ),
             ),
         )
+    # iron_law_rag_deposit — 铁律规则5：done 后自动沉淀 RAG
+    if next_status == "done":
+        try:
+            from iron_law.context import rag_write_case as _rag_write
+            _payload = task.get("payload") or {}
+            _ctx = _payload.get("context") or {}
+            _rag_write(
+                case_id=f"task:{task_id}",
+                title=str(task.get("title", ""))[:255],
+                description=str(task.get("description", ""))[:500],
+                category=str(task.get("task_type", "general")),
+                content={
+                    "task_id": str(task_id),
+                    "task_type": task.get("task_type", ""),
+                    "goal": _ctx.get("goal", task.get("title", "")),
+                    "what_worked": str(request.summary or ""),
+                    "key_files": _ctx.get("relevant_files", []),
+                    "acceptance_result": request.acceptance_result,
+                },
+                tags=[str(task.get("task_type", "general"))],
+            )
+        except Exception:
+            pass  # RAG 沉淀失败不影响主流程
     return StatusResponse(status=next_status)
 
 

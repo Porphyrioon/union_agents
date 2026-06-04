@@ -1,0 +1,14 @@
+{
+  "goal": "修复 OMIMA 登录后 401 错误",
+  "relevant_files": [
+    "packages/web/src/app/api/auth/route.ts",
+    "packages/core/src/security/crypto.ts"
+  ],
+  "constraints": [
+    "不要动 D1 数据库结构",
+    "改完必须跑 pnpm test"
+  ],
+  "tech_stack": "Next.js + Cloudflare Workers/D1/R2",
+  "deployment": "omima.me",
+  "updated_at": "2026-06-04T02:19:26.246594+00:00"
+}
