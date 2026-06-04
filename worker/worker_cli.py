@@ -133,6 +133,11 @@ def run_worker(args: argparse.Namespace) -> int:
             time.sleep(args.poll_interval)
 
 
+def task_requires_provider_auth(task: dict[str, Any]) -> bool:
+    caps = task.get("required_capabilities") or {}
+    return bool(caps.get("provider_auth"))
+
+
 def run_acceptance_check(acceptance_check: dict[str, Any]) -> str:
     """Execute the acceptance check defined in the task and return 'pass', 'fail', or 'needs_review'."""
     import subprocess as _sp
@@ -196,6 +201,20 @@ def execute_placeholder_task(
         task_type = task.get("task_type", "")
         api_key = os.environ.get("DEEPSEEK_API_KEY", "")
         workspace = args.workspace_root or os.getcwd()
+
+        if task_type == "coding" and task_requires_provider_auth(task) and not api_key:
+            message = "Provider credentials are required for this coding task, but DEEPSEEK_API_KEY is not set."
+            post_json(
+                args.orchestrator_url,
+                f"/tasks/{task_id}/fail",
+                {
+                    "agent_id": str(agent_id),
+                    "error_type": "blocked_auth",
+                    "error_message": message,
+                },
+            )
+            logger.warning("task blocked_auth task_id=%s reason=missing_provider_credentials", task_id)
+            return
 
         if task_type == "coding" and api_key:
             from worker.executor import CodingExecutor

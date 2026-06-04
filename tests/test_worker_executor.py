@@ -1,6 +1,7 @@
 from __future__ import annotations
 
 from worker.executor import CodingExecutor
+from worker.worker_cli import task_requires_provider_auth
 
 
 def test_coding_executor_uses_task_acceptance_check_before_build(tmp_path, monkeypatch):
@@ -24,3 +25,9 @@ def test_coding_executor_uses_task_acceptance_check_before_build(tmp_path, monke
 
     assert result == "needs_review"
     assert "Acceptance check manual returned needs_review" in summary
+
+
+def test_worker_detects_provider_auth_requirement():
+    assert task_requires_provider_auth({"required_capabilities": {"provider_auth": True}}) is True
+    assert task_requires_provider_auth({"required_capabilities": {"provider_auth": False}}) is False
+    assert task_requires_provider_auth({}) is False

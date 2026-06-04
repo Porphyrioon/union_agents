@@ -55,7 +55,7 @@ interface ClaudeResult { summary: string; artifacts: string[] }
 
 function executeWithClaude(prompt: string, timeoutSec: number, tag: string): Promise<ClaudeResult> {
   return new Promise((resolve, reject) => {
-    const proc = spawn('claude', ['-p', prompt, '--output-format', 'stream-json'], {
+    const proc = spawn('claude', ['-p', prompt, '--output-format', 'stream-json', '--verbose'], {
       stdio: ['ignore', 'pipe', 'pipe'],
     });
 
@@ -78,7 +78,8 @@ function executeWithClaude(prompt: string, timeoutSec: number, tag: string): Pro
         return;
       }
       if (code !== 0) {
-        reject(new Error(stderr.trim() || `claude exited with code ${code}`));
+        const detail = (stderr.trim() || stdout.trim() || `claude exited with code ${code}`).slice(0, 2000);
+        reject(new Error(detail));
         return;
       }
       const summary = extractSummary(stdout);
