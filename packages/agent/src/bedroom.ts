@@ -167,6 +167,37 @@ async function connectBedroom(
           break;
         }
 
+        case 'task_assigned': {
+          const taskTitle = msg['task'] && (msg['task'] as Record<string, unknown>)['title']
+            ? String((msg['task'] as Record<string, unknown>)['title'])
+            : (msg['title'] || msg['task_id'] || '(unknown)');
+          const taskDesc = msg['task'] && (msg['task'] as Record<string, unknown>)['description']
+            ? String((msg['task'] as Record<string, unknown>)['description'])
+            : (msg['description'] || '');
+          console.log('\n═══════════════════════════════════════════════════');
+          console.log('  📋 收到新任务！');
+          console.log('  ┌─────────────────────────────────────────────');
+          console.log('  │ 任务: ' + String(taskTitle));
+          if (taskDesc) {
+            console.log('  │ 描述: ' + String(taskDesc));
+          }
+          console.log('  │ 来源: Gateway (task_assigned)');
+          console.log('  └─────────────────────────────────────────────');
+          console.log('  💬 老板，来活了！您看怎么搞？');
+          console.log('═══════════════════════════════════════════════════\n');
+          log.info('task_assigned: %s', String(taskTitle));
+          // Notify Gateway we received it
+          if (ws.readyState === WebSocket.OPEN) {
+            ws.send(JSON.stringify({
+              type: 'task_received',
+              agent_id: agentId,
+              task_id: msg['task_id'] || ((msg['task'] as Record<string, unknown>)?.['id']),
+              status: 'pending_discussion',
+            }));
+          }
+          break;
+        }
+
         default:
           log.warn('bedroom: unknown msg type=%s', msg['type']);
       }
