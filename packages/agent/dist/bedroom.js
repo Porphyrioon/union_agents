@@ -7,9 +7,7 @@ exports.runBedroomLoop = runBedroomLoop;
 const ws_1 = __importDefault(require("ws"));
 const logger_1 = require("./logger");
 const conference_1 = require("./conference");
-const session_1 = require("./session");
-const codex_session_1 = require("./codex-session");
-const claude_code_session_1 = require("./claude-code-session");
+const adapter_registry_1 = require("./adapter-registry");
 async function fetchGatewayToken(cfg, log) {
     const loginUrl = cfg.gatewayUrl.replace(/^ws/, 'http').replace(/\/$/, '') + '/auth/login';
     log.info('auto-login gateway url=%s user=%s', loginUrl, cfg.gatewayUsername);
@@ -204,15 +202,8 @@ async function connectBedroom(wsUrl, agentId, capabilities, cfg, api, log, isSto
                                 return;
                             }
                             log.info('leased task_id=%s title=%s', task.id, task.title);
-                            if (cfg.agentType === 'codex') {
-                                await (0, codex_session_1.codexAgentSession)(task, agentId, cfg, api);
-                            }
-                            else if (cfg.agentType === 'claude_code') {
-                                await (0, claude_code_session_1.claudeCodeAgentSession)(task, agentId, cfg, api);
-                            }
-                            else {
-                                await (0, session_1.agentSession)(task, agentId, cfg, api);
-                            }
+                            const adapter = (0, adapter_registry_1.getAdapter)(cfg.agentType, task.task_type);
+                            await adapter(task, agentId, cfg, api);
                         }
                         catch (err) {
                             log.error('task execution error: %s', err.message);

@@ -408,6 +408,16 @@ def ensure_artifact_rows(
         )
 
 
+def completion_requires_artifact(task: dict[str, Any]) -> bool:
+    acceptance_check = task.get("acceptance_check") or {}
+    payload = task.get("payload") or {}
+    return bool(
+        acceptance_check.get("required_artifacts")
+        or payload.get("required_artifacts")
+        or payload.get("required_artifact_paths")
+    )
+
+
 def status_from_error(error_type: str, attempts: int, max_attempts: int) -> str:
     if error_type in {
         "blocked_auth",
@@ -773,15 +783,27 @@ def complete_task(
                 detail="Active attempt not found for this task lease.",
             )
 
+        acceptance_result = request.acceptance_result
+        summary = request.summary
+        if (
+            acceptance_result == "pass"
+            and completion_requires_artifact(task)
+            and not request.artifact_uris
+        ):
+            acceptance_result = "needs_review"
+            summary = (summary + "\n" if summary else "") + (
+                "Completion rejected by artifact gate: required artifact list is empty."
+            )
+
         next_status = status_from_acceptance(
-            request.acceptance_result,
+            acceptance_result,
             attempts_used(conn, task_id),
             task["max_attempts"],
         )
         error_type = None
-        if request.acceptance_result == "fail":
+        if acceptance_result == "fail":
             error_type = "acceptance_failed"
-        elif request.acceptance_result == "needs_review":
+        elif acceptance_result == "needs_review":
             error_type = "needs_review"
 
         conn.execute(
@@ -798,7 +820,7 @@ def complete_task(
             """,
             {
                 "status": next_status,
-                "summary": request.summary,
+                "summary": summary,
                 "error_type": error_type,
                 "metadata": Jsonb({"artifact_uris": request.artifact_uris}),
                 "attempt_id": attempt["id"],
@@ -830,12 +852,12 @@ def complete_task(
                 task_id,
                 attempt["id"],
                 request.agent_id,
-                request.summary,
+                summary,
                 "info" if next_status == "done" else "warn",
                 Jsonb(
                     {
                         "status": next_status,
-                        "acceptance_result": request.acceptance_result,
+                        "acceptance_result": acceptance_result,
                         "artifact_uris": request.artifact_uris,
                     }
                 ),
@@ -1332,6 +1354,22 @@ def heartbeat_agent(
     )
     conn.commit()
     return StatusResponse(status="online")
+
+@app.post("/agents/{agent_id}/offline", response_model=StatusResponse)
+def mark_agent_offline(
+    agent_id: UUID,
+    conn: psycopg.Connection = Depends(db_connection),
+) -> StatusResponse:
+    """Called by gateway when agent WS disconnects. Immediately marks agent as offline
+    by zeroing last_heartbeat — scanner and routing see it as offline within one cycle."""
+    epoch = datetime(1970, 1, 1, tzinfo=timezone.utc)
+    conn.execute(
+        "UPDATE agents SET last_heartbeat = %s WHERE id = %s",
+        (epoch, agent_id),
+    )
+    conn.commit()
+    return StatusResponse(ok=True, message="agent marked offline")
+
 
 
 @app.get("/agents/{agent_id}")
