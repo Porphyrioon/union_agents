@@ -7,6 +7,7 @@ exports.runConferenceRoom = runConferenceRoom;
 const ws_1 = __importDefault(require("ws"));
 const session_1 = require("./session");
 const codex_session_1 = require("./codex-session");
+const claude_code_session_1 = require("./claude-code-session");
 async function runConferenceRoom(invite, agentId, cfg, api, log) {
     const { session_id, conference_url } = invite;
     const tokenSuffix = cfg.gatewayToken ? `?token=${encodeURIComponent(cfg.gatewayToken)}` : '';
@@ -114,6 +115,9 @@ async function runConferenceRoom(invite, agentId, cfg, api, log) {
                             });
                             if (cfg.agentType === 'codex') {
                                 await (0, codex_session_1.codexAgentSession)(task, agentId, cfg, api);
+                            }
+                            else if (cfg.agentType === 'claude_code') {
+                                await (0, claude_code_session_1.claudeCodeAgentSession)(task, agentId, cfg, api);
                             }
                             else {
                                 await (0, session_1.agentSession)(task, agentId, cfg, api, invite.stage);

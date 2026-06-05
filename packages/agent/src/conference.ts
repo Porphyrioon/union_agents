@@ -3,6 +3,7 @@ import { AgentConfig } from './config';
 import { OrchestratorApi, Task } from './api';
 import { agentSession } from './session';
 import { codexAgentSession } from './codex-session';
+import { claudeCodeAgentSession } from './claude-code-session';
 import { makeLogger } from './logger';
 
 export interface SessionInvite {
@@ -143,6 +144,8 @@ export async function runConferenceRoom(
 
               if (cfg.agentType === 'codex') {
                 await codexAgentSession(task, agentId, cfg, api);
+              } else if (cfg.agentType === 'claude_code') {
+                await claudeCodeAgentSession(task, agentId, cfg, api);
               } else {
                 await agentSession(task, agentId, cfg, api, invite.stage);
               }
