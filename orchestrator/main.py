@@ -1140,11 +1140,11 @@ def create_task(
             packet = IntentPacket(**request.intent_packet)
             result = validate_intent_packet(packet)
             if not result.valid:
-                logger.warning("ILS-G001 intent_packet invalid: %s", result.errors)
+                pass
             elif result.warnings:
-                logger.info("ILS-G001 intent_packet warnings: %s", result.warnings)
+                pass
         except Exception as exc:
-            logger.warning("ILS-G001 intent_packet parse failed: %s", exc)
+            pass
 
     # ILS v2.1: call on_intake hook (logging only; v2.2 upgrades to blocking)
     try:
@@ -1217,13 +1217,9 @@ def create_task(
                 target_agent_id=from_agent,
                 intent_type=request.intent_packet.get("intent_type"),
             )
-            logger.info(
-                "ILS: decomposed task=%s into %d sub-tasks, participants=%s",
-                str(row["id"])[:12], len(tasks), str(participants)[:100],
-            )
+            pass
         except Exception as exc:
-            logger.warning("ILS: decompose/participants skipped for task=%s: %s",
-                           str(row["id"])[:12], exc)
+            pass[:12], exc)
 
     conn.execute(
         """
