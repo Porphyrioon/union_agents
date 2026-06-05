@@ -41,15 +41,21 @@ async function runBedroomLoop(agentId, capabilities, cfg, api) {
     const tokenSuffix = cfg.gatewayToken ? `?token=${encodeURIComponent(cfg.gatewayToken)}` : '';
     const wsUrl = `${base}/ws/agents/${agentId}${tokenSuffix}`;
     log.info('standby mode agent_id=%s ws=%s', agentId, wsUrl);
+    let attempt = 0;
     while (!stopping) {
         try {
+            log.info('bedroom connecting attempt=%d', attempt + 1);
             await connectBedroom(wsUrl, agentId, capabilities, cfg, api, log, () => stopping);
+            attempt = 0; // reset on clean close
         }
         catch (err) {
             if (stopping)
                 break;
-            log.warn('bedroom disconnected: %s — reconnecting in 5s', err.message);
-            await sleep(5000);
+            const delaySec = Math.min(Math.pow(2, attempt), 32);
+            log.warn('ws_disconnected reason=%s attempt=%d reconnecting_in=%ds', err.message, attempt + 1, delaySec);
+            attempt++;
+            await sleep(delaySec * 1000);
+            log.info('ws_reconnecting attempt=%d', attempt);
         }
     }
     log.info('bedroom loop stopped');
@@ -75,7 +81,7 @@ async function connectBedroom(wsUrl, agentId, capabilities, cfg, api, log, isSto
                 resolve();
         };
         ws.on('open', () => {
-            log.info('bedroom ws connected');
+            log.info('ws_connected agent_id=%s', agentId);
             ws.send(JSON.stringify({
                 type: 'identify',
                 agent_id: agentId,
@@ -228,6 +234,7 @@ async function connectBedroom(wsUrl, agentId, capabilities, cfg, api, log, isSto
                 clearInterval(pingTimer);
             if (heartbeatTimer)
                 clearInterval(heartbeatTimer);
+            log.info('ws_disconnected agent_id=%s stopping=%s', agentId, isStopping());
             if (isStopping())
                 resolve();
             else

@@ -1,0 +1,27 @@
+# UAS Environment Templates
+# Copy each block to /etc/***REMOVED***/<service>.env on the target machine
+# Fill in real values; never commit secrets to git
+
+# ── /etc/***REMOVED***/orchestrator.env ──────────────────────────────────────
+DATABASE_URL=postgresql://***REMOVED***:CHANGE_ME@***REMOVED***:5432/***REMOVED***
+STREAMING_GATEWAY_URL=http://***REMOVED***:8001
+UAS_LOG_DIR=/var/log/***REMOVED***
+ILS_AUDIT_ENABLED=1
+
+# ── /etc/***REMOVED***/gateway.env ───────────────────────────────────────────
+DATABASE_URL=postgresql://***REMOVED***:CHANGE_ME@***REMOVED***:5432/***REMOVED***
+ORCHESTRATOR_URL=http://***REMOVED***:8000
+UAS_LOG_DIR=/var/log/***REMOVED***
+JWT_SECRET=CHANGE_ME_RANDOM_32CHARS
+
+# ── /etc/***REMOVED***/agent-scc.env ─────────────────────────────────────────
+ORCHESTRATOR_URL=http://***REMOVED***:8000
+GATEWAY_URL=ws://***REMOVED***:8001
+GATEWAY_USERNAME=admin
+GATEWAY_PASSWORD=CHANGE_ME
+AGENT_WORKSPACE=/root/ua-workspaces
+
+# ── /etc/***REMOVED***/launcher.env ──────────────────────────────────────────
+ORCHESTRATOR_URL=http://***REMOVED***:8000
+GATEWAY_URL=ws://***REMOVED***:8001
+LAUNCHER_PORT=9001

@@ -19,7 +19,7 @@ except ImportError:
                 if _line and not _line.startswith('#') and '=' in _line:
                     _k, _v = _line.split('=', 1)
                     os.environ.setdefault(_k.strip(), _v.strip().strip('"').strip("'"))
-from datetime import datetime, timezone
+from datetime import datetime, timedelta, timezone
 from typing import Any, Literal
 from uuid import UUID, uuid4
 
@@ -32,13 +32,7 @@ from pydantic import BaseModel, Field
 
 from orchestrator.scanner import scan_loop
 from orchestrator.gateway_client import gateway_post
-from orchestrator.policy import assign_agent as policy_assign_agent
 from iron_law.intake import router as iron_law_router
-from iron_law.decomposer_router import router as decomposer_router
-from iron_law.intent_packet import IntentPacket, validate_intent_packet
-from iron_law.hooks import on_intake, on_dispatch, on_completion, HookBlockError
-from iron_law.decomposer import decompose
-from iron_law.participants import derive_roles
 
 DATABASE_URL_ENV = "DATABASE_URL"
 LEASE_SECONDS = 90
@@ -178,8 +172,6 @@ class TaskCreateRequest(BaseModel):
     acceptance_check: dict[str, Any] = Field(default_factory=dict)
     payload: dict[str, Any] = Field(default_factory=dict)
     max_attempts: int = Field(default=3, gt=0)
-    target_agent_id: UUID | None = None
-    intent_packet: dict[str, Any] | None = None
     created_by: str = "system"
     target_agent_id: UUID | None = None
 
@@ -194,6 +186,32 @@ class TaskPatchRequest(BaseModel):
     acceptance_check: dict[str, Any] | None = None
     payload: dict[str, Any] | None = None
     max_attempts: int | None = Field(default=None, gt=0)
+
+
+class TaskWatchItem(BaseModel):
+    id: UUID
+    title: str
+    status: str
+    priority: int
+    target_agent_id: UUID | None = None
+    lease_owner: UUID | None = None
+    created_by: str
+    created_at: datetime
+    updated_at: datetime
+    due_at: datetime | None = None
+    is_overdue: bool
+    needs_leader_attention: bool
+    attention_reasons: list[str]
+    artifact_count: int
+    artifact_uris: list[str]
+
+
+class TaskWatchResponse(BaseModel):
+    now: datetime
+    leader: str
+    total: int
+    attention_count: int
+    items: list[TaskWatchItem]
 
 
 class EventResponse(BaseModel):
@@ -318,22 +336,6 @@ def ensure_agent_exists(conn: psycopg.Connection, agent_id: UUID) -> dict[str, A
     return agent
 
 
-def resolve_agent_by_type(conn: psycopg.Connection, agent_type: str) -> UUID | None:
-    """Resolve an agent_type to an online agent UUID."""
-    # ILS-G001: validate intent_packet if provided (v2.1 logging, v2.2 blocks)
-    row = conn.execute(
-        """
-        SELECT id FROM agents
-        WHERE agent_type = %s
-          AND status IN ('online', 'draining')
-        ORDER BY last_heartbeat_at DESC NULLS LAST
-        LIMIT 1
-        """,
-        (agent_type,),
-    ).fetchone()
-    return row["id"] if row else None
-
-
 def to_task_response(row: dict[str, Any]) -> TaskResponse:
     return TaskResponse(**row)
 
@@ -455,6 +457,43 @@ def completion_requires_artifact(task: dict[str, Any]) -> bool:
     )
 
 
+def _parse_datetime(value: Any) -> datetime | None:
+    if not isinstance(value, str) or not value:
+        return None
+    try:
+        normalized = value.replace("Z", "+00:00")
+        parsed = datetime.fromisoformat(normalized)
+        if parsed.tzinfo is None:
+            return parsed.replace(tzinfo=timezone.utc)
+        return parsed
+    except ValueError:
+        return None
+
+
+def normalize_handoff_payload(
+    payload: dict[str, Any],
+    created_by: str,
+) -> dict[str, Any]:
+    normalized = dict(payload or {})
+    handoff = dict(normalized.get("handoff") or {})
+
+    due_at = _parse_datetime(handoff.get("due_at"))
+    due_minutes = handoff.get("due_minutes")
+    if due_at is None and isinstance(due_minutes, (int, float)) and due_minutes > 0:
+        due_at = datetime.now(timezone.utc) + timedelta(minutes=float(due_minutes))
+
+    handoff.setdefault("dispatch_mode", "standby_poll")
+    handoff.setdefault("worker_submit_only", True)
+    handoff.setdefault("leader_watch", True)
+    handoff.setdefault("leader", created_by or "system")
+    handoff.setdefault("check_interval_seconds", 60)
+    if due_at is not None:
+        handoff["due_at"] = due_at.isoformat()
+
+    normalized["handoff"] = handoff
+    return normalized
+
+
 def status_from_error(error_type: str, attempts: int, max_attempts: int) -> str:
     if error_type in {
         "blocked_auth",
@@ -508,16 +547,9 @@ def notify_gateway_task_dispatch(
     required_capabilities: dict[str, Any],
     task_row: dict[str, Any],
 ) -> None:
-    target = task_row.get("target_agent_id")
-    # ILS v2.1: on_dispatch hook (logging only)
-    try:
-        on_dispatch(str(task_id), str(target) if target else "", required_capabilities or {})
-    except Exception:
-        pass
     payload = {
         "task_id": str(task_id),
         "required_capabilities": required_capabilities,
-        "target_agent_id": str(target) if target else None,
         "task": {
             "id": str(task_row["id"]),
             "title": task_row.get("title") or "",
@@ -802,12 +834,6 @@ def complete_task(
     request: CompleteTaskRequest,
     conn: psycopg.Connection = Depends(db_connection),
 ) -> StatusResponse:
-    # ILS v2.1: call on_completion hook (logging only)
-    try:
-        on_completion(str(task_id), request.artifact_uris or {}, request.acceptance_result)
-    except Exception as exc:
-        pass  # ILS hook v2.1: non-blocking
-
     ensure_agent_exists(conn, request.agent_id)
     with conn.transaction():
         task = conn.execute(
@@ -1127,30 +1153,7 @@ def create_task(
         request.task_type,
         request.required_capabilities,
     )
-
-    # Deterministic routing: resolve target_agent_id via policy when not provided.
-    target_agent_id = request.target_agent_id
-    if target_agent_id is None and request.task_type:
-        agent_type = policy_assign_agent(request.task_type)
-        target_agent_id = resolve_agent_by_type(conn, agent_type)
-
-    # ILS-G001: validate intent_packet if provided (v2.1 logging only)
-    if request.intent_packet:
-        try:
-            packet = IntentPacket(**request.intent_packet)
-            result = validate_intent_packet(packet)
-            if not result.valid:
-                pass
-            elif result.warnings:
-                pass
-        except Exception as exc:
-            pass
-
-    # ILS v2.1: call on_intake hook (logging only; v2.2 upgrades to blocking)
-    try:
-        on_intake(request.intent_packet or {})
-    except Exception as exc:
-        pass  # ILS hook v2.1: non-blocking
+    payload = normalize_handoff_payload(request.payload, request.created_by)
 
     row = conn.execute(
         """
@@ -1170,57 +1173,13 @@ def create_task(
             Jsonb(request.dependencies),
             Jsonb(required_capabilities),
             Jsonb(request.acceptance_check),
-            Jsonb(request.payload),
+            Jsonb(payload),
             request.max_attempts,
             request.created_by,
-            target_agent_id,
+            request.target_agent_id,
         ),
     ).fetchone()
     conn.commit()
-    # Phase 6.1 L3+L4: decompose intent into sub-tasks and derive participants
-    if request.intent_packet and request.intent_packet.get("target_object"):
-        try:
-            goal = request.intent_packet.get("target_object", request.title)
-            dag = decompose(goal, task_id=str(row["id"]))
-            tasks = dag.get("decomposition", [])
-            if tasks:
-                parents = {}
-                for node in tasks:
-                    parent_id = parents.get(node["id"])
-                    child = conn.execute(
-                        """
-                        INSERT INTO tasks (
-                            title, description, task_type, priority,
-                            required_capabilities, parent_task_id, payload,
-                            created_by
-                        )
-                        VALUES (%s, %s, %s, %s, %s, %s, %s, %s)
-                        RETURNING id
-                        """,
-                        (
-                            node.get("what", goal),
-                            node.get("description", "") or "",
-                            "subtask",
-                            max(1, int(node.get("estimated_hours", 1) * 10)),
-                            Jsonb({"agent": node.get("required_capability", "reasonix")}),
-                            row["id"],
-                            Jsonb({"dag_node_id": node["id"], "depends_on": node.get("depends_on", [])}),
-                            request.created_by,
-                        ),
-                    ).fetchone()
-                    parents[node["id"]] = child["id"]
-            # Derive participants
-            from_agent = str(target_agent_id) if target_agent_id else None
-            participants = derive_roles(
-                task_id=str(row["id"]),
-                created_by=request.created_by,
-                target_agent_id=from_agent,
-                intent_type=request.intent_packet.get("intent_type"),
-            )
-            pass
-        except Exception:
-            pass
-
     conn.execute(
         """
         INSERT INTO events (task_id, event_type, message, level, payload)
@@ -1229,12 +1188,121 @@ def create_task(
         (
             row["id"],
             f"Task created: {request.title}",
-            Jsonb({"task_type": request.task_type, "created_by": request.created_by}),
+            Jsonb(
+                {
+                    "task_type": request.task_type,
+                    "created_by": request.created_by,
+                    "handoff": payload.get("handoff", {}),
+                }
+            ),
         ),
     )
     conn.commit()
-    notify_gateway_task_dispatch(row["id"], required_capabilities, dict(row))
+    handoff = payload.get("handoff", {})
+    if isinstance(handoff, dict) and handoff.get("gateway_notify") is True:
+        notify_gateway_task_dispatch(row["id"], required_capabilities, dict(row))
     return TaskResponse(**row)
+
+
+@app.get("/tasks/watch", response_model=TaskWatchResponse)
+def watch_tasks(
+    leader: str = Query(default="system"),
+    include_done: bool = Query(default=False),
+    overdue_after_minutes: int = Query(default=30, ge=1, le=1440),
+    limit: int = Query(default=100, ge=1, le=500),
+    conn: psycopg.Connection = Depends(db_connection),
+) -> TaskWatchResponse:
+    """Leader-side handoff watch list.
+
+    Worker responsibility stays narrow: poll, lease, heartbeat, submit.
+    Leader responsibility is explicit here: query by time and inspect
+    artifacts/status, without relying on chat replies.
+    """
+    now = datetime.now(timezone.utc)
+    if include_done:
+        rows = conn.execute(
+            "SELECT * FROM tasks ORDER BY created_at DESC LIMIT %s",
+            (limit,),
+        ).fetchall()
+    else:
+        rows = conn.execute(
+            """
+            SELECT *
+            FROM tasks
+            WHERE status NOT IN ('done', 'cancelled', 'failed_final')
+            ORDER BY created_at DESC
+            LIMIT %s
+            """,
+            (limit,),
+        ).fetchall()
+
+    artifact_rows = conn.execute(
+        """
+        SELECT task_id, uri
+        FROM artifacts
+        WHERE task_id = ANY(%s)
+        ORDER BY created_at
+        """,
+        ([row["id"] for row in rows],),
+    ).fetchall() if rows else []
+    artifacts_by_task: dict[UUID, list[str]] = {}
+    for artifact in artifact_rows:
+        artifacts_by_task.setdefault(artifact["task_id"], []).append(artifact["uri"])
+
+    items: list[TaskWatchItem] = []
+    for row in rows:
+        payload = row["payload"] or {}
+        handoff = payload.get("handoff") if isinstance(payload, dict) else {}
+        handoff = handoff if isinstance(handoff, dict) else {}
+        task_leader = str(handoff.get("leader") or row["created_by"] or "system")
+        if leader and leader != "all" and task_leader != leader and row["created_by"] != leader:
+            continue
+
+        due_at = _parse_datetime(handoff.get("due_at"))
+        if due_at is None:
+            due_at = row["created_at"] + timedelta(minutes=overdue_after_minutes)
+
+        artifact_uris = artifacts_by_task.get(row["id"], [])
+        is_overdue = row["status"] not in {"done", "cancelled", "failed_final"} and due_at < now
+        reasons: list[str] = []
+        if row["status"] == "queued":
+            reasons.append("not_leased")
+        if row["status"] in {"leased", "running"} and row["lease_expires_at"] and row["lease_expires_at"] < now:
+            reasons.append("lease_expired")
+        if is_overdue:
+            reasons.append("overdue")
+        if row["status"] == "needs_review":
+            reasons.append("needs_review")
+        if completion_requires_artifact(row) and row["status"] in {"done", "needs_review"} and not artifact_uris:
+            reasons.append("missing_artifact")
+
+        items.append(
+            TaskWatchItem(
+                id=row["id"],
+                title=row["title"],
+                status=row["status"],
+                priority=row["priority"],
+                target_agent_id=row["target_agent_id"],
+                lease_owner=row["lease_owner"],
+                created_by=row["created_by"],
+                created_at=row["created_at"],
+                updated_at=row["updated_at"],
+                due_at=due_at,
+                is_overdue=is_overdue,
+                needs_leader_attention=bool(reasons),
+                attention_reasons=reasons,
+                artifact_count=len(artifact_uris),
+                artifact_uris=artifact_uris,
+            )
+        )
+
+    return TaskWatchResponse(
+        now=now,
+        leader=leader,
+        total=len(items),
+        attention_count=sum(1 for item in items if item.needs_leader_attention),
+        items=items,
+    )
 
 
 @app.get("/tasks/{task_id}", response_model=TaskResponse)
@@ -1840,4 +1908,3 @@ def get_routing_policy() -> dict[str, Any]:
 
 # Iron Law System
 app.include_router(iron_law_router)
-app.include_router(decomposer_router)
