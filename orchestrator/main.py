@@ -1136,6 +1136,8 @@ def create_task(
         except Exception as exc:
             logger.warning("ILS-G001 intent_packet parse failed: %s", exc)
 
+    row = conn.execute(
+        """
         INSERT INTO tasks (
             title, description, task_type, priority,
             dependencies, required_capabilities, acceptance_check,
