@@ -22,7 +22,8 @@ export async function runBedroomLoop(
 
   // Derive bedroom WS URL: replace http(s) with ws(s), connect to /ws/agents/{id}
   const base = cfg.gatewayUrl.replace(/^http/, 'ws');
-  const wsUrl = `${base}/ws/agents/${agentId}`;
+  const tokenSuffix = cfg.gatewayToken ? `?token=${encodeURIComponent(cfg.gatewayToken)}` : '';
+  const wsUrl = `${base}/ws/agents/${agentId}${tokenSuffix}`;
 
   log.info('standby mode agent_id=%s ws=%s', agentId, wsUrl);
 

@@ -38,6 +38,8 @@ program
     process.env['HEARTBEAT_INTERVAL'] ?? '30')
   .option('--gateway-url <url>',                'Gateway WebSocket base URL for standby mode',
     process.env['GATEWAY_URL'] ?? '')
+  .option('--gateway-token <token>',            'Bearer token for gateway auth (or set GATEWAY_TOKEN env)',
+    process.env['GATEWAY_TOKEN'] ?? '')
   .option('--skill <path>',                     'Path to SKILL.md file to load as hub/role override',
     process.env['UA_SKILL'] ?? '')
   .option('--model <model>',                    'DeepSeek model name',
@@ -90,6 +92,7 @@ program
       skill:             opts['skill'] as string,
       gatewayUrl:        (opts['gatewayUrl'] as string) ||
                          (opts['orchestratorUrl'] as string).replace(':8000', ':8001'),
+      gatewayToken:      (opts['gatewayToken'] as string) || (process.env['GATEWAY_TOKEN'] ?? ''),
     };
 
     // Step 1: collect fingerprint, even without a provider API key.

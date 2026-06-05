@@ -14,4 +14,5 @@ export interface AgentConfig {
     codexCommand: string;
     skill: string;
     gatewayUrl: string;
+    gatewayToken: string;
 }
