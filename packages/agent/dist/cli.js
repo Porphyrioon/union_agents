@@ -61,6 +61,8 @@ program
     .option('--heartbeat-interval <sec>', 'Heartbeat interval in seconds', process.env['HEARTBEAT_INTERVAL'] ?? '30')
     .option('--gateway-url <url>', 'Gateway WebSocket base URL for standby mode', process.env['GATEWAY_URL'] ?? '')
     .option('--gateway-token <token>', 'Bearer token for gateway auth (or set GATEWAY_TOKEN env)', process.env['GATEWAY_TOKEN'] ?? '')
+    .option('--gateway-username <user>', 'Auto-login username for gateway (or set GATEWAY_USERNAME env)', process.env['GATEWAY_USERNAME'] ?? '')
+    .option('--gateway-password <pass>', 'Auto-login password for gateway (or set GATEWAY_PASSWORD env)', process.env['GATEWAY_PASSWORD'] ?? '')
     .option('--skill <path>', 'Path to SKILL.md file to load as hub/role override', process.env['UA_SKILL'] ?? '')
     .option('--model <model>', 'DeepSeek model name', process.env['DEEPSEEK_MODEL'] ?? 'deepseek-chat')
     .option('--api-base <url>', 'DeepSeek API base URL', process.env['DEEPSEEK_API_BASE'] ?? DEFAULT_API_BASE)
@@ -106,6 +108,8 @@ program
         gatewayUrl: opts['gatewayUrl'] ||
             opts['orchestratorUrl'].replace(':8000', ':8001'),
         gatewayToken: opts['gatewayToken'] || (process.env['GATEWAY_TOKEN'] ?? ''),
+        gatewayUsername: opts['gatewayUsername'] || (process.env['GATEWAY_USERNAME'] ?? ''),
+        gatewayPassword: opts['gatewayPassword'] || (process.env['GATEWAY_PASSWORD'] ?? ''),
     };
     // Step 1: collect fingerprint, even without a provider API key.
     log.info('collecting fingerprint...');

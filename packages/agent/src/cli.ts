@@ -40,6 +40,10 @@ program
     process.env['GATEWAY_URL'] ?? '')
   .option('--gateway-token <token>',            'Bearer token for gateway auth (or set GATEWAY_TOKEN env)',
     process.env['GATEWAY_TOKEN'] ?? '')
+  .option('--gateway-username <user>',          'Auto-login username for gateway (or set GATEWAY_USERNAME env)',
+    process.env['GATEWAY_USERNAME'] ?? '')
+  .option('--gateway-password <pass>',          'Auto-login password for gateway (or set GATEWAY_PASSWORD env)',
+    process.env['GATEWAY_PASSWORD'] ?? '')
   .option('--skill <path>',                     'Path to SKILL.md file to load as hub/role override',
     process.env['UA_SKILL'] ?? '')
   .option('--model <model>',                    'DeepSeek model name',
@@ -93,6 +97,8 @@ program
       gatewayUrl:        (opts['gatewayUrl'] as string) ||
                          (opts['orchestratorUrl'] as string).replace(':8000', ':8001'),
       gatewayToken:      (opts['gatewayToken'] as string) || (process.env['GATEWAY_TOKEN'] ?? ''),
+      gatewayUsername:   (opts['gatewayUsername'] as string) || (process.env['GATEWAY_USERNAME'] ?? ''),
+      gatewayPassword:   (opts['gatewayPassword'] as string) || (process.env['GATEWAY_PASSWORD'] ?? ''),
     };
 
     // Step 1: collect fingerprint, even without a provider API key.
