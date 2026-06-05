@@ -318,17 +318,6 @@ def ensure_agent_exists(conn: psycopg.Connection, agent_id: UUID) -> dict[str, A
 def resolve_agent_by_type(conn: psycopg.Connection, agent_type: str) -> UUID | None:
     """Resolve an agent_type to an online agent UUID."""
     # ILS-G001: validate intent_packet if provided (v2.1 logging, v2.2 blocks)
-    if request.intent_packet:
-        try:
-            packet = IntentPacket(**request.intent_packet)
-            result = validate_intent_packet(packet)
-            if not result.valid:
-                logger.warning("ILS-G001 intent_packet invalid: %s", result.errors)
-            elif result.warnings:
-                logger.info("ILS-G001 intent_packet warnings: %s", result.warnings)
-        except Exception as exc:
-            logger.warning("ILS-G001 intent_packet parse failed: %s", exc)
-
     row = conn.execute(
         """
         SELECT id FROM agents
@@ -1130,6 +1119,18 @@ def create_task(
     if target_agent_id is None and request.task_type:
         agent_type = policy_assign_agent(request.task_type)
         target_agent_id = resolve_agent_by_type(conn, agent_type)
+
+    # ILS-G001: validate intent_packet if provided (v2.1 logging only)
+    if request.intent_packet:
+        try:
+            packet = IntentPacket(**request.intent_packet)
+            result = validate_intent_packet(packet)
+            if not result.valid:
+                logger.warning("ILS-G001 intent_packet invalid: %s", result.errors)
+            elif result.warnings:
+                logger.info("ILS-G001 intent_packet warnings: %s", result.warnings)
+        except Exception as exc:
+            logger.warning("ILS-G001 intent_packet parse failed: %s", exc)
 
     row = conn.execute(
         """
