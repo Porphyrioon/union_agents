@@ -2,35 +2,34 @@
 
 ## 定位
 Windows 原生指挥舱，egui/eframe 实现。第一屏同时展示：
-- 宿舍 Standby（Agent roster）
-- 会议室（明线建设）
-- 任务流程
-- Agent 对话
-- 推理摘要（No raw CoT）
-- 阻塞与证据
+- Agent 实时列表（从 Orchestrator REST 拉取）
+- 任务流（从 Orchestrator REST 拉取）
+- 会议室 + 推理摘要
 - 模型驾驶舱
+
+## 网络
+- ✅ 只读连接 Orchestrator REST API（`111.228.42.18:8000`），5s 轮询
+- ❌ 不连接 Gateway WebSocket
+- ❌ 不处理 token / API key / auth header
+- ❌ 不展示原始 chain-of-thought
 
 ## 技术栈
 - Rust 1.96.0 stable-x86_64-pc-windows-msvc
 - egui 0.31 / eframe 0.31
-- wgpu 渲染后端（WARP 软件渲染兜底）
+- reqwest 0.12（blocking + 8s timeout）
+- serde / serde_json
 
 ## 构建
 ```powershell
 $env:RUSTUP_HOME = "D:\Rust\rustup"
 $env:CARGO_HOME = "D:\Rust\cargo"
 $env:Path = "D:\Rust\cargo\bin;$env:Path"
-cargo run --release
+cd canvas-native
+cargo build --release
 ```
 
-## 安全边界
-- 不展示真实 token / API key
-- 不展示原始 chain-of-thought
-- 不调用 SCC / TCC 暗线
-- 不连接 Gateway（非联网模式）
-- roster 硬编码，不从 roster_key 解析
-
-## 交接
-接收人: 二弟 / wuying-01  
-交接人: 小寇  
-日期: 2026-06-05
+## 版本
+- v0.5.1: 裸数组反序列化修复 + 8s timeout + 折叠按钮修复
+- v0.5.0: 实时数据驱动（reqwest）
+- v0.4.0: Segoe UI 字体 + 卡片阴影
+- v0.3.0: iOS 主题 + 折叠面板
