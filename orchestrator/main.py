@@ -1123,6 +1123,19 @@ def create_task(
 
     row = conn.execute(
         """
+
+    # ILS-G001: validate intent_packet if provided (v2.1 logging only, v2.2 blocks)
+    if request.intent_packet:
+        try:
+            packet = IntentPacket(**request.intent_packet)
+            result = validate_intent_packet(packet)
+            if not result.valid:
+                logger.warning("ILS-G001 intent_packet invalid: %s", result.errors)
+            elif result.warnings:
+                logger.info("ILS-G001 intent_packet warnings: %s", result.warnings)
+        except Exception as exc:
+            logger.warning("ILS-G001 intent_packet parse failed: %s", exc)
+
         INSERT INTO tasks (
             title, description, task_type, priority,
             dependencies, required_capabilities, acceptance_check,
