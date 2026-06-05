@@ -67,3 +67,29 @@ class IntentPacket(BaseModel):
 
     def to_hook_dict(self) -> dict[str, Any]:
         return self.model_dump()
+
+
+class IntentValidationResult(BaseModel):
+    valid: bool
+    warnings: list[str] = Field(default_factory=list)
+    errors: list[str] = Field(default_factory=list)
+    gate_outcomes: dict[str, bool] = Field(default_factory=dict)
+
+
+def validate_intent_packet(packet):
+    if packet is None or (not packet.target_object):
+        return IntentValidationResult(
+            valid=False,
+            errors=["intent_packet missing or empty"],
+            gate_outcomes={"ILS-G001": False},
+        )
+    warnings = []
+    if len(packet.raw_input) < 10:
+        warnings.append("ILS-G001: raw_input is very short")
+    if not packet.normalized_intent:
+        warnings.append("ILS-G001: normalized_intent is empty")
+    return IntentValidationResult(
+        valid=len(warnings) == 0,
+        warnings=warnings,
+        gate_outcomes={"ILS-G001": len(warnings) == 0},
+    )
