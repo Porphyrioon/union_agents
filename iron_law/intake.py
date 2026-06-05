@@ -20,6 +20,7 @@ from pydantic import BaseModel, Field
 
 from iron_law.context import assemble_context, assemble_leader_snapshot, save_project_context
 from iron_law.rules import RuleViolation, validate_task_before_dispatch
+from iron_law.hooks import on_intake, on_dispatch, on_completion
 
 logger = logging.getLogger("iron_law.intake")
 
@@ -114,6 +115,7 @@ def intake(req: IntakeRequest) -> IntakeResponse:
     触发铁律规则1（召回相似案例）。
     """
     intake_id = str(uuid4())
+    on_intake({"task_id": intake_id, "normalized_intent": req.raw_demand[:100], "project": req.project})
     logger.info("intake id=%s project=%s demand=%s", intake_id, req.project, req.raw_demand[:60])
 
     context = assemble_context(
