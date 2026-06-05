@@ -39,6 +39,7 @@ async def scan_loop(
                 _scan_unblock_rate_limited(conn)
                 _scan_failed_retryable(conn)
                 _scan_offline_agents(conn)
+                _scan_redispatch_queued(conn)
                 conn.commit()
         except Exception:
             logger.exception("scanner cycle failed")
@@ -261,3 +262,51 @@ def _scan_offline_agents(conn: psycopg.Connection) -> None:
             },
         )
         logger.info("scanner: agent %s (%s) -> offline", row["id"], row["name"])
+
+
+# ── scan step 5: re-dispatch stale queued tasks ───────────────────────────
+
+REDISPATCH_STALE_AFTER_SECONDS = 60
+
+
+def _scan_redispatch_queued(conn: psycopg.Connection) -> None:
+    """Re-notify gateway for queued tasks that haven't been picked up.
+
+    A task may stay queued if the initial gateway dispatch call failed (e.g.,
+    auth error) or if no online_idle agent was available at creation time.
+    We re-send the dispatch notification every scan cycle for tasks older than
+    REDISPATCH_STALE_AFTER_SECONDS so that newly-connected agents can pick them up.
+    """
+    from orchestrator.gateway_client import gateway_post
+
+    now = _utcnow()
+    cutoff = now - timedelta(seconds=REDISPATCH_STALE_AFTER_SECONDS)
+    rows = conn.execute(
+        """
+        SELECT id, title, description, task_type, priority, payload, required_capabilities
+        FROM tasks
+        WHERE status = 'queued'
+          AND updated_at < %(cutoff)s
+        ORDER BY priority DESC, created_at
+        LIMIT 20
+        """,
+        {"cutoff": cutoff},
+    ).fetchall()
+
+    for row in rows:
+        task_id = row["id"]
+        payload = {
+            "task_id": str(task_id),
+            "required_capabilities": row["required_capabilities"] or {},
+            "task": {
+                "id": str(task_id),
+                "title": row["title"] or "",
+                "description": row["description"] or "",
+                "task_type": row["task_type"] or "",
+                "priority": row["priority"] or 0,
+                "payload": row["payload"] or {},
+            },
+        }
+        ok = gateway_post("/tasks/dispatch", payload)
+        if ok:
+            logger.info("scanner: re-dispatched queued task %s (%s)", task_id, row["title"][:40])
