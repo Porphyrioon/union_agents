@@ -1473,7 +1473,7 @@ def mark_agent_offline(
     conn: psycopg.Connection = Depends(db_connection),
 ) -> StatusResponse:
     """Called by gateway when agent WS disconnects. Immediately marks agent as offline
-    by zeroing last_heartbeat — scanner and routing see it as offline within one cycle."""
+    by zeroing last_heartbeat so scanner and routing see it as offline within one cycle."""
     epoch = datetime(1970, 1, 1, tzinfo=timezone.utc)
     conn.execute(
         "UPDATE agents SET last_heartbeat = %s WHERE id = %s",
