@@ -33,6 +33,7 @@ from pydantic import BaseModel, Field
 from orchestrator.scanner import scan_loop
 from orchestrator.gateway_client import gateway_post
 from iron_law.intake import router as iron_law_router
+from iron_law.intent_packet import IntentPacket, validate_intent_packet
 from iron_law.decomposer_router import router as decomposer_router
 
 DATABASE_URL_ENV = "DATABASE_URL"
@@ -173,6 +174,8 @@ class TaskCreateRequest(BaseModel):
     acceptance_check: dict[str, Any] = Field(default_factory=dict)
     payload: dict[str, Any] = Field(default_factory=dict)
     max_attempts: int = Field(default=3, gt=0)
+    target_agent_id: UUID | None = None
+    intent_packet: dict[str, Any] | None = None
     created_by: str = "system"
     target_agent_id: UUID | None = None
 
