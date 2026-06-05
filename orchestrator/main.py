@@ -1142,7 +1142,7 @@ def create_task(
             if not result.valid:
                 pass
             elif result.warnings:
-                pass
+                logger.info("ILS-G001 intent_packet warnings: %s", result.warnings)
         except Exception as exc:
             pass
 
@@ -1218,8 +1218,8 @@ def create_task(
                 intent_type=request.intent_packet.get("intent_type"),
             )
             pass
-        except Exception as exc:
-            pass[:12], exc)
+        except Exception:
+            pass
 
     conn.execute(
         """
