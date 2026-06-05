@@ -1,0 +1,21 @@
+[Unit]
+Description=UAS Agent — SCC (claude_code, JD-ECS)
+After=network.target orchestrator.service gateway.service
+Wants=orchestrator.service gateway.service
+
+[Service]
+Type=simple
+User=root
+WorkingDirectory=/root/UnionAgents
+EnvironmentFile=/etc/unionagents/agent-scc.env
+ExecStart=/usr/bin/node /root/UnionAgents/packages/agent/dist/cli.js run \
+    --mode standby \
+    --agent-name scc-jd-ecs \
+    --agent-type claude_code
+Restart=always
+RestartSec=10
+StandardOutput=journal
+StandardError=journal
+
+[Install]
+WantedBy=multi-user.target

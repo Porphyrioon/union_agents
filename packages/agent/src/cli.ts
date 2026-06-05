@@ -4,7 +4,6 @@ import * as os from 'os';
 import { collectFingerprint } from './fingerprint';
 import { OrchestratorApi } from './api';
 import { runPollLoop } from './poll';
-import { runBedroomLoop } from './bedroom';
 import { makeLogger } from './logger';
 import type { AgentConfig } from './config';
 
@@ -156,9 +155,13 @@ program
     }
 
     // Step 5: enter the execution loop.
+    //
+    // Standby is deliberately lightweight in the closed UAS loop:
+    // the worker only registers, polls, leases, heartbeats, and submits.
+    // Gateway/bedroom is no longer part of the task handoff path.
     if (mode === 'standby') {
-      log.info('standby gateway=%s capabilities=%s', cfg.gatewayUrl, JSON.stringify(capabilities));
-      await runBedroomLoop(agentId, capabilities, cfg, api);
+      log.info('standby poll loop capabilities=%s', JSON.stringify(capabilities));
+      await runPollLoop(agentId, cfg, api);
     } else {
       await runPollLoop(agentId, cfg, api);
     }

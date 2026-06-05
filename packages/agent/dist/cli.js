@@ -39,7 +39,6 @@ const os = __importStar(require("os"));
 const fingerprint_1 = require("./fingerprint");
 const api_1 = require("./api");
 const poll_1 = require("./poll");
-const bedroom_1 = require("./bedroom");
 const logger_1 = require("./logger");
 const DEFAULT_API_BASE = 'https://api.deepseek.com';
 const program = new commander_1.Command();
@@ -158,9 +157,13 @@ program
         process.exit(0);
     }
     // Step 5: enter the execution loop.
+    //
+    // Standby is deliberately lightweight in the closed UAS loop:
+    // the worker only registers, polls, leases, heartbeats, and submits.
+    // Gateway/bedroom is no longer part of the task handoff path.
     if (mode === 'standby') {
-        log.info('standby gateway=%s capabilities=%s', cfg.gatewayUrl, JSON.stringify(capabilities));
-        await (0, bedroom_1.runBedroomLoop)(agentId, capabilities, cfg, api);
+        log.info('standby poll loop capabilities=%s', JSON.stringify(capabilities));
+        await (0, poll_1.runPollLoop)(agentId, cfg, api);
     }
     else {
         await (0, poll_1.runPollLoop)(agentId, cfg, api);
