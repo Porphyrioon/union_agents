@@ -10,6 +10,10 @@ def record_decomposition_outcome(*a, **kw):
 
 # ILS v2.2 exports
 from iron_law.intent_packet import IntentPacket, IntentType
+from iron_law.participants import (
+    ParticipantRole, DerivationSource, ParticipantEntry,
+    TaskParticipants, derive_roles, validate_assignment,
+)
 from iron_law.ownership import OwnershipRegistry, get_registry, OwnershipConflictError
 from iron_law.hooks import HookBlockError
 
@@ -22,4 +26,10 @@ __all__ = [
     "get_registry",
     "OwnershipConflictError",
     "HookBlockError",
+    "ParticipantRole",
+    "DerivationSource",
+    "ParticipantEntry",
+    "TaskParticipants",
+    "derive_roles",
+    "validate_assignment",
 ]
