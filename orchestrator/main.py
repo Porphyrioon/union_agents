@@ -31,6 +31,7 @@ from psycopg.types.json import Jsonb
 from pydantic import BaseModel, Field
 
 from orchestrator.scanner import scan_loop
+from orchestrator.gateway_client import gateway_post
 from iron_law.intake import router as iron_law_router
 
 DATABASE_URL_ENV = "DATABASE_URL"
@@ -354,6 +355,8 @@ def notify_gateway_session_invite(
     session_id: UUID,
     request: SessionCreateRequest,
 ) -> dict[str, Any]:
+    from orchestrator.gateway_client import _get_token, _login, GATEWAY_URL
+    import urllib.error
     payload = {
         "session_id": str(session_id),
         "goal": request.goal,
@@ -361,16 +364,24 @@ def notify_gateway_session_invite(
         "cost_policy": request.cost_policy or {},
     }
     body = json.dumps(payload).encode("utf-8")
-    req = urllib.request.Request(
-        f"{STREAMING_GATEWAY_URL.rstrip('/')}/sessions/{session_id}/invite",
-        data=body,
-        headers={"Content-Type": "application/json"},
-        method="POST",
-    )
-    try:
+
+    def _do(token: str) -> dict[str, Any]:
+        req = urllib.request.Request(
+            f"{GATEWAY_URL.rstrip('/')}/sessions/{session_id}/invite",
+            data=body,
+            headers={"Content-Type": "application/json", "Authorization": f"Bearer {token}"},
+            method="POST",
+        )
         with urllib.request.urlopen(req, timeout=10) as response:
             text = response.read().decode("utf-8")
             return json.loads(text) if text else {}
+
+    try:
+        return _do(_get_token())
+    except urllib.error.HTTPError as exc:
+        if exc.code == 401:
+            return _do(_login())
+        return {"status": "gateway_notify_failed", "error": str(exc)}
     except (urllib.error.URLError, TimeoutError, json.JSONDecodeError) as err:
         return {"status": "gateway_notify_failed", "error": str(err)}
 
@@ -392,17 +403,7 @@ def notify_gateway_task_dispatch(
             "payload": task_row.get("payload") or {},
         },
     }
-    body = json.dumps(payload).encode("utf-8")
-    req = urllib.request.Request(
-        f"{STREAMING_GATEWAY_URL.rstrip('/')}/tasks/dispatch",
-        data=body,
-        headers={"Content-Type": "application/json"},
-        method="POST",
-    )
-    try:
-        urllib.request.urlopen(req, timeout=5)
-    except Exception:
-        pass  # Non-blocking: task is in DB regardless
+    gateway_post("/tasks/dispatch", payload)  # auth-aware; non-blocking on failure
 
 
 @asynccontextmanager
