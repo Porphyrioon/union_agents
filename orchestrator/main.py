@@ -33,6 +33,7 @@ from pydantic import BaseModel, Field
 from orchestrator.scanner import scan_loop
 from orchestrator.gateway_client import gateway_post
 from iron_law.intake import router as iron_law_router
+from iron_law.decomposer_router import router as decomposer_router
 
 DATABASE_URL_ENV = "DATABASE_URL"
 LEASE_SECONDS = 90
@@ -1668,3 +1669,4 @@ def get_routing_policy() -> dict[str, Any]:
 
 # Iron Law System
 app.include_router(iron_law_router)
+app.include_router(decomposer_router)
