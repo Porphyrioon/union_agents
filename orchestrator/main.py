@@ -32,9 +32,10 @@ from pydantic import BaseModel, Field
 
 from orchestrator.scanner import scan_loop
 from orchestrator.gateway_client import gateway_post
+from orchestrator.policy import assign_agent as policy_assign_agent
 from iron_law.intake import router as iron_law_router
-from iron_law.intent_packet import IntentPacket, validate_intent_packet
 from iron_law.decomposer_router import router as decomposer_router
+from iron_law.intent_packet import IntentPacket, validate_intent_packet
 
 DATABASE_URL_ENV = "DATABASE_URL"
 LEASE_SECONDS = 90
@@ -314,6 +315,21 @@ def ensure_agent_exists(conn: psycopg.Connection, agent_id: UUID) -> dict[str, A
     return agent
 
 
+def resolve_agent_by_type(conn: psycopg.Connection, agent_type: str) -> UUID | None:
+    """Resolve an agent_type to an online agent UUID."""
+    row = conn.execute(
+        """
+        SELECT id FROM agents
+        WHERE agent_type = %s
+          AND status IN ('online', 'draining')
+        ORDER BY last_heartbeat_at DESC NULLS LAST
+        LIMIT 1
+        """,
+        (agent_type,),
+    ).fetchone()
+    return row["id"] if row else None
+
+
 def to_task_response(row: dict[str, Any]) -> TaskResponse:
     return TaskResponse(**row)
 
@@ -488,9 +504,11 @@ def notify_gateway_task_dispatch(
     required_capabilities: dict[str, Any],
     task_row: dict[str, Any],
 ) -> None:
+    target = task_row.get("target_agent_id")
     payload = {
         "task_id": str(task_id),
         "required_capabilities": required_capabilities,
+        "target_agent_id": str(target) if target else None,
         "task": {
             "id": str(task_row["id"]),
             "title": task_row.get("title") or "",
@@ -1095,6 +1113,12 @@ def create_task(
         request.required_capabilities,
     )
 
+    # Deterministic routing: resolve target_agent_id via policy when not provided.
+    target_agent_id = request.target_agent_id
+    if target_agent_id is None and request.task_type:
+        agent_type = policy_assign_agent(request.task_type)
+        target_agent_id = resolve_agent_by_type(conn, agent_type)
+
     row = conn.execute(
         """
         INSERT INTO tasks (
@@ -1116,7 +1140,7 @@ def create_task(
             Jsonb(request.payload),
             request.max_attempts,
             request.created_by,
-            request.target_agent_id,
+            target_agent_id,
         ),
     ).fetchone()
     conn.commit()
