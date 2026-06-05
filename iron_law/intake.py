@@ -20,7 +20,9 @@ from pydantic import BaseModel, Field
 
 from iron_law.context import assemble_context, assemble_leader_snapshot, save_project_context
 from iron_law.rules import RuleViolation, validate_task_before_dispatch
-from iron_law.hooks import on_intake, on_dispatch, on_completion
+from iron_law.hooks import on_intake, on_dispatch, on_completion, HookBlockError
+from iron_law.intent_packet import IntentPacket, IntentType
+from iron_law.ownership import get_registry, OwnershipConflictError
 
 logger = logging.getLogger("iron_law.intake")
 
@@ -115,7 +117,28 @@ def intake(req: IntakeRequest) -> IntakeResponse:
     触发铁律规则1（召回相似案例）。
     """
     intake_id = str(uuid4())
-    on_intake({"task_id": intake_id, "normalized_intent": req.raw_demand[:100], "project": req.project})
+    # Build canonical IntentPacket (ILS v2.2)
+    packet = IntentPacket(
+        task_id=intake_id,
+        raw_input=req.raw_demand,
+        normalized_intent=req.raw_demand[:500],
+        target_object=req.extra_context.get("target_object", req.raw_demand.split()[0] if req.raw_demand.split() else ""),
+        intent_type=IntentType(req.extra_context.get("intent_type", "other")),
+        scope_boundary=req.extra_context.get("scope_boundary", ""),
+        non_goals=req.extra_context.get("non_goals", []),
+        ambiguity_points=req.extra_context.get("ambiguity_points", []),
+        asr_noise_suspected=req.extra_context.get("asr_noise_suspected", False),
+        confidence=req.extra_context.get("confidence", 0.8),
+        required_confirmation=req.extra_context.get("required_confirmation", False),
+        project=req.project,
+    )
+    try:
+        on_intake(packet.to_hook_dict())
+    except HookBlockError as exc:
+        raise HTTPException(
+            status_code=status.HTTP_422_UNPROCESSABLE_ENTITY,
+            detail={"gate": exc.gate_id, "failure_code": exc.failure_code, "reasons": exc.reasons},
+        )
     logger.info("intake id=%s project=%s demand=%s", intake_id, req.project, req.raw_demand[:60])
 
     context = assemble_context(
@@ -198,6 +221,23 @@ def create_task_with_context(
             task_dict.update(fixed["tasks"][0])
         warnings.extend([i.get("reason", "") for i in issues])
 
+    # 4b. Ownership conflict check + dispatch hook (ILS-G004)
+    dep_modules = [d for d in req.dependencies if d]
+    registry = get_registry()
+    conflicts = registry.check_conflict(dep_modules, req.title)
+    try:
+        on_dispatch(
+            task_id="pending",
+            agent_id="unassigned",
+            required_caps=req.required_capabilities,
+            ownership_conflicts=conflicts if conflicts else None,
+        )
+    except HookBlockError as exc:
+        raise HTTPException(
+            status_code=status.HTTP_422_UNPROCESSABLE_ENTITY,
+            detail={"gate": exc.gate_id, "failure_code": exc.failure_code, "reasons": exc.reasons},
+        )
+
     # 5. 写入 Orchestrator DB
     deps = [d for d in req.dependencies if d]
     row = conn.execute(
@@ -271,6 +311,48 @@ def set_project_context(req: ProjectContextRequest) -> dict[str, str]:
     """
     save_project_context(project=req.project, context=req.context)
     return {"status": "saved", "project": req.project}
+
+
+@router.post("/ownership/claim")
+def claim_ownership(
+    module_id: str,
+    agent_id: str,
+    scope: str = "",
+    lease_seconds: int | None = None,
+) -> dict[str, Any]:
+    """Claim ownership of a module/resource (ILS v2.2)."""
+    registry = get_registry()
+    try:
+        claim = registry.claim(module_id, agent_id, scope, lease_seconds)
+        return {"status": "claimed", "claim": claim.to_dict()}
+    except OwnershipConflictError as exc:
+        raise HTTPException(
+            status_code=status.HTTP_409_CONFLICT,
+            detail={"error": str(exc), "current_owner": exc.current_owner},
+        )
+
+
+@router.post("/ownership/release")
+def release_ownership(module_id: str, agent_id: str) -> dict[str, Any]:
+    """Release ownership of a module/resource (ILS v2.2)."""
+    registry = get_registry()
+    released = registry.release(module_id, agent_id)
+    if not released:
+        raise HTTPException(
+            status_code=status.HTTP_404_NOT_FOUND,
+            detail="No active ownership claim found for this module/agent combination.",
+        )
+    return {"status": "released", "module_id": module_id}
+
+
+@router.get("/ownership/check/{module_id}")
+def check_ownership(module_id: str) -> dict[str, Any]:
+    """Check who owns a module (ILS v2.2)."""
+    registry = get_registry()
+    claim = registry.check(module_id)
+    if claim:
+        return {"owned": True, "claim": claim.to_dict()}
+    return {"owned": False}
 
 
 @router.get("/health")

@@ -8,4 +8,18 @@ def record_decomposition_outcome(*a, **kw):
     from iron_law.decomposer import record_decomposition_outcome as _fn
     return _fn(*a, **kw)
 
-__all__ = ["decompose", "record_decomposition_outcome"]
+# ILS v2.2 exports
+from iron_law.intent_packet import IntentPacket, IntentType
+from iron_law.ownership import OwnershipRegistry, get_registry, OwnershipConflictError
+from iron_law.hooks import HookBlockError
+
+__all__ = [
+    "decompose",
+    "record_decomposition_outcome",
+    "IntentPacket",
+    "IntentType",
+    "OwnershipRegistry",
+    "get_registry",
+    "OwnershipConflictError",
+    "HookBlockError",
+]
