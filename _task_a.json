@@ -1,0 +1,11 @@
+{
+  "title": "canvas smoke source",
+  "description": "created by OpenCode smoke test",
+  "task_type": "doc-update",
+  "priority": 100,
+  "dependencies": [],
+  "required_capabilities": {},
+  "acceptance_check": {"type": "manual"},
+  "payload": {"instruction": "No-op smoke task"},
+  "created_by": "opencode-test"
+}

@@ -1,0 +1,18 @@
+Backup created at:
+Mon Jun  1 04:56:38 PM CST 2026
+
+Host:
+iZwz9f16ky52svgqquxtf8Z
+
+Included paths:
+/root/anqing-redesign
+/opt/CRM
+/etc/nginx/nginx.conf
+/etc/nginx/conf.d
+/etc/systemd/system/crm.service
+/opt/ups-simulator/README.md
+/opt/ups-simulator/docker-compose.yml
+/opt/api-gateway/docker-compose.yml
+/root/ai-router/README.md
+/root/ai-router/docker-compose.yml
+/root/api-gateway-config/docker-compose.yml

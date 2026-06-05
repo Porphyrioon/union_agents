@@ -1,25 +1,48 @@
 from __future__ import annotations
 
 import asyncio
+import json
 import os
+import urllib.error
+import urllib.request
 from contextlib import asynccontextmanager
+
+try:
+    from dotenv import load_dotenv
+    load_dotenv()
+except ImportError:
+    _env_path = os.path.join(os.path.dirname(__file__), '..', '.env')
+    if os.path.exists(_env_path):
+        with open(_env_path) as _f:
+            for _line in _f:
+                _line = _line.strip()
+                if _line and not _line.startswith('#') and '=' in _line:
+                    _k, _v = _line.split('=', 1)
+                    os.environ.setdefault(_k.strip(), _v.strip().strip('"').strip("'"))
 from datetime import datetime, timezone
 from typing import Any, Literal
-from uuid import UUID
+from uuid import UUID, uuid4
 
-import psycopg
 from fastapi import Depends, FastAPI, HTTPException, Query, status
+from fastapi.middleware.cors import CORSMiddleware
+import psycopg
 from psycopg.rows import dict_row
 from psycopg.types.json import Jsonb
 from pydantic import BaseModel, Field
 
 from orchestrator.scanner import scan_loop
+from orchestrator.gateway_client import gateway_post
+from orchestrator.policy import assign_agent as policy_assign_agent
+from iron_law.intake import router as iron_law_router
+from iron_law.decomposer_router import router as decomposer_router
+from iron_law.intent_packet import IntentPacket, validate_intent_packet
 
 from dotenv import load_dotenv
 load_dotenv()
 
 DATABASE_URL_ENV = "DATABASE_URL"
 LEASE_SECONDS = 90
+STREAMING_GATEWAY_URL = os.environ.get("STREAMING_GATEWAY_URL", "http://127.0.0.1:8001")
 
 
 class HealthResponse(BaseModel):
@@ -64,6 +87,7 @@ class TaskResponse(BaseModel):
     acceptance_check: dict[str, Any]
     payload: dict[str, Any]
     max_attempts: int
+    target_agent_id: UUID | None = None
     lease_owner: UUID | None
     lease_expires_at: datetime | None
     blocked_until: datetime | None
@@ -133,6 +157,17 @@ class ArtifactCreateResponse(BaseModel):
     artifact_id: UUID
 
 
+class ArtifactResponse(BaseModel):
+    id: UUID
+    task_id: UUID
+    attempt_id: UUID | None
+    artifact_type: str
+    uri: str
+    sha256: str | None
+    metadata: dict[str, Any]
+    created_at: datetime
+
+
 class TaskCreateRequest(BaseModel):
     title: str
     description: str = ""
@@ -143,7 +178,119 @@ class TaskCreateRequest(BaseModel):
     acceptance_check: dict[str, Any] = Field(default_factory=dict)
     payload: dict[str, Any] = Field(default_factory=dict)
     max_attempts: int = Field(default=3, gt=0)
+    target_agent_id: UUID | None = None
+    intent_packet: dict[str, Any] | None = None
     created_by: str = "system"
+    target_agent_id: UUID | None = None
+
+
+class TaskPatchRequest(BaseModel):
+    title: str | None = None
+    description: str | None = None
+    task_type: str | None = None
+    priority: int | None = None
+    dependencies: list[str] | None = None
+    required_capabilities: dict[str, Any] | None = None
+    acceptance_check: dict[str, Any] | None = None
+    payload: dict[str, Any] | None = None
+    max_attempts: int | None = Field(default=None, gt=0)
+
+
+class EventResponse(BaseModel):
+    id: UUID
+    task_id: UUID | None
+    attempt_id: UUID | None
+    agent_id: UUID | None
+    event_type: str
+    message: str
+    level: str
+    payload: dict[str, Any]
+    created_at: datetime
+
+
+MODEL_EXECUTION_AGENTS = {"reasonix", "claude", "claude_code", "codex", "hermes"}
+
+
+def normalize_task_capabilities(task_type: str | None, required: dict[str, Any] | None) -> dict[str, Any]:
+    """Keep standby liveness separate from model execution readiness."""
+    caps = dict(required or {})
+    if caps.get("provider_auth") is not None:
+        return caps
+
+    agent = caps.get("agent")
+    if (task_type or "").lower() == "coding" and isinstance(agent, str) and agent in MODEL_EXECUTION_AGENTS:
+        caps["provider_auth"] = True
+    return caps
+
+
+class SessionEventCreateRequest(BaseModel):
+    event_type: str
+    message: str = ""
+    level: Literal["debug", "info", "warn", "error"] = "info"
+    agent_id: UUID | None = None
+    payload: dict[str, Any] = Field(default_factory=dict)
+
+
+class MachineRegisterRequest(BaseModel):
+    name: str
+    host: str
+    launcher_port: int = Field(default=9001, gt=0)
+    status: Literal["online", "offline", "draining"] = "online"
+    os: str | None = None
+    capabilities: dict[str, Any] = Field(default_factory=dict)
+
+
+class MachineResponse(BaseModel):
+    id: UUID
+    name: str
+    host: str
+    launcher_port: int
+    status: str
+    os: str | None
+    capabilities: dict[str, Any]
+    last_seen_at: datetime | None
+    created_at: datetime
+    updated_at: datetime
+
+
+class HubSessionCreateRequest(BaseModel):
+    title: str
+    objective: str = ""
+    model_policy: str | None = None
+    owner: str = "system"
+
+
+class HubSessionResponse(BaseModel):
+    id: UUID
+    title: str
+    objective: str
+    status: str
+    model_policy: str | None
+    owner: str
+    created_at: datetime
+    updated_at: datetime
+    closed_at: datetime | None
+
+
+class SessionInviteSpec(BaseModel):
+    capabilities: dict[str, Any] = Field(default_factory=dict)
+    preferred_names: list[str] = Field(default_factory=list)
+    required_names: list[str] = Field(default_factory=list)
+    min_count: int = Field(default=1, ge=1)
+    role: str = "participant"
+
+
+class SessionCreateRequest(BaseModel):
+    goal: str
+    invite: SessionInviteSpec
+    cost_policy: dict[str, Any] | None = None
+    owner: str = "canvas"
+
+
+class SessionCreateResponse(BaseModel):
+    session_id: UUID
+    status: str
+    gateway: dict[str, Any] = Field(default_factory=dict)
 
 
 def database_url() -> str:
@@ -169,6 +316,21 @@ def ensure_agent_exists(conn: psycopg.Connection, agent_id: UUID) -> dict[str, A
     if not agent:
         raise HTTPException(status_code=status.HTTP_404_NOT_FOUND, detail="Agent not found.")
     return agent
+
+
+def resolve_agent_by_type(conn: psycopg.Connection, agent_type: str) -> UUID | None:
+    """Resolve an agent_type to an online agent UUID."""
+    row = conn.execute(
+        """
+        SELECT id FROM agents
+        WHERE agent_type = %s
+          AND status IN ('online', 'draining')
+        ORDER BY last_heartbeat_at DESC NULLS LAST
+        LIMIT 1
+        """,
+        (agent_type,),
+    ).fetchone()
+    return row["id"] if row else None
 
 
 def to_task_response(row: dict[str, Any]) -> TaskResponse:
@@ -212,6 +374,86 @@ def status_from_acceptance(
     return "failed_final"
 
 
+def artifact_type_from_uri(uri: str) -> str:
+    lower = uri.lower()
+    if lower.endswith((".patch", ".diff")):
+        return "patch"
+    if lower.endswith((".log", ".txt")):
+        return "log"
+    if lower.endswith((".png", ".jpg", ".jpeg", ".webp")):
+        return "screenshot"
+    if lower.endswith((".json", ".xml")) or "test" in lower:
+        return "test_result"
+    if lower.endswith((".md", ".pdf", ".docx")):
+        return "report"
+    if lower.endswith((".zip", ".tar", ".tar.gz")):
+        return "workspace_snapshot"
+    return "other"
+
+
+def ensure_artifact_rows(
+    conn: psycopg.Connection,
+    task_id: UUID,
+    attempt_id: UUID,
+    artifact_uris: list[str],
+) -> None:
+    for uri in artifact_uris:
+        existing = conn.execute(
+            """
+            SELECT id
+            FROM artifacts
+            WHERE task_id = %s
+              AND uri = %s
+            LIMIT 1
+            """,
+            (task_id, uri),
+        ).fetchone()
+        if existing:
+            continue
+        row = conn.execute(
+            """
+            INSERT INTO artifacts (
+                task_id,
+                attempt_id,
+                artifact_type,
+                uri,
+                metadata
+            )
+            VALUES (%s, %s, %s, %s, %s)
+            RETURNING id
+            """,
+            (
+                task_id,
+                attempt_id,
+                artifact_type_from_uri(uri),
+                uri,
+                Jsonb({"source": "task_complete"}),
+            ),
+        ).fetchone()
+        conn.execute(
+            """
+            INSERT INTO events (task_id, attempt_id, event_type, message, level, payload)
+            VALUES (%s, %s, 'artifact.created', %s, 'info', %s)
+            """,
+            (
+                task_id,
+                attempt_id,
+                "Artifact created from task completion.",
+                Jsonb({"artifact_id": str(row["id"]), "uri": uri}),
+            ),
+        )
+
+
+def completion_requires_artifact(task: dict[str, Any]) -> bool:
+    acceptance_check = task.get("acceptance_check") or {}
+    payload = task.get("payload") or {}
+    return bool(
+        acceptance_check.get("required_artifacts")
+        or payload.get("required_artifacts")
+        or payload.get("required_artifact_paths")
+    )
+
+
 def status_from_error(error_type: str, attempts: int, max_attempts: int) -> str:
     if error_type in {
         "blocked_auth",
@@ -223,6 +465,63 @@ def status_from_error(error_type: str, attempts: int, max_attempts: int) -> str:
     if error_type == "retryable" and attempts < max_attempts:
         return "failed_retryable"
     return "failed_final"
+
+
+def notify_gateway_session_invite(
+    session_id: UUID,
+    request: SessionCreateRequest,
+) -> dict[str, Any]:
+    from orchestrator.gateway_client import _get_token, _login, GATEWAY_URL
+    import urllib.error
+    payload = {
+        "session_id": str(session_id),
+        "goal": request.goal,
+        "invite": request.invite.model_dump(mode="json"),
+        "cost_policy": request.cost_policy or {},
+    }
+    body = json.dumps(payload).encode("utf-8")
+
+    def _do(token: str) -> dict[str, Any]:
+        req = urllib.request.Request(
+            f"{GATEWAY_URL.rstrip('/')}/sessions/{session_id}/invite",
+            data=body,
+            headers={"Content-Type": "application/json", "Authorization": f"Bearer {token}"},
+            method="POST",
+        )
+        with urllib.request.urlopen(req, timeout=10) as response:
+            text = response.read().decode("utf-8")
+            return json.loads(text) if text else {}
+
+    try:
+        return _do(_get_token())
+    except urllib.error.HTTPError as exc:
+        if exc.code == 401:
+            return _do(_login())
+        return {"status": "gateway_notify_failed", "error": str(exc)}
+    except (urllib.error.URLError, TimeoutError, json.JSONDecodeError) as err:
+        return {"status": "gateway_notify_failed", "error": str(err)}
+
+
+def notify_gateway_task_dispatch(
+    task_id: UUID,
+    required_capabilities: dict[str, Any],
+    task_row: dict[str, Any],
+) -> None:
+    target = task_row.get("target_agent_id")
+    payload = {
+        "task_id": str(task_id),
+        "required_capabilities": required_capabilities,
+        "target_agent_id": str(target) if target else None,
+        "task": {
+            "id": str(task_row["id"]),
+            "title": task_row.get("title") or "",
+            "description": task_row.get("description") or "",
+            "task_type": task_row.get("task_type") or "",
+            "priority": task_row.get("priority") or 0,
+            "payload": task_row.get("payload") or {},
+        },
+    }
+    gateway_post("/tasks/dispatch", payload)  # auth-aware; non-blocking on failure
 
 
 @asynccontextmanager
@@ -245,6 +544,13 @@ app = FastAPI(
     version="0.1.0",
     description="MVP REST API skeleton for distributed worker coordination.",
     lifespan=lifespan,
+)
+
+app.add_middleware(
+    CORSMiddleware,
+    allow_origins=["*"],
+    allow_methods=["*"],
+    allow_headers=["*"],
 )
 
 
@@ -347,6 +653,7 @@ def poll_task(
                 FROM tasks t
                 WHERE t.status = 'queued'
                   AND %(agent_capabilities)s::jsonb @> t.required_capabilities
+                  AND (t.target_agent_id IS NULL OR t.target_agent_id = %(agent_id)s::uuid)
                   AND NOT EXISTS (
                       SELECT 1
                       FROM jsonb_array_elements_text(t.dependencies) AS dep(task_id)
@@ -515,15 +822,27 @@ def complete_task(
                 detail="Active attempt not found for this task lease.",
             )
 
+        acceptance_result = request.acceptance_result
+        summary = request.summary
+        if (
+            acceptance_result == "pass"
+            and completion_requires_artifact(task)
+            and not request.artifact_uris
+        ):
+            acceptance_result = "needs_review"
+            summary = (summary + "\n" if summary else "") + (
+                "Completion rejected by artifact gate: required artifact list is empty."
+            )
+
         next_status = status_from_acceptance(
-            request.acceptance_result,
+            acceptance_result,
             attempts_used(conn, task_id),
             task["max_attempts"],
         )
         error_type = None
-        if request.acceptance_result == "fail":
+        if acceptance_result == "fail":
             error_type = "acceptance_failed"
-        elif request.acceptance_result == "needs_review":
+        elif acceptance_result == "needs_review":
             error_type = "needs_review"
 
         conn.execute(
@@ -540,12 +859,13 @@ def complete_task(
             """,
             {
                 "status": next_status,
-                "summary": request.summary,
+                "summary": summary,
                 "error_type": error_type,
                 "metadata": Jsonb({"artifact_uris": request.artifact_uris}),
                 "attempt_id": attempt["id"],
             },
         )
+        ensure_artifact_rows(conn, task_id, attempt["id"], request.artifact_uris)
         conn.execute(
             """
             UPDATE tasks
@@ -571,17 +891,40 @@ def complete_task(
                 task_id,
                 attempt["id"],
                 request.agent_id,
-                request.summary,
+                summary,
                 "info" if next_status == "done" else "warn",
                 Jsonb(
                     {
                         "status": next_status,
-                        "acceptance_result": request.acceptance_result,
+                        "acceptance_result": acceptance_result,
                         "artifact_uris": request.artifact_uris,
                     }
                 ),
             ),
         )
+    # iron_law_rag_deposit — 铁律规则5：done 后自动沉淀 RAG
+    if next_status == "done":
+        try:
+            from iron_law.context import rag_write_case as _rag_write
+            _payload = task.get("payload") or {}
+            _ctx = _payload.get("context") or {}
+            _rag_write(
+                case_id=f"task:{task_id}",
+                title=str(task.get("title", ""))[:255],
+                description=str(task.get("description", ""))[:500],
+                category=str(task.get("task_type", "general")),
+                content={
+                    "task_id": str(task_id),
+                    "task_type": task.get("task_type", ""),
+                    "goal": _ctx.get("goal", task.get("title", "")),
+                    "what_worked": str(request.summary or ""),
+                    "key_files": _ctx.get("relevant_files", []),
+                    "acceptance_result": request.acceptance_result,
+                },
+                tags=[str(task.get("task_type", "general"))],
+            )
+        except Exception:
+            pass  # RAG 沉淀失败不影响主流程
     return StatusResponse(status=next_status)
 
 
@@ -768,14 +1111,25 @@ def create_task(
     request: TaskCreateRequest,
     conn: psycopg.Connection = Depends(db_connection),
 ) -> TaskResponse:
+    required_capabilities = normalize_task_capabilities(
+        request.task_type,
+        request.required_capabilities,
+    )
+
+    # Deterministic routing: resolve target_agent_id via policy when not provided.
+    target_agent_id = request.target_agent_id
+    if target_agent_id is None and request.task_type:
+        agent_type = policy_assign_agent(request.task_type)
+        target_agent_id = resolve_agent_by_type(conn, agent_type)
+
     row = conn.execute(
         """
         INSERT INTO tasks (
             title, description, task_type, priority,
             dependencies, required_capabilities, acceptance_check,
-            payload, max_attempts, created_by
+            payload, max_attempts, created_by, target_agent_id
         )
-        VALUES (%s, %s, %s, %s, %s, %s, %s, %s, %s, %s)
+        VALUES (%s, %s, %s, %s, %s, %s, %s, %s, %s, %s, %s)
         RETURNING *
         """,
         (
@@ -784,11 +1138,12 @@ def create_task(
             request.task_type,
             request.priority,
             Jsonb(request.dependencies),
-            Jsonb(request.required_capabilities),
+            Jsonb(required_capabilities),
             Jsonb(request.acceptance_check),
             Jsonb(request.payload),
             request.max_attempts,
             request.created_by,
+            target_agent_id,
         ),
     ).fetchone()
     conn.commit()
@@ -804,6 +1159,7 @@ def create_task(
         ),
     )
     conn.commit()
+    notify_gateway_task_dispatch(row["id"], required_capabilities, dict(row))
     return TaskResponse(**row)
 
 
@@ -815,6 +1171,119 @@ def get_task(
     row = conn.execute("SELECT * FROM tasks WHERE id = %s", (task_id,)).fetchone()
     if not row:
         raise HTTPException(status_code=status.HTTP_404_NOT_FOUND, detail="Task not found.")
+    return TaskResponse(**row)
+
+
+@app.get("/tasks/{task_id}/artifacts", response_model=list[ArtifactResponse])
+def list_task_artifacts(
+    task_id: UUID,
+    conn: psycopg.Connection = Depends(db_connection),
+) -> list[ArtifactResponse]:
+    if not conn.execute("SELECT id FROM tasks WHERE id = %s", (task_id,)).fetchone():
+        raise HTTPException(status_code=status.HTTP_404_NOT_FOUND, detail="Task not found.")
+    rows = conn.execute(
+        "SELECT * FROM artifacts WHERE task_id = %s ORDER BY created_at",
+        (task_id,),
+    ).fetchall()
+    return [ArtifactResponse(**r) for r in rows]
+
+
+@app.post("/tasks/{task_id}/artifacts", response_model=ArtifactCreateResponse, status_code=status.HTTP_201_CREATED)
+def register_task_artifact(
+    task_id: UUID,
+    request: ArtifactCreateRequest,
+    conn: psycopg.Connection = Depends(db_connection),
+) -> ArtifactCreateResponse:
+    if not conn.execute("SELECT id FROM tasks WHERE id = %s", (task_id,)).fetchone():
+        raise HTTPException(status_code=status.HTTP_404_NOT_FOUND, detail="Task not found.")
+    with conn.transaction():
+        row = conn.execute(
+            """
+            INSERT INTO artifacts (task_id, attempt_id, artifact_type, uri, sha256, metadata)
+            VALUES (%s, %s, %s, %s, %s, %s)
+            RETURNING id
+            """,
+            (
+                task_id,
+                request.attempt_id,
+                request.artifact_type,
+                request.uri,
+                request.sha256,
+                Jsonb(request.metadata),
+            ),
+        ).fetchone()
+        conn.execute(
+            """
+            INSERT INTO events (task_id, event_type, message, level, payload)
+            VALUES (%s, 'artifact.registered', %s, 'info', %s)
+            """,
+            (
+                task_id,
+                f"Artifact registered: {request.artifact_type}",
+                Jsonb({"artifact_id": str(row["id"]), "uri": request.uri}),
+            ),
+        )
+    return ArtifactCreateResponse(artifact_id=row["id"])
+
+
+@app.patch("/tasks/{task_id}", response_model=TaskResponse)
+def patch_task(
+    task_id: UUID,
+    request: TaskPatchRequest,
+    conn: psycopg.Connection = Depends(db_connection),
+) -> TaskResponse:
+    updates = request.model_dump(exclude_unset=True)
+    if "required_capabilities" in updates or "task_type" in updates:
+        current = conn.execute(
+            "SELECT task_type, required_capabilities FROM tasks WHERE id = %s",
+            (task_id,),
+        ).fetchone()
+        if not current:
+            raise HTTPException(status_code=status.HTTP_404_NOT_FOUND, detail="Task not found.")
+        updates["required_capabilities"] = normalize_task_capabilities(
+            updates.get("task_type", current["task_type"]),
+            updates.get("required_capabilities", current["required_capabilities"] or {}),
+        )
+
+    if not updates:
+        row = conn.execute("SELECT * FROM tasks WHERE id = %s", (task_id,)).fetchone()
+        if not row:
+            raise HTTPException(status_code=status.HTTP_404_NOT_FOUND, detail="Task not found.")
+        return TaskResponse(**row)
+
+    jsonb_fields = {"dependencies", "required_capabilities", "acceptance_check", "payload"}
+    set_clauses: list[str] = []
+    params: dict[str, Any] = {"task_id": task_id}
+
+    for field_name, value in updates.items():
+        set_clauses.append(f"{field_name} = %({field_name})s")
+        params[field_name] = Jsonb(value) if field_name in jsonb_fields else value
+
+    with conn.transaction():
+        task = conn.execute(
+            "SELECT id FROM tasks WHERE id = %s FOR UPDATE",
+            (task_id,),
+        ).fetchone()
+        if not task:
+            raise HTTPException(status_code=status.HTTP_404_NOT_FOUND, detail="Task not found.")
+
+        row = conn.execute(
+            f"""
+            UPDATE tasks
+            SET {", ".join(set_clauses)},
+                updated_at = now()
+            WHERE id = %(task_id)s
+            RETURNING *
+            """,
+            params,
+        ).fetchone()
+        conn.execute(
+            """
+            INSERT INTO events (task_id, event_type, message, level, payload)
+            VALUES (%s, 'task.updated', 'Task updated via management API.', 'info', %s)
+            """,
+            (task_id, Jsonb({"updated_fields": sorted(updates.keys())})),
+        )
     return TaskResponse(**row)
 
 
@@ -833,6 +1302,25 @@ def list_tasks(
             "SELECT * FROM tasks ORDER BY created_at DESC LIMIT 100",
         ).fetchall()
     return [TaskResponse(**r) for r in rows]
+
+
+@app.get("/events", response_model=list[EventResponse])
+def list_events(
+    task_id: UUID = Query(...),
+    limit: int = Query(default=50, ge=1, le=200),
+    conn: psycopg.Connection = Depends(db_connection),
+) -> list[EventResponse]:
+    rows = conn.execute(
+        """
+        SELECT id, task_id, attempt_id, agent_id, event_type, message, level, payload, created_at
+        FROM events
+        WHERE task_id = %s
+        ORDER BY created_at DESC
+        LIMIT %s
+        """,
+        (task_id, limit),
+    ).fetchall()
+    return [EventResponse(**row) for row in rows]
 
 
 @app.post("/tasks/{task_id}/cancel", response_model=StatusResponse)
@@ -941,9 +1429,45 @@ def list_agents(
             "shell": r["shell"],
             "last_heartbeat_at": r["last_heartbeat_at"].isoformat() if r["last_heartbeat_at"] else None,
             "created_at": r["created_at"].isoformat() if r["created_at"] else None,
+            "capabilities": r["capabilities"] or {},
+            "max_concurrency": r["max_concurrency"],
         }
         for r in rows
     ]
+
+
+@app.post("/agents/{agent_id}/heartbeat", response_model=StatusResponse)
+def heartbeat_agent(
+    agent_id: UUID,
+    conn: psycopg.Connection = Depends(db_connection),
+) -> StatusResponse:
+    ensure_agent_exists(conn, agent_id)
+    conn.execute(
+        """
+        UPDATE agents
+        SET status = 'online', last_heartbeat_at = now(), updated_at = now()
+        WHERE id = %s
+        """,
+        (agent_id,),
+    )
+    conn.commit()
+    return StatusResponse(status="online")
+
+@app.post("/agents/{agent_id}/offline", response_model=StatusResponse)
+def mark_agent_offline(
+    agent_id: UUID,
+    conn: psycopg.Connection = Depends(db_connection),
+) -> StatusResponse:
+    """Called by gateway when agent WS disconnects. Immediately marks agent as offline
+    by zeroing last_heartbeat — scanner and routing see it as offline within one cycle."""
+    epoch = datetime(1970, 1, 1, tzinfo=timezone.utc)
+    conn.execute(
+        "UPDATE agents SET last_heartbeat = %s WHERE id = %s",
+        (epoch, agent_id),
+    )
+    conn.commit()
+    return StatusResponse(ok=True, message="agent marked offline")
+
 
 
 @app.get("/agents/{agent_id}")
@@ -975,7 +1499,271 @@ def get_agent(
     }
 
 
+@app.post("/machines", response_model=MachineResponse, status_code=status.HTTP_201_CREATED)
+def register_machine(
+    request: MachineRegisterRequest,
+    conn: psycopg.Connection = Depends(db_connection),
+) -> MachineResponse:
+    row = conn.execute(
+        """
+        INSERT INTO machines (
+            name, host, launcher_port, status, os,
+            capabilities, last_seen_at, updated_at
+        )
+        VALUES (%s, %s, %s, %s, %s, %s, now(), now())
+        ON CONFLICT (name) DO UPDATE SET
+            host = EXCLUDED.host,
+            launcher_port = EXCLUDED.launcher_port,
+            status = EXCLUDED.status,
+            os = EXCLUDED.os,
+            capabilities = EXCLUDED.capabilities,
+            last_seen_at = now(),
+            updated_at = now()
+        RETURNING *
+        """,
+        (
+            request.name,
+            request.host,
+            request.launcher_port,
+            request.status,
+            request.os,
+            Jsonb(request.capabilities),
+        ),
+    ).fetchone()
+    conn.commit()
+    return MachineResponse(**row)
+
+
+@app.get("/machines", response_model=list[MachineResponse])
+def list_machines(
+    conn: psycopg.Connection = Depends(db_connection),
+) -> list[MachineResponse]:
+    rows = conn.execute(
+        "SELECT * FROM machines ORDER BY last_seen_at DESC NULLS LAST, created_at DESC LIMIT 100"
+    ).fetchall()
+    return [MachineResponse(**row) for row in rows]
+
+
+@app.get("/machines/{machine_id}", response_model=MachineResponse)
+def get_machine(
+    machine_id: UUID,
+    conn: psycopg.Connection = Depends(db_connection),
+) -> MachineResponse:
+    row = conn.execute("SELECT * FROM machines WHERE id = %s", (machine_id,)).fetchone()
+    if not row:
+        raise HTTPException(status_code=status.HTTP_404_NOT_FOUND, detail="Machine not found.")
+    return MachineResponse(**row)
+
+
+@app.post("/hub-sessions", response_model=HubSessionResponse, status_code=status.HTTP_201_CREATED)
+def create_hub_session(
+    request: HubSessionCreateRequest,
+    conn: psycopg.Connection = Depends(db_connection),
+) -> HubSessionResponse:
+    row = conn.execute(
+        """
+        INSERT INTO hub_sessions (title, objective, model_policy, owner)
+        VALUES (%s, %s, %s, %s)
+        RETURNING *
+        """,
+        (request.title, request.objective, request.model_policy, request.owner),
+    ).fetchone()
+    conn.commit()
+    conn.execute(
+        """
+        INSERT INTO events (event_type, message, level, payload)
+        VALUES ('hub.message', %s, 'info', %s)
+        """,
+        (
+            f"Hub session created: {request.title}",
+            Jsonb({"hub_session_id": str(row["id"]), "owner": request.owner}),
+        ),
+    )
+    conn.commit()
+    return HubSessionResponse(**row)
+
+
+@app.post("/sessions", response_model=SessionCreateResponse, status_code=status.HTTP_201_CREATED)
+def create_session(
+    request: SessionCreateRequest,
+    conn: psycopg.Connection = Depends(db_connection),
+) -> SessionCreateResponse:
+    if not request.invite.capabilities and not request.invite.required_names:
+        raise HTTPException(
+            status_code=status.HTTP_422_UNPROCESSABLE_ENTITY,
+            detail="Session invite requires capabilities or required_names; empty broadcast is not allowed.",
+        )
+
+    session_id = uuid4()
+    context_snapshot = {
+        "goal": request.goal,
+        "participants": [],
+        "role_assignments": {},
+        "decisions": [],
+        "messages": [],
+        "tasks": [],
+        "blockers": [],
+        "context_snapshot": "",
+        "cost_policy": request.cost_policy or {},
+        "invite": request.invite.model_dump(mode="json"),
+    }
+
+    with conn.transaction():
+        row = conn.execute(
+            """
+            INSERT INTO hub_sessions (id, title, objective, model_policy, owner)
+            VALUES (%s, %s, %s, %s, %s)
+            RETURNING *
+            """,
+            (
+                session_id,
+                request.goal[:120] or "Session broadcast",
+                request.goal,
+                "session-broadcast",
+                request.owner,
+            ),
+        ).fetchone()
+        conn.execute(
+            """
+            INSERT INTO events (event_type, message, level, payload)
+            VALUES ('session.created', %s, 'info', %s)
+            """,
+            (
+                f"Session created: {request.goal[:160]}",
+                Jsonb(
+                    {
+                        "session_id": str(session_id),
+                        "goal": request.goal,
+                        "owner": request.owner,
+                        "context": context_snapshot,
+                    }
+                ),
+            ),
+        )
+
+    gateway_result = notify_gateway_session_invite(session_id, request)
+    with conn.transaction():
+        conn.execute(
+            """
+            INSERT INTO events (event_type, message, level, payload)
+            VALUES ('session.invite', %s, %s, %s)
+            """,
+            (
+                "Session invite broadcast requested.",
+                "info" if "error" not in gateway_result else "warn",
+                Jsonb(
+                    {
+                        "session_id": str(session_id),
+                        "invite": request.invite.model_dump(mode="json"),
+                        "cost_policy": request.cost_policy or {},
+                        "gateway": gateway_result,
+                    }
+                ),
+            ),
+        )
+
+    return SessionCreateResponse(
+        session_id=row["id"],
+        status="broadcasting" if "error" not in gateway_result else "created_gateway_notify_failed",
+        gateway=gateway_result,
+    )
+
+
+@app.post("/sessions/{session_id}/events", response_model=EventResponse, status_code=status.HTTP_201_CREATED)
+def create_session_event(
+    session_id: UUID,
+    request: SessionEventCreateRequest,
+    conn: psycopg.Connection = Depends(db_connection),
+) -> EventResponse:
+    session = conn.execute("SELECT id FROM hub_sessions WHERE id = %s", (session_id,)).fetchone()
+    if not session:
+        raise HTTPException(status_code=status.HTTP_404_NOT_FOUND, detail="Session not found.")
+    payload = {"session_id": str(session_id), **request.payload}
+    with conn.transaction():
+        row = conn.execute(
+            """
+            INSERT INTO events (agent_id, event_type, message, level, payload)
+            VALUES (%s, %s, %s, %s, %s)
+            RETURNING id, task_id, attempt_id, agent_id, event_type, message, level, payload, created_at
+            """,
+            (
+                request.agent_id,
+                request.event_type,
+                request.message,
+                request.level,
+                Jsonb(payload),
+            ),
+        ).fetchone()
+        if request.event_type == "session.done":
+            conn.execute(
+                """
+                UPDATE hub_sessions
+                SET status = 'completed', closed_at = now(), updated_at = now()
+                WHERE id = %s
+                """,
+                (session_id,),
+            )
+    return EventResponse(**row)
+
+
+@app.get("/sessions/{session_id}/events", response_model=list[EventResponse])
+def list_session_events(
+    session_id: UUID,
+    limit: int = Query(default=100, ge=1, le=500),
+    conn: psycopg.Connection = Depends(db_connection),
+) -> list[EventResponse]:
+    rows = conn.execute(
+        """
+        SELECT id, task_id, attempt_id, agent_id, event_type, message, level, payload, created_at
+        FROM events
+        WHERE payload ->> 'session_id' = %s
+        ORDER BY created_at DESC
+        LIMIT %s
+        """,
+        (str(session_id), limit),
+    ).fetchall()
+    return [EventResponse(**row) for row in rows]
+
+
+@app.get("/hub-sessions", response_model=list[HubSessionResponse])
+def list_hub_sessions(
+    status_filter: str | None = Query(default=None, alias="status"),
+    conn: psycopg.Connection = Depends(db_connection),
+) -> list[HubSessionResponse]:
+    if status_filter:
+        rows = conn.execute(
+            """
+            SELECT *
+            FROM hub_sessions
+            WHERE status = %s
+            ORDER BY updated_at DESC
+            LIMIT 100
+            """,
+            (status_filter,),
+        ).fetchall()
+    else:
+        rows = conn.execute(
+            "SELECT * FROM hub_sessions ORDER BY updated_at DESC LIMIT 100"
+        ).fetchall()
+    return [HubSessionResponse(**row) for row in rows]
+
+
+@app.get("/hub-sessions/{session_id}", response_model=HubSessionResponse)
+def get_hub_session(
+    session_id: UUID,
+    conn: psycopg.Connection = Depends(db_connection),
+) -> HubSessionResponse:
+    row = conn.execute("SELECT * FROM hub_sessions WHERE id = %s", (session_id,)).fetchone()
+    if not row:
+        raise HTTPException(status_code=status.HTTP_404_NOT_FOUND, detail="Hub session not found.")
+    return HubSessionResponse(**row)
+
+
 @app.get("/policy/routing")
 def get_routing_policy() -> dict[str, Any]:
     from orchestrator.policy import get_policy as _get_policy
     return _get_policy()
+
+# Iron Law System
+app.include_router(iron_law_router)
+app.include_router(decomposer_router)

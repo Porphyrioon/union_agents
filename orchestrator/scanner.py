@@ -11,9 +11,11 @@ import logging
 from datetime import datetime, timedelta, timezone
 
 import psycopg
+from psycopg.rows import dict_row
 from psycopg.types.json import Jsonb
 
 SCAN_INTERVAL_SECONDS = 60
+AGENT_OFFLINE_AFTER_SECONDS = 180
 
 logger = logging.getLogger("unionagents.scanner")
 
@@ -32,10 +34,13 @@ async def scan_loop(
     """
     while True:
         try:
-            with psycopg.connect(database_url) as conn:
+            with psycopg.connect(database_url, row_factory=dict_row) as conn:
                 _scan_expired_leases(conn)
                 _scan_unblock_rate_limited(conn)
                 _scan_failed_retryable(conn)
+                _scan_offline_agents(conn)
+                _scan_completion_consistency(conn)
+                _scan_redispatch_queued(conn)
                 conn.commit()
         except Exception:
             logger.exception("scanner cycle failed")
@@ -211,3 +216,142 @@ def _scan_failed_retryable(conn: psycopg.Connection) -> None:
             task_id,
             backoff_seconds,
         )
+
+
+# -- scan step 4: stale agent heartbeats -> offline -------------------------
+
+def _scan_offline_agents(conn: psycopg.Connection) -> None:
+    """Mark agents offline when their process heartbeat goes stale.
+
+    Standby liveness is deliberately lightweight: an ECS/Agent process that
+    heartbeats stays online, regardless of provider API credential state.
+    """
+    now = _utcnow()
+    cutoff = now - timedelta(seconds=AGENT_OFFLINE_AFTER_SECONDS)
+    rows = conn.execute(
+        """
+        UPDATE agents
+        SET status = 'offline', updated_at = %(now)s
+        WHERE status = 'online'
+          AND last_heartbeat_at IS NOT NULL
+          AND last_heartbeat_at < %(cutoff)s
+        RETURNING id, name, host_id, last_heartbeat_at
+        """,
+        {"now": now, "cutoff": cutoff},
+    ).fetchall()
+
+    for row in rows:
+        conn.execute(
+            """
+            INSERT INTO events (agent_id, event_type, message, level, payload)
+            VALUES (%(agent_id)s, 'agent.offline', %(msg)s, 'warn', %(payload)s)
+            """,
+            {
+                "agent_id": row["id"],
+                "msg": "Agent heartbeat stale - marked offline.",
+                "payload": Jsonb(
+                    {
+                        "scanned_at": now.isoformat(),
+                        "offline_after_seconds": AGENT_OFFLINE_AFTER_SECONDS,
+                        "last_heartbeat_at": row["last_heartbeat_at"].isoformat()
+                        if row["last_heartbeat_at"]
+                        else None,
+                        "name": row["name"],
+                        "host_id": row["host_id"],
+                    }
+                ),
+            },
+        )
+        logger.info("scanner: agent %s (%s) -> offline", row["id"], row["name"])
+
+
+# ── scan step 5: re-dispatch stale queued tasks ───────────────────────────
+
+def _scan_completion_consistency(conn: psycopg.Connection) -> None:
+    """Repair tasks that reached done without a completion timestamp."""
+    now = _utcnow()
+    rows = conn.execute(
+        """
+        SELECT id, updated_at
+        FROM tasks
+        WHERE status = 'done'
+          AND finished_at IS NULL
+        LIMIT 50
+        FOR UPDATE SKIP LOCKED
+        """
+    ).fetchall()
+
+    for row in rows:
+        finished_at = row["updated_at"] or now
+        conn.execute(
+            """
+            UPDATE tasks
+            SET finished_at = %(finished_at)s,
+                updated_at = %(now)s
+            WHERE id = %(task_id)s
+            """,
+            {"task_id": row["id"], "finished_at": finished_at, "now": now},
+        )
+        conn.execute(
+            """
+            INSERT INTO events (task_id, event_type, message, level, payload)
+            VALUES (%(task_id)s, 'task.completion_repaired', %(msg)s, 'info', %(payload)s)
+            """,
+            {
+                "task_id": row["id"],
+                "msg": "Done task had missing finished_at; scanner repaired completion timestamp.",
+                "payload": Jsonb({
+                    "scanned_at": now.isoformat(),
+                    "finished_at": finished_at.isoformat(),
+                }),
+            },
+        )
+        logger.info("scanner: repaired finished_at for done task %s", row["id"])
+
+
+REDISPATCH_STALE_AFTER_SECONDS = 60
+
+
+def _scan_redispatch_queued(conn: psycopg.Connection) -> None:
+    """Re-notify gateway for queued tasks that haven't been picked up.
+
+    A task may stay queued if the initial gateway dispatch call failed (e.g.,
+    auth error) or if no online_idle agent was available at creation time.
+    We re-send the dispatch notification every scan cycle for tasks older than
+    REDISPATCH_STALE_AFTER_SECONDS so that newly-connected agents can pick them up.
+    """
+    from orchestrator.gateway_client import gateway_post
+
+    now = _utcnow()
+    cutoff = now - timedelta(seconds=REDISPATCH_STALE_AFTER_SECONDS)
+    rows = conn.execute(
+        """
+        SELECT id, title, description, task_type, priority, payload,
+               required_capabilities, target_agent_id
+        FROM tasks
+        WHERE status = 'queued'
+          AND updated_at < %(cutoff)s
+        ORDER BY priority DESC, created_at
+        LIMIT 20
+        """,
+        {"cutoff": cutoff},
+    ).fetchall()
+
+    for row in rows:
+        task_id = row["id"]
+        payload = {
+            "task_id": str(task_id),
+            "required_capabilities": row["required_capabilities"] or {},
+            "target_agent_id": str(row["target_agent_id"]) if row["target_agent_id"] else None,
+            "task": {
+                "id": str(task_id),
+                "title": row["title"] or "",
+                "description": row["description"] or "",
+                "task_type": row["task_type"] or "",
+                "priority": row["priority"] or 0,
+                "payload": row["payload"] or {},
+            },
+        }
+        ok = gateway_post("/tasks/dispatch", payload)
+        if ok:
+            logger.info("scanner: re-dispatched queued task %s (%s)", task_id, row["title"][:40])

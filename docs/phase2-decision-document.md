@@ -373,7 +373,7 @@ events 表是可查询审计事件，不是流式日志。
 | **Reasonix Leader** | deepseek-v4-pro | Phase 2 总调度、设计文档、审定 CC/Codex 输出、启动条件确认 |
 | **Claude Code** | Claude Opus 4.8 | Reasonix CLI headless 模式核心实现（P2A-2~P2A-6） |
 | **Codex** | GPT 5.5 | Orchestrator 补丁（P2A-1）、Canvas 全量（P2B-1~P2B-8）、E2E 测试（P2A-7） |
-| **OpenCode** | MiniMax 2.7 | 小测试、单元测试补充、API 冒烟（omyopencode 技能，算力受限仅做轻任务） |
+| **OpenCode** | MiniMax 2.7 / MiniMax M3 | 小测试、单元测试补充、API 冒烟（omyopencode 技能，算力受限仅做轻任务，M3 为最新版本） |
 | **老板** | — | Handoff 转发、wuying-01 迁移协调 |
 
 ---

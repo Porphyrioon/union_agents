@@ -227,6 +227,53 @@ def test_timeout_silent_scanner(agent_id: UUID) -> None:
     _post_json(f"/tasks/{task_id}/cancel", {})
 
 
+def test_reset_timeout_silent_to_queued(agent_id: UUID) -> None:
+    """timeout_silent tasks should be recoverable through the management API."""
+    try:
+        from orchestrator.scanner import _scan_expired_leases
+    except ImportError:
+        pytest.skip("psycopg not available for scanner test")
+
+    task_id = _create_task(agent_id, "timeout_silent_reset")
+
+    with _db() as conn:
+        conn.execute(
+            """
+            UPDATE tasks
+            SET lease_expires_at = %(past)s, updated_at = %(past)s
+            WHERE id = %(task_id)s
+            """,
+            {"past": _utcnow() - timedelta(seconds=120), "task_id": task_id},
+        )
+        conn.execute(
+            """
+            UPDATE task_attempts
+            SET lease_expires_at = %(past)s
+            WHERE task_id = %(task_id)s AND status IN ('leased', 'running')
+            """,
+            {"past": _utcnow() - timedelta(seconds=120), "task_id": task_id},
+        )
+        conn.commit()
+
+    with _db() as conn:
+        _scan_expired_leases(conn)
+        conn.commit()
+
+    resp = _post_json(f"/tasks/{task_id}/reset", {})
+    assert resp["status"] == "queued"
+
+    with _db() as conn:
+        task = conn.execute(
+            "SELECT status, lease_owner, lease_expires_at FROM tasks WHERE id = %s",
+            (task_id,),
+        ).fetchone()
+        assert task["status"] == "queued"
+        assert task["lease_owner"] is None
+        assert task["lease_expires_at"] is None
+
+    _post_json(f"/tasks/{task_id}/cancel", {})
+
+
 # ── test: state machine validation ─────────────────────────────────────────
 
 
