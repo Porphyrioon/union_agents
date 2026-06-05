@@ -37,6 +37,8 @@ from iron_law.intake import router as iron_law_router
 from iron_law.decomposer_router import router as decomposer_router
 from iron_law.intent_packet import IntentPacket, validate_intent_packet
 from iron_law.hooks import on_intake, on_dispatch, on_completion, HookBlockError
+from iron_law.decomposer import decompose
+from iron_law.participants import derive_roles
 
 DATABASE_URL_ENV = "DATABASE_URL"
 LEASE_SECONDS = 90
@@ -1175,6 +1177,54 @@ def create_task(
         ),
     ).fetchone()
     conn.commit()
+    # Phase 6.1 L3+L4: decompose intent into sub-tasks and derive participants
+    if request.intent_packet and request.intent_packet.get("target_object"):
+        try:
+            goal = request.intent_packet.get("target_object", request.title)
+            dag = decompose(goal, task_id=str(row["id"]))
+            tasks = dag.get("decomposition", [])
+            if tasks:
+                parents = {}
+                for node in tasks:
+                    parent_id = parents.get(node["id"])
+                    child = conn.execute(
+                        """
+                        INSERT INTO tasks (
+                            title, description, task_type, priority,
+                            required_capabilities, parent_task_id, payload,
+                            created_by
+                        )
+                        VALUES (%s, %s, %s, %s, %s, %s, %s, %s)
+                        RETURNING id
+                        """,
+                        (
+                            node.get("what", goal),
+                            node.get("description", "") or "",
+                            "subtask",
+                            max(1, int(node.get("estimated_hours", 1) * 10)),
+                            Jsonb({"agent": node.get("required_capability", "reasonix")}),
+                            row["id"],
+                            Jsonb({"dag_node_id": node["id"], "depends_on": node.get("depends_on", [])}),
+                            request.created_by,
+                        ),
+                    ).fetchone()
+                    parents[node["id"]] = child["id"]
+            # Derive participants
+            from_agent = str(target_agent_id) if target_agent_id else None
+            participants = derive_roles(
+                task_id=str(row["id"]),
+                created_by=request.created_by,
+                target_agent_id=from_agent,
+                intent_type=request.intent_packet.get("intent_type"),
+            )
+            logger.info(
+                "ILS: decomposed task=%s into %d sub-tasks, participants=%s",
+                str(row["id"])[:12], len(tasks), str(participants)[:100],
+            )
+        except Exception as exc:
+            logger.warning("ILS: decompose/participants skipped for task=%s: %s",
+                           str(row["id"])[:12], exc)
+
     conn.execute(
         """
         INSERT INTO events (task_id, event_type, message, level, payload)
