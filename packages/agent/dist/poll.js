@@ -33,6 +33,14 @@ async function runPollLoop(agentId, cfg, api) {
     const stop = () => { stopping = true; };
     process.once('SIGINT', stop);
     process.once('SIGTERM', stop);
+    const agentHeartbeat = setInterval(() => {
+        void api.agentHeartbeat(agentId).catch(err => {
+            log.warn('agent heartbeat failed agent_id=%s: %s', agentId, err.message);
+        });
+    }, cfg.heartbeatInterval * 1000);
+    void api.agentHeartbeat(agentId).catch(err => {
+        log.warn('initial agent heartbeat failed agent_id=%s: %s', agentId, err.message);
+    });
     while (!stopping) {
         let task = null;
         try {
@@ -67,6 +75,7 @@ async function runPollLoop(agentId, cfg, api) {
             }
         })();
     }
+    clearInterval(agentHeartbeat);
     log.info('draining active sessions...');
     for (let i = 0; i < cfg.maxConcurrency; i++)
         await sem.acquire();
