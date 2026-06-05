@@ -1202,23 +1202,23 @@ class TaskDispatchRequest(BaseModel):
 
 @app.post("/tasks/dispatch", status_code=status.HTTP_202_ACCEPTED)
 async def dispatch_task(request: TaskDispatchRequest) -> dict[str, Any]:
-    """Orchestrator calls this after create_task to push task_assigned to matching online agents."""
+    """Push task_assigned to a specific agent (deterministic routing).
+
+    Requires target_agent_id.  Broadcast-to-all-idle has been removed —
+    tasks without a resolved target stay queued until the scanner
+    re-dispatches them with a resolved agent.
+    """
     notified: list[str] = []
 
     target_id = getattr(request, "target_agent_id", None)
-    if target_id:
-        candidate_ids = [str(target_id)]
-    else:
-        candidate_ids = [
-            aid
-            for aid, profile in agent_profiles.items()
-            if agent_status.get(aid) == "online_idle"
-            and (
-                not request.required_capabilities
-                or capabilities_match(profile.get("capabilities") or {}, request.required_capabilities or {})
-            )
-            and aid in agent_connections
-        ]
+    if not target_id:
+        logger.warning(
+            "dispatch_task called without target_agent_id for task %s — skipping push",
+            request.task_id,
+        )
+        return {"notified": [], "count": 0, "reason": "no target_agent_id"}
+
+    candidate_ids = [str(target_id)]
 
     for agent_id in candidate_ids:
         ws = agent_connections.get(agent_id)

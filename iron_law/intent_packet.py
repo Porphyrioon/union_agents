@@ -41,6 +41,10 @@ class IntentPacket(BaseModel):
     required_confirmation: bool = Field(default=False, description="If True, human must confirm before dispatch")
     project: str = Field(default="default", description="Project namespace")
     metadata: dict[str, Any] = Field(default_factory=dict)
+    participants: list[dict[str, Any]] = Field(
+        default_factory=list,
+        description="Participant list with roles",
+    )
 
     @model_validator(mode="after")
     def _validate_gate_conditions(self) -> "IntentPacket":
