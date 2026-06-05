@@ -2,6 +2,7 @@ from __future__ import annotations
 
 import logging
 import asyncio
+import httpx
 import json
 import os
 import urllib.error
@@ -1525,6 +1526,12 @@ async def agent_bedroom_ws(websocket: WebSocket, agent_id: str) -> None:
         if agent_connections.get(agent_id) is websocket:
             agent_connections.pop(agent_id, None)
         agent_status[agent_id] = "offline"
+        # Notify orchestrator immediately so routing reflects reality
+        try:
+            async with httpx.AsyncClient(timeout=3.0) as hc:
+                await hc.post(f"{ORCHESTRATOR_URL}/agents/{agent_id}/offline")
+        except Exception:
+            pass  # Best-effort; scanner handles eventual consistency
 
 
 @app.websocket("/ws/sessions/{session_id}")

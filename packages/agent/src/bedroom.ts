@@ -6,6 +6,7 @@ import { runConferenceRoom, SessionInvite } from './conference';
 import { agentSession } from './session';
 import { codexAgentSession } from './codex-session';
 import { claudeCodeAgentSession } from './claude-code-session';
+import { getAdapter } from './adapter-registry';
 
 type BedroomStatus = 'online_idle' | 'summoned' | 'in_session_idle' | 'running' | 'draining';
 
@@ -224,13 +225,8 @@ async function connectBedroom(
                 return;
               }
               log.info('leased task_id=%s title=%s', task.id, task.title);
-              if (cfg.agentType === 'codex') {
-                await codexAgentSession(task, agentId, cfg, api);
-              } else if (cfg.agentType === 'claude_code') {
-                await claudeCodeAgentSession(task, agentId, cfg, api);
-              } else {
-                await agentSession(task, agentId, cfg, api);
-              }
+              const adapter = getAdapter(cfg.agentType, task.task_type);
+              await adapter(task, agentId, cfg, api);
             } catch (err) {
               log.error('task execution error: %s', (err as Error).message);
             } finally {
