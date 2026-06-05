@@ -15,6 +15,9 @@ from pydantic import BaseModel, Field
 
 from orchestrator.scanner import scan_loop
 
+from dotenv import load_dotenv
+load_dotenv()
+
 DATABASE_URL_ENV = "DATABASE_URL"
 LEASE_SECONDS = 90
 

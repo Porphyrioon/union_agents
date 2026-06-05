@@ -1,0 +1,11 @@
+﻿# Rust build artifacts
+target/
+*.pdb
+
+# Screenshots (keep in docs)
+*.png
+*.jpg
+
+# Editor
+.vscode/
+.idea/
