@@ -253,14 +253,20 @@ async function api<T>(path: string, init?: RequestInit): Promise<T> {
   return response.json() as Promise<T>
 }
 
-async function streamingApi<T>(path: string, init?: RequestInit): Promise<T> {
+async function streamingApi<T>(path: string, init?: RequestInit, token?: string, onAuthError?: () => void): Promise<T> {
+  const authHeaders: Record<string, string> = token ? { Authorization: `Bearer ${token}` } : {}
   const response = await fetch(`${STREAMING_BASE}${path}`, {
     ...init,
     headers: {
       'Content-Type': 'application/json',
+      ...authHeaders,
       ...init?.headers,
     },
   })
+  if (response.status === 401 || response.status === 403) {
+    onAuthError?.()
+    throw new Error(`auth_error: ${response.status}`)
+  }
   if (!response.ok) {
     const detail = await response.text()
     throw new Error(`${response.status} ${response.statusText}: ${detail}`)
@@ -385,7 +391,14 @@ function seatColorFor(agentType: string, role: SessionRole) {
   return colors[agentType] ?? 'rgba(148, 163, 184, 0.03)'
 }
 
-function App() {
+interface AppProps {
+  gatewayToken?: string
+  onAuthError?: () => void
+}
+
+function App({ gatewayToken, onAuthError }: AppProps = {}) {
+  const gApi = useCallback(<T,>(path: string, init?: RequestInit) =>
+    streamingApi<T>(path, init, gatewayToken, onAuthError), [gatewayToken, onAuthError])
   const [tasks, setTasks] = useState<Task[]>([])
   const [agents, setAgents] = useState<Agent[]>([])
   const [events, setEvents] = useState<EventItem[]>([])
@@ -741,7 +754,7 @@ function App() {
         outcome: 'success',
         summary: 'Session closed from Canvas.',
       }
-      await streamingApi(`/sessions/${activeSessionId}/message`, {
+      await gApi(`/sessions/${activeSessionId}/message`, {
         method: 'POST',
         body: JSON.stringify(message),
       })
@@ -908,7 +921,7 @@ function App() {
       setGatewayHealth(health)
       const onlineAgents = (health.agents ?? []).filter((agent) => agent.status === 'online_idle')
       if (onlineAgents.length > 0) {
-        await streamingApi(`/sessions/${response.session_id}/invite`, {
+        await gApi(`/sessions/${response.session_id}/invite`, {
           method: 'POST',
           body: JSON.stringify({
             goal: message,
@@ -925,7 +938,7 @@ function App() {
           }),
         })
       }
-      await streamingApi(`/sessions/${response.session_id}/message`, {
+      await gApi(`/sessions/${response.session_id}/message`, {
         method: 'POST',
         body: JSON.stringify({
           type: 'session_message',
@@ -1002,7 +1015,7 @@ function App() {
       timestamp: new Date().toISOString(),
     }
     try {
-      await streamingApi(`/sessions/${sessionId}/events`, {
+      await gApi(`/sessions/${sessionId}/events`, {
         method: 'POST',
         body: JSON.stringify(event),
       })
