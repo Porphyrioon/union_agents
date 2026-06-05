@@ -326,7 +326,8 @@ def _scan_redispatch_queued(conn: psycopg.Connection) -> None:
     cutoff = now - timedelta(seconds=REDISPATCH_STALE_AFTER_SECONDS)
     rows = conn.execute(
         """
-        SELECT id, title, description, task_type, priority, payload, required_capabilities
+        SELECT id, title, description, task_type, priority, payload,
+               required_capabilities, target_agent_id
         FROM tasks
         WHERE status = 'queued'
           AND updated_at < %(cutoff)s
@@ -341,6 +342,7 @@ def _scan_redispatch_queued(conn: psycopg.Connection) -> None:
         payload = {
             "task_id": str(task_id),
             "required_capabilities": row["required_capabilities"] or {},
+            "target_agent_id": str(row["target_agent_id"]) if row["target_agent_id"] else None,
             "task": {
                 "id": str(task_id),
                 "title": row["title"] or "",
