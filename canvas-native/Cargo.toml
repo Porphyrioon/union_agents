@@ -1,6 +1,6 @@
 ﻿[package]
 name = "uas-canvas"
-version = "0.5.0"
+version = "0.5.2"
 edition = "2021"
 description = "UAS Canvas 明线前端 — Windows 原生指挥舱，实时数据驱动"
 

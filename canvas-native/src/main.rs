@@ -1,7 +1,10 @@
 ﻿use eframe::egui::{self, *};
+use std::env;
 use std::sync::{Arc, Mutex};
 use std::time::{Duration, Instant};
 use serde::Deserialize;
+
+const DEFAULT_ORCHESTRATOR_URL: &str = "http://111.228.42.18:8000";
 
 // ── Orchestrator REST models ──
 #[derive(Debug, Clone, Deserialize)]
@@ -16,13 +19,23 @@ struct TkData {
 
 // ── Shared state ──
 struct Shared { agents: Vec<AgData>, tasks: Vec<TkData>, fetch_ok: bool, fetch_ms: u64 }
-fn fetch_data() -> Shared {
+
+fn orchestrator_url() -> String {
+    env::var("UAS_ORCHESTRATOR_URL")
+        .ok()
+        .filter(|value| !value.trim().is_empty())
+        .unwrap_or_else(|| DEFAULT_ORCHESTRATOR_URL.to_string())
+        .trim_end_matches('/')
+        .to_string()
+}
+
+fn fetch_data(base_url: &str) -> Shared {
     let t0 = Instant::now();
     let client = reqwest::blocking::Client::builder()
         .timeout(Duration::from_secs(8)).build().unwrap_or_default();
-    let agents = client.get("http://111.228.42.18:8000/agents").send()
+    let agents = client.get(format!("{base_url}/agents")).send()
         .and_then(|r| r.json::<Vec<AgData>>()).unwrap_or_default();
-    let tasks = client.get("http://111.228.42.18:8000/tasks").send()
+    let tasks = client.get(format!("{base_url}/tasks")).send()
         .and_then(|r| r.json::<Vec<TkData>>()).unwrap_or_default();
     let ok = !agents.is_empty() || !tasks.is_empty();
     Shared { agents, tasks, fetch_ok: ok, fetch_ms: t0.elapsed().as_millis() as u64 }
@@ -36,7 +49,7 @@ struct UasCanvas { start: Instant, shared: Arc<Mutex<Shared>>,
     msgs: Vec<(String,String)> }
 impl UasCanvas {
     fn new(s: Arc<Mutex<Shared>>)->Self{ Self{ start:Instant::now(), shared:s, dorm_open:true, tasks_open:true, sel:0,
-        msgs:vec![("二弟".into(),concat!("Canvas v0.5.1 — orchestrator:8000 实时数据驱动").into()),
+        msgs:vec![("二弟".into(),concat!("Canvas v0.5.2 — Orchestrator REST 可配置，启动立即拉取").into()),
                   ("二弟".into(),concat!("安全: 只读 REST / 无 token / 无 CoT").into())]}}
     fn up(&self)->String{let s=self.start.elapsed().as_secs();format!("{:02}:{:02}",s/3600,(s%3600)/60)}
 }
@@ -144,7 +157,7 @@ impl eframe::App for UasCanvas {
             card(ui,|ui|{
                 ui.colored_label(Color32::from_rgb(142,142,147),"[Safe] 只读 Orchestrator REST · 无 token · 无 CoT · 不连 Gateway");
                 ui.add_space(3.0);
-                ui.colored_label(Color32::from_rgb(52,199,89),"v0.5.1: 裸数组反序列化修复 + 8s timeout + 折叠按钮修复。");
+                ui.colored_label(Color32::from_rgb(52,199,89),"v0.5.2: 环境变量配置 Orchestrator URL + 首次立即拉取 + 8s timeout。");
                 ui.colored_label(Color32::from_rgb(0,122,255),concat!("Launcher: daemon wuying-01 · 任务 2d52...queued → SCC 待领取"));
             });
         });
@@ -153,7 +166,7 @@ impl eframe::App for UasCanvas {
             .frame(Frame::default().fill(Color32::from_rgba_premultiplied(255,255,255,230)).inner_margin(Margin::symmetric(16,0)))
             .show(ctx,|ui|{ui.horizontal(|ui|{
                 ui.colored_label(Color32::from_rgb(0,122,255),"● wuying-01");
-                ui.label("|");ui.label("v0.5.1 · REST-only · No Gateway · No token");
+                ui.label("|");ui.label("v0.5.2 · REST-only · No Gateway · No token");
             });});
 
         ctx.request_repaint_after(Duration::from_secs(5));
@@ -162,10 +175,11 @@ impl eframe::App for UasCanvas {
 
 fn main() -> eframe::Result {
     let shared = Arc::new(Mutex::new(Shared { agents:vec![], tasks:vec![], fetch_ok:false, fetch_ms:0 }));
+    let base_url = orchestrator_url();
     let s2=shared.clone();
     std::thread::spawn(move || loop {
+        if let Ok(mut d)=s2.lock() { *d = fetch_data(&base_url); }
         std::thread::sleep(Duration::from_secs(5));
-        if let Ok(mut d)=s2.lock() { *d = fetch_data(); }
     });
     eframe::run_native("UAS Canvas", eframe::NativeOptions {
         viewport: egui::ViewportBuilder::default().with_inner_size([1440.0,900.0]).with_min_inner_size([1024.0,640.0]).with_title("UAS Canvas — 明线前端指挥舱"),
