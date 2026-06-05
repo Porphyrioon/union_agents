@@ -180,7 +180,7 @@ async def auth_middleware(request: Request, call_next):
     if not AUTH_ENABLED:
         return await call_next(request)
     path = request.url.path
-    if path in ("/auth/login", "/health") or request.method == "OPTIONS":
+    if path in ("/auth/login", "/health") or path.startswith("/ws/") or request.method == "OPTIONS":
         return await call_next(request)
     
     token = extract_token(request)
