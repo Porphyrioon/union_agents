@@ -36,6 +36,7 @@ from orchestrator.policy import assign_agent as policy_assign_agent
 from iron_law.intake import router as iron_law_router
 from iron_law.decomposer_router import router as decomposer_router
 from iron_law.intent_packet import IntentPacket, validate_intent_packet
+from iron_law.hooks import on_intake, on_dispatch, on_completion, HookBlockError
 
 DATABASE_URL_ENV = "DATABASE_URL"
 LEASE_SECONDS = 90
@@ -794,6 +795,14 @@ def complete_task(
     request: CompleteTaskRequest,
     conn: psycopg.Connection = Depends(db_connection),
 ) -> StatusResponse:
+    # ILS v2.1: call on_completion hook (logging only)
+    try:
+        on_completion(str(task_id), request.acceptance_result)
+    except HookBlockError as blocked:
+        logger.warning("ILS completion blocked: %s (v2.1 logging mode)", blocked)
+    except Exception as exc:
+        logger.warning("ILS completion hook error (non-blocking): %s", exc)
+
     ensure_agent_exists(conn, request.agent_id)
     with conn.transaction():
         task = conn.execute(
@@ -1131,6 +1140,14 @@ def create_task(
                 logger.info("ILS-G001 intent_packet warnings: %s", result.warnings)
         except Exception as exc:
             logger.warning("ILS-G001 intent_packet parse failed: %s", exc)
+
+    # ILS v2.1: call on_intake hook (logging only; v2.2 upgrades to blocking)
+    try:
+        on_intake(request.task_type, request.required_capabilities or {}, request.title)
+    except HookBlockError as blocked:
+        logger.warning("ILS intake blocked: %s — task still created (v2.1 logging mode)", blocked)
+    except Exception as exc:
+        logger.warning("ILS intake hook error (non-blocking): %s", exc)
 
     row = conn.execute(
         """
