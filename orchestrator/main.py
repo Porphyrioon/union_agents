@@ -37,6 +37,9 @@ from iron_law.intake import router as iron_law_router
 from iron_law.decomposer_router import router as decomposer_router
 from iron_law.intent_packet import IntentPacket, validate_intent_packet
 
+from dotenv import load_dotenv
+load_dotenv()
+
 DATABASE_URL_ENV = "DATABASE_URL"
 LEASE_SECONDS = 90
 STREAMING_GATEWAY_URL = os.environ.get("STREAMING_GATEWAY_URL", "http://***REMOVED***:8001")
