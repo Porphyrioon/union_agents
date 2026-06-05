@@ -37,9 +37,6 @@ from iron_law.intake import router as iron_law_router
 from iron_law.decomposer_router import router as decomposer_router
 from iron_law.intent_packet import IntentPacket, validate_intent_packet
 
-from dotenv import load_dotenv
-load_dotenv()
-
 DATABASE_URL_ENV = "DATABASE_URL"
 LEASE_SECONDS = 90
 STREAMING_GATEWAY_URL = os.environ.get("STREAMING_GATEWAY_URL", "http://127.0.0.1:8001")
@@ -181,6 +178,7 @@ class TaskCreateRequest(BaseModel):
     target_agent_id: UUID | None = None
     intent_packet: dict[str, Any] | None = None
     created_by: str = "system"
+    target_agent_id: UUID | None = None
 
 
 class TaskPatchRequest(BaseModel):
@@ -1123,21 +1121,6 @@ def create_task(
 
     row = conn.execute(
         """
-
-    # ILS-G001: validate intent_packet if provided (v2.1 logging only, v2.2 blocks)
-    if request.intent_packet:
-        try:
-            packet = IntentPacket(**request.intent_packet)
-            result = validate_intent_packet(packet)
-            if not result.valid:
-                logger.warning("ILS-G001 intent_packet invalid: %s", result.errors)
-            elif result.warnings:
-                logger.info("ILS-G001 intent_packet warnings: %s", result.warnings)
-        except Exception as exc:
-            logger.warning("ILS-G001 intent_packet parse failed: %s", exc)
-
-    row = conn.execute(
-        """
         INSERT INTO tasks (
             title, description, task_type, priority,
             dependencies, required_capabilities, acceptance_check,
@@ -1473,7 +1456,7 @@ def mark_agent_offline(
     conn: psycopg.Connection = Depends(db_connection),
 ) -> StatusResponse:
     """Called by gateway when agent WS disconnects. Immediately marks agent as offline
-    by zeroing last_heartbeat so scanner and routing see it as offline within one cycle."""
+    by zeroing last_heartbeat — scanner and routing see it as offline within one cycle."""
     epoch = datetime(1970, 1, 1, tzinfo=timezone.utc)
     conn.execute(
         "UPDATE agents SET last_heartbeat = %s WHERE id = %s",
