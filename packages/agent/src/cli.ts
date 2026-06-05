@@ -4,6 +4,7 @@ import * as os from 'os';
 import { collectFingerprint } from './fingerprint';
 import { OrchestratorApi } from './api';
 import { runPollLoop } from './poll';
+import { runBedroomLoop } from './bedroom';
 import { makeLogger } from './logger';
 import type { AgentConfig } from './config';
 
@@ -19,6 +20,7 @@ program
 program
   .command('run', { isDefault: true })
   .description('Register with orchestrator and start polling for tasks')
+  .option('--mode <mode>',                      'Execution mode', 'agent')
   .requiredOption('--orchestrator-url <url>',  'Orchestrator base URL',
     process.env['ORCHESTRATOR_URL'] ?? 'http://***REMOVED***:8000')
   .requiredOption('--agent-name <name>',        'Agent display name',
@@ -34,40 +36,72 @@ program
     process.env['MAX_TURNS_PER_TASK'] ?? '30')
   .option('--heartbeat-interval <sec>',         'Heartbeat interval in seconds',
     process.env['HEARTBEAT_INTERVAL'] ?? '30')
+  .option('--gateway-url <url>',                'Gateway WebSocket base URL for standby mode',
+    process.env['GATEWAY_URL'] ?? '')
+  .option('--gateway-token <token>',            'Bearer token for gateway auth (or set GATEWAY_TOKEN env)',
+    process.env['GATEWAY_TOKEN'] ?? '')
+  .option('--gateway-username <user>',          'Auto-login username for gateway (or set GATEWAY_USERNAME env)',
+    process.env['GATEWAY_USERNAME'] ?? '')
+  .option('--gateway-password <pass>',          'Auto-login password for gateway (or set GATEWAY_PASSWORD env)',
+    process.env['GATEWAY_PASSWORD'] ?? '')
+  .option('--skill <path>',                     'Path to SKILL.md file to load as hub/role override',
+    process.env['UA_SKILL'] ?? '')
   .option('--model <model>',                    'DeepSeek model name',
     process.env['DEEPSEEK_MODEL'] ?? 'deepseek-chat')
   .option('--api-base <url>',                   'DeepSeek API base URL',
     process.env['DEEPSEEK_API_BASE'] ?? DEFAULT_API_BASE)
+  .option('--codex-command <cmd>',              'Codex CLI command',
+    process.env['CODEX_COMMAND'] ?? 'codex')
   .action(async (opts: Record<string, string>) => {
     const log = makeLogger('agent');
+    const mode = opts['mode'] as string;
+    const agentType = opts['agentType'] as string;
+    const modelOptionProvided = process.argv.some(arg => arg === '--model' || arg.startsWith('--model='));
+    const rawModel = opts['model'] as string;
+    const model = agentType === 'codex' && !modelOptionProvided && !process.env['CODEX_MODEL']
+      ? ''
+      : rawModel;
 
-    const apiKey = process.env['DEEPSEEK_API_KEY'] ?? '';
-    if (!apiKey) {
-      log.error('DEEPSEEK_API_KEY environment variable is required');
+    if (mode !== 'agent' && mode !== 'standby') {
+      log.error('unsupported mode=%s; expected agent or standby', mode);
       process.exit(1);
     }
 
+    const apiKey = process.env['DEEPSEEK_API_KEY'] ?? '';
+    const providerUsesDeepSeek = agentType !== 'codex';
+    const providerAuthRequired = mode !== 'standby' && providerUsesDeepSeek;
+    const hasProviderKey = !providerUsesDeepSeek || !!apiKey;
+
     // Security: enforce official DeepSeek API only — no OpenRouter or proxies
     const apiBase = opts['apiBase'] as string;
-    if (!apiBase.includes('api.deepseek.com')) {
+    if (providerAuthRequired && apiKey && !apiBase.includes('api.deepseek.com')) {
       log.error('Only the official DeepSeek API (api.deepseek.com) is permitted. Got: %s', apiBase);
       process.exit(1);
     }
 
     const cfg: AgentConfig = {
+      mode,
       orchestratorUrl:   opts['orchestratorUrl'] as string,
       agentName:         opts['agentName'] as string,
-      agentType:         opts['agentType'] as string,
+      agentType,
       workspaceRoot:     opts['workspaceRoot'] as string,
       maxConcurrency:    parseInt(opts['maxConcurrency'] as string, 10),
       pollInterval:      parseFloat(opts['pollInterval'] as string),
       maxTurnsPerTask:   parseInt(opts['maxTurnsPerTask'] as string, 10),
       heartbeatInterval: parseInt(opts['heartbeatInterval'] as string, 10),
-      model:             opts['model'] as string,
+      model,
       apiKey,
       apiBase,
+      codexCommand:      opts['codexCommand'] as string,
+      skill:             opts['skill'] as string,
+      gatewayUrl:        (opts['gatewayUrl'] as string) ||
+                         (opts['orchestratorUrl'] as string).replace(':8000', ':8001'),
+      gatewayToken:      (opts['gatewayToken'] as string) || (process.env['GATEWAY_TOKEN'] ?? ''),
+      gatewayUsername:   (opts['gatewayUsername'] as string) || (process.env['GATEWAY_USERNAME'] ?? ''),
+      gatewayPassword:   (opts['gatewayPassword'] as string) || (process.env['GATEWAY_PASSWORD'] ?? ''),
     };
 
+    // Step 1: collect fingerprint, even without a provider API key.
     log.info('collecting fingerprint...');
     const fp = collectFingerprint(cfg.workspaceRoot);
     log.info('os=%s shell=%s cmds=%s tools=%s',
@@ -75,10 +109,37 @@ program
 
     const api = new OrchestratorApi(cfg);
 
-    log.info('registering with orchestrator url=%s name=%s', cfg.orchestratorUrl, cfg.agentName);
+    // Step 2: build capabilities with an explicit provider_auth flag.
+    const capabilities: Record<string, unknown> = {
+      agent: cfg.agentType,
+      [cfg.agentType]: true,
+      provider_auth: hasProviderKey,
+      standby: mode === 'standby',
+    };
+
+    // Only declare coding:true when model execution is actually available.
+    if (hasProviderKey) {
+      if (cfg.agentType === 'reasonix') {
+        capabilities['coding'] = true;
+        capabilities['reasoning'] = true;
+      }
+      if (cfg.agentType === 'codex') {
+        capabilities['coding'] = true;
+        capabilities['codex'] = true;
+      }
+    }
+
+    // Add tool capabilities from fingerprint
+    for (const t of fp.tools) {
+      capabilities[t] = true;
+    }
+
+    // Step 3: register identity before checking provider credentials.
+    log.info('registering with orchestrator url=%s name=%s caps=%s',
+      cfg.orchestratorUrl, cfg.agentName, JSON.stringify(capabilities));
     let agentId: string;
     try {
-      agentId = await api.register(fp as unknown as Record<string, unknown>);
+      agentId = await api.register(fp as unknown as Record<string, unknown>, capabilities);
     } catch (err) {
       log.error('registration failed: %s', (err as Error).message);
       process.exit(1);
@@ -86,7 +147,21 @@ program
     log.info('registered: agent_id=%s', agentId);
     console.log(`[agent] registered: agent_id=${agentId}`);
 
-    await runPollLoop(agentId, cfg, api);
+    // Step 4: handle missing provider credentials after registration.
+    if (providerAuthRequired && !apiKey) {
+      log.warn('DEEPSEEK_API_KEY is not set - provider_auth=false, cannot execute coding tasks');
+      console.log('[agent] blocked_auth: DEEPSEEK_API_KEY is not set. Agent registered without coding capability.');
+      console.log('[agent] Exiting - set DEEPSEEK_API_KEY and restart to poll for coding tasks.');
+      process.exit(0);
+    }
+
+    // Step 5: enter the execution loop.
+    if (mode === 'standby') {
+      log.info('standby gateway=%s capabilities=%s', cfg.gatewayUrl, JSON.stringify(capabilities));
+      await runBedroomLoop(agentId, capabilities, cfg, api);
+    } else {
+      await runPollLoop(agentId, cfg, api);
+    }
   });
 
 program.parseAsync(process.argv).catch(err => {

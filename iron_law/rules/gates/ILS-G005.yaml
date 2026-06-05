@@ -1,0 +1,23 @@
+gate_id: ILS-G005
+name: Completion Evidence Gate
+phase: completion
+blocking_condition: "completion report lacks required evidence or evidence is unverifiable"
+pass_condition: "all required evidence types present and verifiable against acceptance_check"
+failure_code: ILS-F005
+required_evidence:
+  - type: diff_evidence
+    description: "diff of code changes or config changes made"
+  - type: test_evidence
+    description: "test output demonstrating acceptance criteria met"
+  - type: runtime_observation
+    description: "runtime state confirming expected behavior"
+override_policy:
+  authorized_by:
+    - human_leader
+  requires:
+    - explicit_session_instruction
+  audit_required: true
+comment_zh: >
+  完成阶段必须提供可验证的证据。没有证据的完成不可信。
+  evidence 类型包括 diff_evidence、test_evidence、runtime_observation 等，
+  防止 agent 伪造完成。

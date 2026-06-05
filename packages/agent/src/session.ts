@@ -9,11 +9,34 @@ import { runAcceptanceCheck, AcceptanceCheck } from './acceptance';
 import { ToolName } from './tools';
 import { makeLogger } from './logger';
 
-function buildSystemPrompt(task: Task, workspacePath: string, cfg: AgentConfig): string {
+function loadSkill(skillPath: string): string {
+  if (!skillPath) return '';
+  try {
+    const raw = fs.readFileSync(skillPath, 'utf-8');
+    // Strip YAML frontmatter (--- ... ---) from SKILL.md
+    const stripped = raw.replace(/^---[\s\S]*?---\n/, '');
+    return `\n\n## LOADED SKILL\n\n${stripped.trim()}`;
+  } catch {
+    return '';
+  }
+}
+
+const STAGE_PROMPTS: Record<string, string> = {
+  '论证': '你是论证者。对提案给出署名意见，包括：同意/反对、理由、风险。格式：签署方 + 结论 + 论据。完成后输出 <<<FINISH>>>。',
+  '决策': '你是决策者。综合各方意见，做出最终裁决。署名并给出理由。完成后输出 <<<FINISH>>>。',
+  '实施': '你是实施者。按行动计划执行任务，完成后输出 <<<FINISH>>>。',
+};
+
+function buildSystemPrompt(task: Task, workspacePath: string, cfg: AgentConfig, stage?: string): string {
   const instruction =
     (task.payload['instruction'] as string | undefined) ??
     task.title ??
     '(no instruction)';
+
+  const skillBlock = loadSkill(cfg.skill);
+  const stageBlock = stage && STAGE_PROMPTS[stage]
+    ? `\n\n—— STAGE ROLE ——\n\nStage: ${stage}\n${STAGE_PROMPTS[stage]}`
+    : '';
 
   return `You are a Reasonix coding agent executing a UnionAgents task.
 
@@ -45,7 +68,7 @@ blocked_until: <ISO8601 timestamp, ONLY for blocked_rate_limit>
 - Destructive operations (rm -rf, git push --force, DROP TABLE) are forbidden.
 - Do NOT ask the user questions — this is a headless execution.
 - Use ${cfg.model}. Quality over speed.
-- Start by exploring the workspace with list_dir and read_file before making changes.`;
+- Start by exploring the workspace with list_dir and read_file before making changes.${stageBlock}${skillBlock}`;
 }
 
 function initWorkspace(task: Task, workspacePath: string, artifactsPath: string): void {
@@ -73,6 +96,49 @@ function initWorkspace(task: Task, workspacePath: string, artifactsPath: string)
   // git-worktree: managed externally per task; workspace dir already set up
 }
 
+function artifactUriFromPath(workspacePath: string, artifactPath: string): string {
+  if (/^[a-z]+:\/\//i.test(artifactPath)) return artifactPath;
+  const abs = path.isAbsolute(artifactPath)
+    ? artifactPath
+    : path.join(workspacePath, artifactPath);
+  return `file://${abs.replace(/\\/g, '/')}`;
+}
+
+function guessArtifactType(artifactPath: string): 'patch' | 'log' | 'test_result' | 'screenshot' | 'report' | 'workspace_snapshot' | 'other' {
+  const lower = artifactPath.toLowerCase();
+  if (lower.endsWith('.patch') || lower.endsWith('.diff')) return 'patch';
+  if (lower.endsWith('.log') || lower.endsWith('.txt')) return 'log';
+  if (lower.endsWith('.png') || lower.endsWith('.jpg') || lower.endsWith('.jpeg') || lower.endsWith('.webp')) return 'screenshot';
+  if (lower.endsWith('.json') || lower.endsWith('.xml') || lower.includes('test')) return 'test_result';
+  if (lower.endsWith('.md') || lower.endsWith('.pdf') || lower.endsWith('.docx')) return 'report';
+  if (lower.endsWith('.zip') || lower.endsWith('.tar') || lower.endsWith('.tar.gz')) return 'workspace_snapshot';
+  return 'other';
+}
+
+async function registerArtifacts(
+  api: OrchestratorApi,
+  task: Task,
+  artifacts: string[],
+  workspacePath: string,
+  log: ReturnType<typeof makeLogger>,
+): Promise<string[]> {
+  const uris = artifacts.map(artifact => artifactUriFromPath(workspacePath, artifact));
+  for (let i = 0; i < artifacts.length; i++) {
+    const artifact = artifacts[i];
+    const uri = uris[i];
+    try {
+      await api.createArtifact(task.id, guessArtifactType(artifact), uri, {
+        source: 'agent_finish_signal',
+        original_path: artifact,
+      });
+      log.info('artifact registered uri=%s', uri);
+    } catch (err) {
+      log.warn('artifact registration failed uri=%s: %s', uri, (err as Error).message);
+    }
+  }
+  return uris;
+}
+
 interface HeartbeatHandle { stop(): void }
 
 function startHeartbeat(
@@ -96,6 +162,7 @@ export async function agentSession(
   agentId: string,
   cfg: AgentConfig,
   api: OrchestratorApi,
+  stage?: string,
 ): Promise<void> {
   const log = makeLogger(`session:${task.id.slice(0, 8)}`);
   const sessionRoot   = path.join(cfg.workspaceRoot, task.id);
@@ -117,7 +184,7 @@ export async function agentSession(
   const client   = new DeepSeekClient(cfg);
 
   const messages: Message[] = [
-    { role: 'system', content: buildSystemPrompt(task, workspacePath, cfg) },
+    { role: 'system', content: buildSystemPrompt(task, workspacePath, cfg, stage) },
     { role: 'user',   content: 'Begin executing the task.' },
   ];
 
@@ -198,7 +265,8 @@ export async function agentSession(
     );
     log.info('acceptance_result=%s', acceptResult);
 
-    await api.complete(task.id, agentId, finalSummary, finalArtifacts, acceptResult);
+    const artifactUris = await registerArtifacts(api, task, finalArtifacts, workspacePath, log);
+    await api.complete(task.id, agentId, finalSummary, artifactUris, acceptResult);
     log.info('done task_id=%s', task.id);
 
   } catch (err) {

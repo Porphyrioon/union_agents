@@ -10,7 +10,7 @@ export interface Task {
   acceptance_check: Record<string, unknown> | null;
   dependencies: string[];
   priority: number;
-  required_capabilities: string[] | null;
+  required_capabilities: Record<string, unknown> | string[] | null;
 }
 
 export class OrchestratorApi {
@@ -35,7 +35,14 @@ export class OrchestratorApi {
     return text ? (JSON.parse(text) as T) : ({} as T);
   }
 
-  async register(fingerprint: Record<string, unknown>): Promise<string> {
+  async register(fingerprint: Record<string, unknown>, capabilities?: Record<string, unknown>): Promise<string> {
+    const agentType = this.cfg.agentType;
+    const caps = capabilities ?? {
+      agent: agentType,
+      [agentType]: true,
+      coding: true,
+    };
+
     const body = {
       name: this.cfg.agentName,
       agent_type: this.cfg.agentType,
@@ -43,7 +50,7 @@ export class OrchestratorApi {
       model_policy: this.cfg.model,
       max_concurrency: this.cfg.maxConcurrency,
       network_capabilities: ['outbound-http'],
-      capabilities: { reasonix: true, coding: true },
+      capabilities: caps,
       ...fingerprint,
     };
     const res = await this.post<{ agent_id: string }>('/agents/register', body);
@@ -59,6 +66,10 @@ export class OrchestratorApi {
     await this.post(`/tasks/${taskId}/heartbeat`, { agent_id: agentId });
   }
 
+  async agentHeartbeat(agentId: string): Promise<void> {
+    await this.post(`/agents/${agentId}/heartbeat`, {});
+  }
+
   async complete(
     taskId: string,
     agentId: string,
@@ -72,6 +83,21 @@ export class OrchestratorApi {
       artifact_uris: artifactUris,
       acceptance_result: acceptanceResult,
     });
+  }
+
+  async createArtifact(
+    taskId: string,
+    artifactType: 'patch' | 'log' | 'test_result' | 'screenshot' | 'report' | 'workspace_snapshot' | 'other',
+    uri: string,
+    metadata: Record<string, unknown> = {},
+  ): Promise<string> {
+    const res = await this.post<{ artifact_id: string }>('/artifacts', {
+      task_id: taskId,
+      artifact_type: artifactType,
+      uri,
+      metadata,
+    });
+    return res.artifact_id;
   }
 
   async fail(

@@ -1,0 +1,20 @@
+{
+  "permissions": {
+    "allow": [
+      "Write(/root/UnionAgents/**)",
+      "Edit(/root/UnionAgents/**)",
+      "Bash(mkdir *)",
+      "Bash(git checkout *)",
+      "Bash(git branch *)",
+      "Bash(git add *)",
+      "Bash(git commit *)",
+      "Bash(git push *)",
+      "Bash(git pull *)",
+      "Bash(python3 *)",
+      "Bash(ls *)",
+      "Bash(cat *)",
+      "Bash(find *)",
+      "Bash(grep *)"
+    ]
+  }
+}
