@@ -42,7 +42,7 @@ Scope: task automation, standby routing, Canvas work package status.
 | Main execution board | 老三 | done | `/root/UnionAgents/docs/UAS-Canvas-执行看板-老三.md` |
 | Design research / user review package | SCC / TCC | done | `/root/UnionAgents/docs/UAS-Canvas-P1-设计研究与用户审查包-TCC.md` |
 | Data contract and redaction boundary | 老何 / Hermes | done | `/root/UnionAgents/docs/UAS-Canvas-数据契约-老何.md` |
-| Native Rust/Go spike | implementation seat | queued | blocked: no online Codex/native implementation seat |
+| Native Rust/Go spike | 老三 + 小寇审定 | done | `/root/UnionAgents/docs/UAS-Canvas-Native技术选型Spike.md` |
 
 ## Remaining Automation Blockers
 
@@ -54,6 +54,7 @@ Scope: task automation, standby routing, Canvas work package status.
 2. Completion callback is still partial.
    - Agent SDK now registers artifacts when it controls execution.
    - External/human/gateway agents still need a standard way to submit artifact paths and mark task done.
+   - New finding: artifact URI is not enough; the system must verify the referenced file exists.
 
 3. `finished_at` consistency needs cleanup.
    - Some tasks show `status=done` but `finished_at=null`.
@@ -98,5 +99,9 @@ Scope: task automation, standby routing, Canvas work package status.
    - DB unique index can come later after legacy tasks are cleaned.
 
 5. P4: Canvas Native Spike
-   - When implementation seat is online, run the queued spike.
+   - Spike document is now available.
    - Do not start full native prototype before user approves the design review package.
+
+6. P5: Artifact existence verifier
+   - For `file://` and repo-relative artifact URIs, verify file existence before allowing `done`.
+   - Missing files should force `needs_review`.
