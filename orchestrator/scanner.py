@@ -312,6 +312,25 @@ def _scan_completion_consistency(conn: psycopg.Connection) -> None:
 REDISPATCH_STALE_AFTER_SECONDS = 60
 
 
+
+def _resolve_target_for_task(conn: psycopg.Connection, task_type: str) -> str | None:
+    """Resolve target_agent_id for a queued task via routing policy + agent lookup."""
+    from orchestrator.policy import assign_agent
+
+    agent_type = assign_agent(task_type or "coding")
+    row = conn.execute(
+        """
+        SELECT id FROM agents
+        WHERE agent_type = %s
+          AND status IN ('online', 'draining')
+        ORDER BY last_heartbeat_at DESC NULLS LAST
+        LIMIT 1
+        """,
+        (agent_type,),
+    ).fetchone()
+    return str(row["id"]) if row else None
+
+
 def _scan_redispatch_queued(conn: psycopg.Connection) -> None:
     """Re-notify gateway for queued tasks that haven't been picked up.
 
@@ -319,6 +338,9 @@ def _scan_redispatch_queued(conn: psycopg.Connection) -> None:
     auth error) or if no online_idle agent was available at creation time.
     We re-send the dispatch notification every scan cycle for tasks older than
     REDISPATCH_STALE_AFTER_SECONDS so that newly-connected agents can pick them up.
+
+    For tasks without a target_agent_id (legacy or previously unresolvable),
+    we resolve one via the routing policy before dispatching.
     """
     from orchestrator.gateway_client import gateway_post
 
@@ -339,10 +361,25 @@ def _scan_redispatch_queued(conn: psycopg.Connection) -> None:
 
     for row in rows:
         task_id = row["id"]
+        target_agent_id = str(row["target_agent_id"]) if row["target_agent_id"] else None
+
+        # Resolve via policy when no target is set (deterministic routing).
+        if not target_agent_id:
+            target_agent_id = _resolve_target_for_task(conn, row["task_type"])
+            if target_agent_id:
+                conn.execute(
+                    "UPDATE tasks SET target_agent_id = %s, updated_at = now() WHERE id = %s",
+                    (target_agent_id, task_id),
+                )
+                logger.info(
+                    "scanner: resolved target_agent_id=%s for queued task %s via policy",
+                    target_agent_id, task_id,
+                )
+
         payload = {
             "task_id": str(task_id),
             "required_capabilities": row["required_capabilities"] or {},
-            "target_agent_id": str(row["target_agent_id"]) if row["target_agent_id"] else None,
+            "target_agent_id": target_agent_id,
             "task": {
                 "id": str(task_id),
                 "title": row["title"] or "",
