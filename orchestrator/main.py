@@ -6,6 +6,19 @@ import os
 import urllib.error
 import urllib.request
 from contextlib import asynccontextmanager
+
+try:
+    from dotenv import load_dotenv
+    load_dotenv()
+except ImportError:
+    _env_path = os.path.join(os.path.dirname(__file__), '..', '.env')
+    if os.path.exists(_env_path):
+        with open(_env_path) as _f:
+            for _line in _f:
+                _line = _line.strip()
+                if _line and not _line.startswith('#') and '=' in _line:
+                    _k, _v = _line.split('=', 1)
+                    os.environ.setdefault(_k.strip(), _v.strip().strip('"').strip("'"))
 from datetime import datetime, timezone
 from typing import Any, Literal
 from uuid import UUID, uuid4
