@@ -1,5 +1,6 @@
 ﻿use eframe::egui::{self, *};
 use std::env;
+use std::fs;
 use std::sync::{Arc, Mutex};
 use std::time::{Duration, Instant};
 use serde::Deserialize;
@@ -58,6 +59,25 @@ fn chdr(ui:&mut Ui,open:&mut bool,icon:&str,title:&str,hint:&str){
     if r.clicked(){*open=!*open;} ui.add_space(3.0);
 }
 
+fn configure_fonts(ctx: &Context) {
+    let candidates = [
+        r"C:\Windows\Fonts\NotoSansSC-VF.ttf",
+        r"C:\Windows\Fonts\msyh.ttc",
+        r"C:\Windows\Fonts\simhei.ttf",
+        r"C:\Windows\Fonts\simsun.ttc",
+    ];
+    for path in candidates {
+        if let Ok(bytes) = fs::read(path) {
+            let mut fonts = FontDefinitions::default();
+            fonts.font_data.insert("uas_zh".to_owned(), FontData::from_owned(bytes).into());
+            fonts.families.entry(FontFamily::Proportional).or_default().insert(0, "uas_zh".to_owned());
+            fonts.families.entry(FontFamily::Monospace).or_default().insert(0, "uas_zh".to_owned());
+            ctx.set_fonts(fonts);
+            break;
+        }
+    }
+}
+
 impl eframe::App for UasCanvas {
     fn update(&mut self, ctx: &Context, _frame: &mut eframe::Frame) {
         let mut s=(*ctx.style()).clone(); s.visuals.dark_mode=self.dark;
@@ -103,7 +123,7 @@ impl eframe::App for UasCanvas {
                 .show(ctx,|ui|{
                     ui.horizontal(|ui|{
                         ui.label(RichText::new("Dorm Standby").color(D_AM).size(13.0).strong());
-                        ui.with_layout(Layout::right_to_left(Align::Center),|ui|{if ui.small_button("-").clicked(){ui.ctx().memory_mut(|m|*m=Default::default());}});
+                        ui.with_layout(Layout::right_to_left(Align::Center),|ui|{if ui.small_button("-").clicked(){self.dorm_open=false;}});
                     });ui.add_space(6.0);
                     ScrollArea::vertical().show(ui,|ui|{
                         for (i,(name,tp,st,os)) in agents_clone.iter().enumerate(){
@@ -210,5 +230,8 @@ fn main() -> eframe::Result {
     eframe::run_native("UAS Canvas",eframe::NativeOptions{
         viewport:egui::ViewportBuilder::default().with_inner_size([1440.0,900.0]).with_min_inner_size([1024.0,640.0]).with_title("UAS Canvas"),
         ..Default::default()
-    },Box::new(|_cc|Ok(Box::new(UasCanvas::new(shared)))))
+    },Box::new(|cc|{
+        configure_fonts(&cc.egui_ctx);
+        Ok(Box::new(UasCanvas::new(shared)))
+    }))
 }
