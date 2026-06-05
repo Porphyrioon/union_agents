@@ -35,6 +35,7 @@ import { StatusFooter } from './StatusFooter'
 import { SessionRecord, type SessionRecordEvent } from './SessionRecord'
 import { useSessionStage } from './useSessionStage'
 import { RoundPanel } from './RoundPanel'
+import { TaskPanel } from './TaskPanel'
 
 const API_BASE = import.meta.env.VITE_ORCHESTRATOR_URL ?? 'http://111.228.42.18:8000'
 const STREAMING_BASE = import.meta.env.VITE_STREAMING_URL ?? 'http://111.228.42.18:8001'
@@ -1035,6 +1036,38 @@ function App({ gatewayToken, onAuthError }: AppProps = {}) {
           </div>
         </div>
 
+        <section>
+          <div className="section-title">
+            <h2>Tasks</h2>
+            <span style={{ fontSize: 11, color: '#64748b' }}>
+              {tasks.filter((t) => !['done', 'cancelled'].includes(t.status)).length} active
+            </span>
+          </div>
+          <div className="task-queue">
+            {tasks
+              .filter((t) => !['done', 'cancelled'].includes(t.status))
+              .sort((a, b) => b.priority - a.priority)
+              .slice(0, 25)
+              .map((t) => (
+                <button
+                  key={t.id}
+                  className={`task-queue-row ${selectedTaskId === t.id ? 'selected' : ''}`}
+                  onClick={() => setSelectedTaskId(t.id)}
+                >
+                  <span
+                    className="task-queue-dot"
+                    style={{ background: statusColor[t.status] ?? '#64748b' }}
+                  />
+                  <span className="task-queue-title">{t.title}</span>
+                  <span className="task-queue-prio">p{t.priority}</span>
+                </button>
+              ))}
+            {tasks.filter((t) => !['done', 'cancelled'].includes(t.status)).length === 0 && (
+              <span style={{ fontSize: 11, color: '#475569', padding: '4px 0' }}>All clear</span>
+            )}
+          </div>
+        </section>
+
         <button className="primary-button" onClick={() => setShowCreate(true)}>
           <CirclePlus size={18} />
           New task
@@ -1406,6 +1439,11 @@ function App({ gatewayToken, onAuthError }: AppProps = {}) {
                   </div>
                 )}
               </div>
+            </section>
+
+            <section className="drawer-section">
+              <h3>Artifacts</h3>
+              <TaskPanel taskId={selectedTask.id} />
             </section>
           </>
         ) : (

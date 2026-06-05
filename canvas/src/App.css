@@ -1756,3 +1756,50 @@ textarea {
 .asc-last-tool { color: #a78bfa; }
 .asc-finish { color: #22c55e; }
 .asc-issue { color: #f59e0b; }
+
+/* ── Task Queue (sidebar) ── */
+.task-queue {
+  display: flex;
+  flex-direction: column;
+  gap: 2px;
+  max-height: 220px;
+  overflow-y: auto;
+  margin-top: 6px;
+}
+.task-queue-row {
+  display: flex;
+  align-items: center;
+  gap: 7px;
+  padding: 5px 8px;
+  border-radius: 6px;
+  background: none;
+  border: 1px solid transparent;
+  cursor: pointer;
+  text-align: left;
+  width: 100%;
+  transition: background 0.1s;
+}
+.task-queue-row:hover { background: rgba(148,163,184,0.08); }
+.task-queue-row.selected {
+  background: rgba(59,130,246,0.08);
+  border-color: rgba(59,130,246,0.25);
+}
+.task-queue-dot {
+  width: 7px;
+  height: 7px;
+  border-radius: 50%;
+  flex-shrink: 0;
+}
+.task-queue-title {
+  font-size: 11px;
+  color: #e2e8f0;
+  flex: 1;
+  overflow: hidden;
+  text-overflow: ellipsis;
+  white-space: nowrap;
+}
+.task-queue-prio {
+  font-size: 10px;
+  color: #475569;
+  flex-shrink: 0;
+}
