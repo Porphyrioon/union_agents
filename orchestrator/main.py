@@ -178,7 +178,6 @@ class TaskCreateRequest(BaseModel):
     target_agent_id: UUID | None = None
     intent_packet: dict[str, Any] | None = None
     created_by: str = "system"
-    target_agent_id: UUID | None = None
 
 
 class TaskPatchRequest(BaseModel):
