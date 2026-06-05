@@ -1,72 +1,58 @@
-﻿# UAS Canvas — 二弟原生样机执行报告
+﻿# UAS Canvas — 二弟原生样机执行报告 v2
 
 ## 基本信息
 - **任务 ID**: 56b7df7c-df68-4eca-a140-97f73e7036a6
 - **执行节点**: wuying-01 (二弟 / Reasonix)
-- **执行时间**: 2026-06-05 14:05-14:30
-- **状态**: ✅ 完成
+- **版本**: v0.2.0
+- **分支**: master@a8ece24
 
-## 环境搭建
-
-| 步骤 | 结果 |
-|------|------|
-| C盘清理 | ✅ 释放 ~1GB (chromium-snapshots 0.6GB + pip/npm缓存 + Temp) |
-| Rust 安装 | ✅ rustc 1.96.0 stable-x86_64-pc-windows-msvc (清华镜像加速) |
-| 安装位置 | 全部在 D盘: Rust(D:\Rust, 约2.5GB), 项目(D:\UnionAgents\canvas-native) |
-| C盘占用 | 0 (VS Build Tools 1.7GB 未卸但未新增) |
-
-## 编译结果
-
-```
-cargo build --release → 成功
-binary: uas-canvas.exe (4.7 MB)
-target: 483 MB (含 debug/release 缓存)
-deps: 426 crates compiled (egui 0.31, eframe 0.31, wgpu, winit, etc.)
-warnings: 1 (dead_code on AgentSeat.model, harmless)
-errors: 0
-```
-
-## 运行时验证
-
-| 指标 | 值 |
+## 环境
+| 项 | 值 |
 |------|-----|
-| 窗口标题 | UAS Canvas — 明线前端指挥舱 |
-| 窗口尺寸 | 1440×900 (min 1280×720) |
-| 内存占用 | ~88 MB |
-| 崩溃 | 无 (1 次修复：中文字符串切片越界) |
-| 截图 | screenshot-native-1440x900-v1.png (107.6 KB) |
+| Rust | 1.96.0 stable-x86_64-pc-windows-msvc |
+| egui | 0.31.1 |
+| 编译 | cargo build --release ✅ |
+| 产物 | uas-canvas.exe 4.7MB |
+| 内存 | ~88 MB runtime |
+| C盘 | 13.5GB 剩余 (未新增) |
+| D盘 | Rust 1.6GB + canvas 483MB |
 
-## 7 区布局实现
+## v0.2.0 变更
 
-| 区域 | 内容 | 状态 |
-|------|------|------|
-| 顶部命令栏 | 标题 + 运行时长 + 节点名 + 时间 | ✅ |
-| 左侧宿舍 | 6 Agent 席位 (老三/二弟/老何/aws-hk/SCC/小寇) + 选中高亮 | ✅ |
-| 中部会议室 | 明线建设主题 + 5条对话记录 | ✅ |
-| 推理摘要 | No raw CoT 安全声明 + 决策点 + 阻塞风险 + 下步 | ✅ |
-| 右侧任务流 | 4 项任务 (doing/done/queued/blocked) | ✅ |
-| 阻塞证据 | SCC 暗线锁定 + roster_key 未解析 | ✅ |
-| 模型驾驶舱 | deepseek-v4-pro context 62%, cache-hit 99.82%, 成本 | ✅ |
-| 底部状态条 | target=wuying-01, egui 0.31, 6 agents, 1 blocked | ✅ |
+| 改进 | 状态 |
+|------|------|
+| 卡片式 Agent 席位 | ✅ 半透明卡片 + 圆角 + 选中青色描边 |
+| 状态颜色点 | ✅ 绿=在线/琥珀=忙碌/灰=离线 |
+| Gateway 在线指示器 | ✅ 顶部栏 "● Gateway 在线" |
+| 上下文进度条 | ✅ Model Cockpit 62% progress bar |
+| 阻塞证据 | ✅ 3 项: SCC暗线 / roster_key / HTML mock 缺失 |
+| 会议室对话 | ✅ 5 条，按发言人着色 |
+| 推理摘要 | ✅ No raw CoT + 决策点 + 下步 |
+| 安全声明 toggle | ✅ Safety Audit 展开/折叠 |
+| 运行时长 | ✅ 顶部 ⏱ HH:MM 格式 |
+| 快捷截图 | 跳过 (API 不兼容，后续补) |
 
-## 安全边界确认
+## 7 区布局
 
-- [x] 不展示真实 token / API key
-- [x] 不展示原始 chain-of-thought (summary only)
-- [x] 不调用 SCC / TCC 暗线
-- [x] 不连接 Gateway (非联网模式)
-- [x] roster 硬编码，不从 roster_key 解析
-- [x] Safety Audit toggle 可切换到详细声明视图
+| 区域 | 内容 |
+|------|------|
+| 顶部 | 标题 + 运行时长 + Gateway 状态 + 节点名 + 时间 |
+| 左侧 Dorm | 6 席 Agent 卡片 + 选中高亮 + ScrollArea |
+| 中部会议 | 5 条对话 + 推理摘要 + Safety Audit |
+| 右侧任务流 | 4 项 (doing/done/queued/blocked) + 状态着色 |
+| 右侧 Blockers | 3 条阻塞项 + 严重度着色 |
+| 右侧 Cockpit | model/progress/cache-hit/cost/planner |
+| 底部 | node + egui 版本 + 统计 + 安全声明 |
 
-## 已知问题
+## 安全边界
+- [x] 无 real token / API key
+- [x] 无 raw CoT (仅推理摘要)
+- [x] 无 SCC/TCC 暗线联动
+- [x] 无 Gateway 数据 (roster 硬编码)
+- [x] Safety Audit toggle
 
-1. 窗口运行在 RDP 云桌面，无 GPU → 走 WARP 软件渲染，帧率略低但可用
-2. AgentSeat.model 字段未在 UI 展示（预留字段）
-3. 对话区为静态 mock 数据，未接真实 Agent 通信
-
-## 下一步建议
-
-1. 对齐 HTML v4 样机（需要把 review-mock/index.html 同步过来）
-2. 接 Gateway 实时 roster 数据（条件：roster_key 就绪）
-3. 加截图/导出按钮（screenshot-native 一键保存）
-4. 优化 GPU 渲染路径（确认无影是否有 vGPU 切片）
+## 待同步
+- 小寇的 HTML v4 mock (review-mock/index.html)
+- Git push (需 SSH key 或 HTTPS token)
+- F12 截图快捷键 (egui 0.31 API 需 UserData)
+- Launcher daemon 持久化 (目前手动启动)
