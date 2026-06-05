@@ -1196,6 +1196,7 @@ async def assign_task(session_id: str, request: TaskAssignRequest) -> dict[str, 
 class TaskDispatchRequest(BaseModel):
     task_id: str
     required_capabilities: dict[str, Any] = Field(default_factory=dict)
+    target_agent_id: str | None = None
     task: dict[str, Any] = Field(default_factory=dict)
 
 
@@ -1203,13 +1204,23 @@ class TaskDispatchRequest(BaseModel):
 async def dispatch_task(request: TaskDispatchRequest) -> dict[str, Any]:
     """Orchestrator calls this after create_task to push task_assigned to matching online agents."""
     notified: list[str] = []
-    for agent_id, profile in list(agent_profiles.items()):
-        if agent_status.get(agent_id) != "online_idle":
-            continue
-        if request.required_capabilities:
-            agent_caps = profile.get("capabilities") or {}
-            if not capabilities_match(agent_caps, request.required_capabilities):
-                continue
+
+    target_id = getattr(request, "target_agent_id", None)
+    if target_id:
+        candidate_ids = [str(target_id)]
+    else:
+        candidate_ids = [
+            aid
+            for aid, profile in agent_profiles.items()
+            if agent_status.get(aid) == "online_idle"
+            and (
+                not request.required_capabilities
+                or capabilities_match(profile.get("capabilities") or {}, request.required_capabilities or {})
+            )
+            and aid in agent_connections
+        ]
+
+    for agent_id in candidate_ids:
         ws = agent_connections.get(agent_id)
         if ws is None:
             continue
