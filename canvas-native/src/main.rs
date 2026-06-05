@@ -10,6 +10,12 @@ fn main() -> eframe::Result {
         ..Default::default()
     };
     eframe::run_native("UAS Canvas", opts, Box::new(|cc| {
+        if let Ok(data) = std::fs::read("C:/Windows/Fonts/segoeui.ttf") {
+            let mut fonts = FontDefinitions::default();
+            fonts.font_data.insert("SegoeUI".into(), FontData::from_owned(data).into());
+            fonts.families.get_mut(&FontFamily::Proportional).unwrap().insert(0, "SegoeUI".into());
+            cc.egui_ctx.set_fonts(fonts);
+        }
         Ok(Box::new(UasCanvas::default()))
     }))
 }
@@ -87,7 +93,7 @@ fn chdr(ui: &mut Ui, open: &mut bool, icon: &str, title: &str, hint: &str) {
 }
 
 fn card(ui: &mut Ui, f: impl FnOnce(&mut Ui)) {
-    Frame::default().fill(BG2).stroke(Stroke::new(0.5,SEP)).corner_radius(8).inner_margin(10.0).show(ui, f);
+    Frame::default().fill(BG2).stroke(Stroke::new(0.5,SEP)).corner_radius(8).inner_margin(10.0).shadow(Shadow{offset:[0,2].into(),blur:8,spread:0,color:Color32::from_black_alpha(12)}).show(ui, f);
 }
 
 // ═══════════════════ RENDER ═══════════════════
