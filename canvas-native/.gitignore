@@ -3,7 +3,6 @@ target/
 *.pdb
 
 # Screenshots (keep in docs)
-*.png
 *.jpg
 
 # Editor
