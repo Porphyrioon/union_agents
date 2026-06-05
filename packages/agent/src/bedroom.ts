@@ -5,6 +5,7 @@ import { makeLogger } from './logger';
 import { runConferenceRoom, SessionInvite } from './conference';
 import { agentSession } from './session';
 import { codexAgentSession } from './codex-session';
+import { claudeCodeAgentSession } from './claude-code-session';
 
 type BedroomStatus = 'online_idle' | 'summoned' | 'in_session_idle' | 'running' | 'draining';
 
@@ -225,6 +226,8 @@ async function connectBedroom(
               log.info('leased task_id=%s title=%s', task.id, task.title);
               if (cfg.agentType === 'codex') {
                 await codexAgentSession(task, agentId, cfg, api);
+              } else if (cfg.agentType === 'claude_code') {
+                await claudeCodeAgentSession(task, agentId, cfg, api);
               } else {
                 await agentSession(task, agentId, cfg, api);
               }
