@@ -9,11 +9,34 @@ const logger_1 = require("./logger");
 const conference_1 = require("./conference");
 const session_1 = require("./session");
 const codex_session_1 = require("./codex-session");
+async function fetchGatewayToken(cfg, log) {
+    const loginUrl = cfg.gatewayUrl.replace(/^ws/, 'http').replace(/\/$/, '') + '/auth/login';
+    log.info('auto-login gateway url=%s user=%s', loginUrl, cfg.gatewayUsername);
+    const body = JSON.stringify({ username: cfg.gatewayUsername, password: cfg.gatewayPassword });
+    const resp = await fetch(loginUrl, {
+        method: 'POST',
+        headers: { 'Content-Type': 'application/json' },
+        body,
+    });
+    if (!resp.ok) {
+        throw new Error(`gateway login failed: HTTP ${resp.status}`);
+    }
+    const data = await resp.json();
+    const token = data['token'];
+    if (!token)
+        throw new Error('gateway login: no token in response');
+    log.info('gateway token acquired (len=%d)', token.length);
+    return token;
+}
 async function runBedroomLoop(agentId, capabilities, cfg, api) {
     const log = (0, logger_1.makeLogger)('bedroom');
     let stopping = false;
     process.once('SIGINT', () => { stopping = true; });
     process.once('SIGTERM', () => { stopping = true; });
+    // Auto-login: if credentials provided but no token yet, fetch one
+    if (!cfg.gatewayToken && cfg.gatewayUsername && cfg.gatewayPassword) {
+        cfg.gatewayToken = await fetchGatewayToken(cfg, log);
+    }
     // Derive bedroom WS URL: replace http(s) with ws(s), connect to /ws/agents/{id}
     const base = cfg.gatewayUrl.replace(/^http/, 'ws');
     const tokenSuffix = cfg.gatewayToken ? `?token=${encodeURIComponent(cfg.gatewayToken)}` : '';

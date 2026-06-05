@@ -8,6 +8,25 @@ import { codexAgentSession } from './codex-session';
 
 type BedroomStatus = 'online_idle' | 'summoned' | 'in_session_idle' | 'running' | 'draining';
 
+async function fetchGatewayToken(cfg: AgentConfig, log: ReturnType<typeof makeLogger>): Promise<string> {
+  const loginUrl = cfg.gatewayUrl.replace(/^ws/, 'http').replace(/\/$/, '') + '/auth/login';
+  log.info('auto-login gateway url=%s user=%s', loginUrl, cfg.gatewayUsername);
+  const body = JSON.stringify({ username: cfg.gatewayUsername, password: cfg.gatewayPassword });
+  const resp = await fetch(loginUrl, {
+    method: 'POST',
+    headers: { 'Content-Type': 'application/json' },
+    body,
+  });
+  if (!resp.ok) {
+    throw new Error(`gateway login failed: HTTP ${resp.status}`);
+  }
+  const data = await resp.json() as Record<string, unknown>;
+  const token = data['token'] as string | undefined;
+  if (!token) throw new Error('gateway login: no token in response');
+  log.info('gateway token acquired (len=%d)', token.length);
+  return token;
+}
+
 export async function runBedroomLoop(
   agentId: string,
   capabilities: Record<string, unknown>,
@@ -19,6 +38,11 @@ export async function runBedroomLoop(
 
   process.once('SIGINT', () => { stopping = true; });
   process.once('SIGTERM', () => { stopping = true; });
+
+  // Auto-login: if credentials provided but no token yet, fetch one
+  if (!cfg.gatewayToken && cfg.gatewayUsername && cfg.gatewayPassword) {
+    cfg.gatewayToken = await fetchGatewayToken(cfg, log);
+  }
 
   // Derive bedroom WS URL: replace http(s) with ws(s), connect to /ws/agents/{id}
   const base = cfg.gatewayUrl.replace(/^http/, 'ws');

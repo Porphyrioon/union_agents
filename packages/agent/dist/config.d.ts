@@ -15,4 +15,6 @@ export interface AgentConfig {
     skill: string;
     gatewayUrl: string;
     gatewayToken: string;
+    gatewayUsername: string;
+    gatewayPassword: string;
 }
