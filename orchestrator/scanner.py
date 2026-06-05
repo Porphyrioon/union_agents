@@ -39,6 +39,7 @@ async def scan_loop(
                 _scan_unblock_rate_limited(conn)
                 _scan_failed_retryable(conn)
                 _scan_offline_agents(conn)
+                _scan_completion_consistency(conn)
                 _scan_redispatch_queued(conn)
                 conn.commit()
         except Exception:
@@ -265,6 +266,48 @@ def _scan_offline_agents(conn: psycopg.Connection) -> None:
 
 
 # ── scan step 5: re-dispatch stale queued tasks ───────────────────────────
+
+def _scan_completion_consistency(conn: psycopg.Connection) -> None:
+    """Repair tasks that reached done without a completion timestamp."""
+    now = _utcnow()
+    rows = conn.execute(
+        """
+        SELECT id, updated_at
+        FROM tasks
+        WHERE status = 'done'
+          AND finished_at IS NULL
+        LIMIT 50
+        FOR UPDATE SKIP LOCKED
+        """
+    ).fetchall()
+
+    for row in rows:
+        finished_at = row["updated_at"] or now
+        conn.execute(
+            """
+            UPDATE tasks
+            SET finished_at = %(finished_at)s,
+                updated_at = %(now)s
+            WHERE id = %(task_id)s
+            """,
+            {"task_id": row["id"], "finished_at": finished_at, "now": now},
+        )
+        conn.execute(
+            """
+            INSERT INTO events (task_id, event_type, message, level, payload)
+            VALUES (%(task_id)s, 'task.completion_repaired', %(msg)s, 'info', %(payload)s)
+            """,
+            {
+                "task_id": row["id"],
+                "msg": "Done task had missing finished_at; scanner repaired completion timestamp.",
+                "payload": Jsonb({
+                    "scanned_at": now.isoformat(),
+                    "finished_at": finished_at.isoformat(),
+                }),
+            },
+        )
+        logger.info("scanner: repaired finished_at for done task %s", row["id"])
+
 
 REDISPATCH_STALE_AFTER_SECONDS = 60
 

@@ -85,6 +85,21 @@ export class OrchestratorApi {
     });
   }
 
+  async createArtifact(
+    taskId: string,
+    artifactType: 'patch' | 'log' | 'test_result' | 'screenshot' | 'report' | 'workspace_snapshot' | 'other',
+    uri: string,
+    metadata: Record<string, unknown> = {},
+  ): Promise<string> {
+    const res = await this.post<{ artifact_id: string }>('/artifacts', {
+      task_id: taskId,
+      artifact_type: artifactType,
+      uri,
+      metadata,
+    });
+    return res.artifact_id;
+  }
+
   async fail(
     taskId: string,
     agentId: string,

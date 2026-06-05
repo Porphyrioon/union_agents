@@ -338,6 +338,76 @@ def status_from_acceptance(
     return "failed_final"
 
 
+def artifact_type_from_uri(uri: str) -> str:
+    lower = uri.lower()
+    if lower.endswith((".patch", ".diff")):
+        return "patch"
+    if lower.endswith((".log", ".txt")):
+        return "log"
+    if lower.endswith((".png", ".jpg", ".jpeg", ".webp")):
+        return "screenshot"
+    if lower.endswith((".json", ".xml")) or "test" in lower:
+        return "test_result"
+    if lower.endswith((".md", ".pdf", ".docx")):
+        return "report"
+    if lower.endswith((".zip", ".tar", ".tar.gz")):
+        return "workspace_snapshot"
+    return "other"
+
+
+def ensure_artifact_rows(
+    conn: psycopg.Connection,
+    task_id: UUID,
+    attempt_id: UUID,
+    artifact_uris: list[str],
+) -> None:
+    for uri in artifact_uris:
+        existing = conn.execute(
+            """
+            SELECT id
+            FROM artifacts
+            WHERE task_id = %s
+              AND uri = %s
+            LIMIT 1
+            """,
+            (task_id, uri),
+        ).fetchone()
+        if existing:
+            continue
+        row = conn.execute(
+            """
+            INSERT INTO artifacts (
+                task_id,
+                attempt_id,
+                artifact_type,
+                uri,
+                metadata
+            )
+            VALUES (%s, %s, %s, %s, %s)
+            RETURNING id
+            """,
+            (
+                task_id,
+                attempt_id,
+                artifact_type_from_uri(uri),
+                uri,
+                Jsonb({"source": "task_complete"}),
+            ),
+        ).fetchone()
+        conn.execute(
+            """
+            INSERT INTO events (task_id, attempt_id, event_type, message, level, payload)
+            VALUES (%s, %s, 'artifact.created', %s, 'info', %s)
+            """,
+            (
+                task_id,
+                attempt_id,
+                "Artifact created from task completion.",
+                Jsonb({"artifact_id": str(row["id"]), "uri": uri}),
+            ),
+        )
+
+
 def status_from_error(error_type: str, attempts: int, max_attempts: int) -> str:
     if error_type in {
         "blocked_auth",
@@ -734,6 +804,7 @@ def complete_task(
                 "attempt_id": attempt["id"],
             },
         )
+        ensure_artifact_rows(conn, task_id, attempt["id"], request.artifact_uris)
         conn.execute(
             """
             UPDATE tasks

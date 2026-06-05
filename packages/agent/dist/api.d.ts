@@ -21,5 +21,6 @@ export declare class OrchestratorApi {
     heartbeat(taskId: string, agentId: string): Promise<void>;
     agentHeartbeat(agentId: string): Promise<void>;
     complete(taskId: string, agentId: string, summary: string, artifactUris: string[], acceptanceResult: string): Promise<void>;
+    createArtifact(taskId: string, artifactType: 'patch' | 'log' | 'test_result' | 'screenshot' | 'report' | 'workspace_snapshot' | 'other', uri: string, metadata?: Record<string, unknown>): Promise<string>;
     fail(taskId: string, agentId: string, errorType: string, errorMessage: string, blockedUntil?: string): Promise<void>;
 }

@@ -61,6 +61,15 @@ class OrchestratorApi {
             acceptance_result: acceptanceResult,
         });
     }
+    async createArtifact(taskId, artifactType, uri, metadata = {}) {
+        const res = await this.post('/artifacts', {
+            task_id: taskId,
+            artifact_type: artifactType,
+            uri,
+            metadata,
+        });
+        return res.artifact_id;
+    }
     async fail(taskId, agentId, errorType, errorMessage, blockedUntil) {
         await this.post(`/tasks/${taskId}/fail`, {
             agent_id: agentId,
