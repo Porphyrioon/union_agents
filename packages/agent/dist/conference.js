@@ -9,9 +9,11 @@ const session_1 = require("./session");
 const codex_session_1 = require("./codex-session");
 async function runConferenceRoom(invite, agentId, cfg, api, log) {
     const { session_id, conference_url } = invite;
-    log.info('entering conference session_id=%s url=%s', session_id, conference_url);
+    const tokenSuffix = cfg.gatewayToken ? `?token=${encodeURIComponent(cfg.gatewayToken)}` : '';
+    const wsUrl = conference_url.includes('?') ? conference_url : `${conference_url}${tokenSuffix}`;
+    log.info('entering conference session_id=%s url=%s', session_id, wsUrl);
     return new Promise((resolve, reject) => {
-        const ws = new ws_1.default(conference_url);
+        const ws = new ws_1.default(wsUrl);
         let closed = false;
         const finish = (err) => {
             if (closed)

@@ -27,10 +27,12 @@ export async function runConferenceRoom(
   log: ReturnType<typeof makeLogger>,
 ): Promise<void> {
   const { session_id, conference_url } = invite;
-  log.info('entering conference session_id=%s url=%s', session_id, conference_url);
+  const tokenSuffix = cfg.gatewayToken ? `?token=${encodeURIComponent(cfg.gatewayToken)}` : '';
+  const wsUrl = conference_url.includes('?') ? conference_url : `${conference_url}${tokenSuffix}`;
+  log.info('entering conference session_id=%s url=%s', session_id, wsUrl);
 
   return new Promise((resolve, reject) => {
-    const ws = new WebSocket(conference_url);
+    const ws = new WebSocket(wsUrl);
     let closed = false;
 
     const finish = (err?: Error) => {
