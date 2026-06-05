@@ -507,6 +507,11 @@ def notify_gateway_task_dispatch(
     task_row: dict[str, Any],
 ) -> None:
     target = task_row.get("target_agent_id")
+    # ILS v2.1: on_dispatch hook (logging only)
+    try:
+        on_dispatch(str(task_id), str(target) if target else "", required_capabilities or {})
+    except Exception:
+        pass
     payload = {
         "task_id": str(task_id),
         "required_capabilities": required_capabilities,
@@ -799,7 +804,7 @@ def complete_task(
     try:
         on_completion(str(task_id), request.artifact_uris or {}, request.acceptance_result)
     except Exception as exc:
-        logger.debug("ILS completion hook: %s", exc)
+        pass  # ILS hook v2.1: non-blocking
 
     ensure_agent_exists(conn, request.agent_id)
     with conn.transaction():
@@ -1143,7 +1148,7 @@ def create_task(
     try:
         on_intake(request.intent_packet or {})
     except Exception as exc:
-        logger.debug("ILS intake hook: %s", exc)
+        pass  # ILS hook v2.1: non-blocking
 
     row = conn.execute(
         """
