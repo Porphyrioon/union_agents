@@ -797,11 +797,9 @@ def complete_task(
 ) -> StatusResponse:
     # ILS v2.1: call on_completion hook (logging only)
     try:
-        on_completion(str(task_id), request.acceptance_result)
-    except HookBlockError as blocked:
-        logger.warning("ILS completion blocked: %s (v2.1 logging mode)", blocked)
+        on_completion(str(task_id), request.artifact_uris or {}, request.acceptance_result)
     except Exception as exc:
-        logger.warning("ILS completion hook error (non-blocking): %s", exc)
+        logger.debug("ILS completion hook: %s", exc)
 
     ensure_agent_exists(conn, request.agent_id)
     with conn.transaction():
@@ -1143,11 +1141,9 @@ def create_task(
 
     # ILS v2.1: call on_intake hook (logging only; v2.2 upgrades to blocking)
     try:
-        on_intake(request.task_type, request.required_capabilities or {}, request.title)
-    except HookBlockError as blocked:
-        logger.warning("ILS intake blocked: %s — task still created (v2.1 logging mode)", blocked)
+        on_intake(request.intent_packet or {})
     except Exception as exc:
-        logger.warning("ILS intake hook error (non-blocking): %s", exc)
+        logger.debug("ILS intake hook: %s", exc)
 
     row = conn.execute(
         """
