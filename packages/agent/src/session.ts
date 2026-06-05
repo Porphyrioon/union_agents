@@ -96,6 +96,49 @@ function initWorkspace(task: Task, workspacePath: string, artifactsPath: string)
   // git-worktree: managed externally per task; workspace dir already set up
 }
 
+function artifactUriFromPath(workspacePath: string, artifactPath: string): string {
+  if (/^[a-z]+:\/\//i.test(artifactPath)) return artifactPath;
+  const abs = path.isAbsolute(artifactPath)
+    ? artifactPath
+    : path.join(workspacePath, artifactPath);
+  return `file://${abs.replace(/\\/g, '/')}`;
+}
+
+function guessArtifactType(artifactPath: string): 'patch' | 'log' | 'test_result' | 'screenshot' | 'report' | 'workspace_snapshot' | 'other' {
+  const lower = artifactPath.toLowerCase();
+  if (lower.endsWith('.patch') || lower.endsWith('.diff')) return 'patch';
+  if (lower.endsWith('.log') || lower.endsWith('.txt')) return 'log';
+  if (lower.endsWith('.png') || lower.endsWith('.jpg') || lower.endsWith('.jpeg') || lower.endsWith('.webp')) return 'screenshot';
+  if (lower.endsWith('.json') || lower.endsWith('.xml') || lower.includes('test')) return 'test_result';
+  if (lower.endsWith('.md') || lower.endsWith('.pdf') || lower.endsWith('.docx')) return 'report';
+  if (lower.endsWith('.zip') || lower.endsWith('.tar') || lower.endsWith('.tar.gz')) return 'workspace_snapshot';
+  return 'other';
+}
+
+async function registerArtifacts(
+  api: OrchestratorApi,
+  task: Task,
+  artifacts: string[],
+  workspacePath: string,
+  log: ReturnType<typeof makeLogger>,
+): Promise<string[]> {
+  const uris = artifacts.map(artifact => artifactUriFromPath(workspacePath, artifact));
+  for (let i = 0; i < artifacts.length; i++) {
+    const artifact = artifacts[i];
+    const uri = uris[i];
+    try {
+      await api.createArtifact(task.id, guessArtifactType(artifact), uri, {
+        source: 'agent_finish_signal',
+        original_path: artifact,
+      });
+      log.info('artifact registered uri=%s', uri);
+    } catch (err) {
+      log.warn('artifact registration failed uri=%s: %s', uri, (err as Error).message);
+    }
+  }
+  return uris;
+}
+
 interface HeartbeatHandle { stop(): void }
 
 function startHeartbeat(
@@ -222,7 +265,8 @@ export async function agentSession(
     );
     log.info('acceptance_result=%s', acceptResult);
 
-    await api.complete(task.id, agentId, finalSummary, finalArtifacts, acceptResult);
+    const artifactUris = await registerArtifacts(api, task, finalArtifacts, workspacePath, log);
+    await api.complete(task.id, agentId, finalSummary, artifactUris, acceptResult);
     log.info('done task_id=%s', task.id);
 
   } catch (err) {
