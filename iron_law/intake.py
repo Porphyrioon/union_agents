@@ -19,6 +19,8 @@ from psycopg.types.json import Jsonb
 from pydantic import BaseModel, Field
 
 from iron_law.context import assemble_context, assemble_leader_snapshot, save_project_context
+from orchestrator.policy import assign_agent as policy_assign_agent
+from orchestrator.gateway_client import gateway_post
 from iron_law.rules import RuleViolation, validate_task_before_dispatch
 from iron_law.hooks import on_intake, on_dispatch, on_completion, HookBlockError
 from iron_law.intent_packet import IntentPacket, IntentType
@@ -105,6 +107,21 @@ def _boundary_check(tasks: list[dict]) -> dict[str, Any]:
     except Exception as exc:
         logger.warning("Boundary check unavailable: %s", exc)
         return {"compliant": True, "issues": [], "warning": "boundary service unreachable"}
+
+
+def _resolve_agent_by_type(conn, agent_type: str):
+    """Resolve agent_type to an online agent UUID (local copy to avoid circular imports)."""
+    row = conn.execute(
+        """
+        SELECT id FROM agents
+        WHERE agent_type = %s
+          AND status IN ('online', 'draining')
+        ORDER BY last_heartbeat_at DESC NULLS LAST
+        LIMIT 1
+        """,
+        (agent_type,),
+    ).fetchone()
+    return row["id"] if row else None
 
 
 # ── 端点 ─────────────────────────────────────────────────────────────
@@ -238,19 +255,23 @@ def create_task_with_context(
             detail={"gate": exc.gate_id, "failure_code": exc.failure_code, "reasons": exc.reasons},
         )
 
-    # 5. 写入 Orchestrator DB
+    # 5. Deterministic routing
+    agent_type = policy_assign_agent(req.task_type)
+    target_agent_id = _resolve_agent_by_type(conn, agent_type)
+
+    # 6. 写入 Orchestrator DB
     deps = [d for d in req.dependencies if d]
     row = conn.execute(
         """
         INSERT INTO tasks (
             id, title, description, task_type, status, priority,
             acceptance_check, required_capabilities, payload,
-            dependencies, max_attempts, created_by, created_at, updated_at
+            dependencies, max_attempts, created_by, target_agent_id, created_at, updated_at
         ) VALUES (
             gen_random_uuid(), %(title)s, %(description)s, %(task_type)s,
             'queued', %(priority)s,
             %(acceptance_check)s, %(required_capabilities)s, %(payload)s,
-            %(dependencies)s, 3, 'iron-law', now(), now()
+            %(dependencies)s, 3, 'iron-law', %(target_agent_id)s, now(), now()
         ) RETURNING id, title, status, created_at
         """,
         {
@@ -262,11 +283,28 @@ def create_task_with_context(
             "required_capabilities": Jsonb(task_dict["required_capabilities"]),
             "payload": Jsonb(task_dict["payload"]),
             "dependencies": Jsonb(deps),
+            "target_agent_id": target_agent_id,
         },
     ).fetchone()
     conn.commit()
 
     logger.info("iron-law task created id=%s title=%s", row["id"], req.title)
+
+    # 7. Notify gateway for deterministic dispatch
+    gateway_post("/tasks/dispatch", {
+        "task_id": str(row["id"]),
+        "required_capabilities": task_dict["required_capabilities"],
+        "target_agent_id": str(target_agent_id) if target_agent_id else None,
+        "task": {
+            "id": str(row["id"]),
+            "title": row["title"] or "",
+            "description": req.description or "",
+            "task_type": req.task_type or "",
+            "priority": req.priority or 0,
+            "payload": task_dict["payload"] or {},
+        },
+    })
+
     return {
         "task_id": str(row["id"]),
         "title": row["title"],
