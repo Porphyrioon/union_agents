@@ -33,7 +33,6 @@ from pydantic import BaseModel, Field
 from orchestrator.scanner import scan_loop
 from orchestrator.gateway_client import gateway_post
 from iron_law.intake import router as iron_law_router
-from iron_law.decomposer_router import router as decomposer_router
 
 DATABASE_URL_ENV = "DATABASE_URL"
 LEASE_SECONDS = 90
@@ -82,6 +81,7 @@ class TaskResponse(BaseModel):
     acceptance_check: dict[str, Any]
     payload: dict[str, Any]
     max_attempts: int
+    target_agent_id: UUID | None = None
     lease_owner: UUID | None
     lease_expires_at: datetime | None
     blocked_until: datetime | None
@@ -151,6 +151,17 @@ class ArtifactCreateResponse(BaseModel):
     artifact_id: UUID
 
 
+class ArtifactResponse(BaseModel):
+    id: UUID
+    task_id: UUID
+    attempt_id: UUID | None
+    artifact_type: str
+    uri: str
+    sha256: str | None
+    metadata: dict[str, Any]
+    created_at: datetime
+
+
 class TaskCreateRequest(BaseModel):
     title: str
     description: str = ""
@@ -162,6 +173,7 @@ class TaskCreateRequest(BaseModel):
     payload: dict[str, Any] = Field(default_factory=dict)
     max_attempts: int = Field(default=3, gt=0)
     created_by: str = "system"
+    target_agent_id: UUID | None = None
 
 
 class TaskPatchRequest(BaseModel):
@@ -616,6 +628,7 @@ def poll_task(
                 FROM tasks t
                 WHERE t.status = 'queued'
                   AND %(agent_capabilities)s::jsonb @> t.required_capabilities
+                  AND (t.target_agent_id IS NULL OR t.target_agent_id = %(agent_id)s::uuid)
                   AND NOT EXISTS (
                       SELECT 1
                       FROM jsonb_array_elements_text(t.dependencies) AS dep(task_id)
@@ -1083,9 +1096,9 @@ def create_task(
         INSERT INTO tasks (
             title, description, task_type, priority,
             dependencies, required_capabilities, acceptance_check,
-            payload, max_attempts, created_by
+            payload, max_attempts, created_by, target_agent_id
         )
-        VALUES (%s, %s, %s, %s, %s, %s, %s, %s, %s, %s)
+        VALUES (%s, %s, %s, %s, %s, %s, %s, %s, %s, %s, %s)
         RETURNING *
         """,
         (
@@ -1099,6 +1112,7 @@ def create_task(
             Jsonb(request.payload),
             request.max_attempts,
             request.created_by,
+            request.target_agent_id,
         ),
     ).fetchone()
     conn.commit()
@@ -1127,6 +1141,58 @@ def get_task(
     if not row:
         raise HTTPException(status_code=status.HTTP_404_NOT_FOUND, detail="Task not found.")
     return TaskResponse(**row)
+
+
+@app.get("/tasks/{task_id}/artifacts", response_model=list[ArtifactResponse])
+def list_task_artifacts(
+    task_id: UUID,
+    conn: psycopg.Connection = Depends(db_connection),
+) -> list[ArtifactResponse]:
+    if not conn.execute("SELECT id FROM tasks WHERE id = %s", (task_id,)).fetchone():
+        raise HTTPException(status_code=status.HTTP_404_NOT_FOUND, detail="Task not found.")
+    rows = conn.execute(
+        "SELECT * FROM artifacts WHERE task_id = %s ORDER BY created_at",
+        (task_id,),
+    ).fetchall()
+    return [ArtifactResponse(**r) for r in rows]
+
+
+@app.post("/tasks/{task_id}/artifacts", response_model=ArtifactCreateResponse, status_code=status.HTTP_201_CREATED)
+def register_task_artifact(
+    task_id: UUID,
+    request: ArtifactCreateRequest,
+    conn: psycopg.Connection = Depends(db_connection),
+) -> ArtifactCreateResponse:
+    if not conn.execute("SELECT id FROM tasks WHERE id = %s", (task_id,)).fetchone():
+        raise HTTPException(status_code=status.HTTP_404_NOT_FOUND, detail="Task not found.")
+    with conn.transaction():
+        row = conn.execute(
+            """
+            INSERT INTO artifacts (task_id, attempt_id, artifact_type, uri, sha256, metadata)
+            VALUES (%s, %s, %s, %s, %s, %s)
+            RETURNING id
+            """,
+            (
+                task_id,
+                request.attempt_id,
+                request.artifact_type,
+                request.uri,
+                request.sha256,
+                Jsonb(request.metadata),
+            ),
+        ).fetchone()
+        conn.execute(
+            """
+            INSERT INTO events (task_id, event_type, message, level, payload)
+            VALUES (%s, 'artifact.registered', %s, 'info', %s)
+            """,
+            (
+                task_id,
+                f"Artifact registered: {request.artifact_type}",
+                Jsonb({"artifact_id": str(row["id"]), "uri": request.uri}),
+            ),
+        )
+    return ArtifactCreateResponse(artifact_id=row["id"])
 
 
 @app.patch("/tasks/{task_id}", response_model=TaskResponse)
@@ -1669,4 +1735,3 @@ def get_routing_policy() -> dict[str, Any]:
 
 # Iron Law System
 app.include_router(iron_law_router)
-app.include_router(decomposer_router)
