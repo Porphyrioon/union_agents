@@ -381,10 +381,17 @@ REDISPATCH_STALE_AFTER_SECONDS = 60
 
 
 def _resolve_target_for_task(conn: psycopg.Connection, task_type: str) -> str | None:
-    """Resolve target_agent_id for a queued task via routing policy + agent lookup."""
+    """Resolve target_agent_id for a queued task via routing policy + agent lookup.
+
+    Tries the primary agent_type from routing policy first. If no online agent
+    of that type is found, falls back to any online agent that has matching
+    capabilities (coding, claude_code, reasonix, etc.) to avoid stuck tasks.
+    """
     from orchestrator.policy import assign_agent
 
     agent_type = assign_agent(task_type or "coding")
+
+    # Try exact agent_type match first
     row = conn.execute(
         """
         SELECT id FROM agents
@@ -394,6 +401,21 @@ def _resolve_target_for_task(conn: psycopg.Connection, task_type: str) -> str | 
         LIMIT 1
         """,
         (agent_type,),
+    ).fetchone()
+    if row:
+        return str(row["id"])
+
+    # Fallback: any online agent with coding capability
+    row = conn.execute(
+        """
+        SELECT id FROM agents
+        WHERE status IN ('online', 'draining')
+          AND (capabilities->>'coding' = 'true'
+               OR capabilities->>'claude_code' = 'true'
+               OR capabilities->>'reasonix' = 'true')
+        ORDER BY last_heartbeat_at DESC NULLS LAST
+        LIMIT 1
+        """,
     ).fetchone()
     return str(row["id"]) if row else None
 

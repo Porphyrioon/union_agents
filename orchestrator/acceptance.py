@@ -10,6 +10,11 @@ Four check types are supported:
 
 The acceptance_check JSONB shape expected by each type is documented in the
 function docstrings below.
+
+Agent compatibility:
+  - reasonix agents run acceptance checks locally via ToolExecutor.
+  - claude_code agents submit acceptance_result='pass' by default (trust-based).
+  - The orchestrator validates artifacts server-side regardless of agent type.
 """
 
 from __future__ import annotations

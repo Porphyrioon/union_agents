@@ -2,6 +2,12 @@
 
 Shared by main.py (task/session notify) and scanner.py (redispatch loop).
 Token is cached in module state; refreshed on 401 or TTL expiry.
+
+Dispatch flow:
+  1. Task created → notify_gateway_task_dispatch() sends /tasks/dispatch
+  2. Scanner re-dispatches stale queued tasks every cycle
+  3. Gateway routes to the appropriate agent (claude_code, reasonix, etc.)
+  4. Agent polls orchestrator directly, not through gateway
 """
 from __future__ import annotations
 

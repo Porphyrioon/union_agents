@@ -42,6 +42,11 @@ TaskStatus = Literal[
 #   timeout_silent       → queued, needs_review, cancelled
 #   needs_review         → queued, cancelled
 #   done | failed_final | cancelled  → (terminal — no outbound transitions)
+#
+# Agent types: reasonix, claude_code, codewhile, opencode, generic, codex, hermes
+# All agent types follow the same state machine. The orchestrator does not
+# distinguish between agent types at the state machine level — capability
+# matching and routing are handled by policy.py and the poll endpoint.
 
 _TRANSITIONS: dict[TaskStatus, set[TaskStatus]] = {
     "queued":              {"leased", "cancelled"},

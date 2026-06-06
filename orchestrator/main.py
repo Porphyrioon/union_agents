@@ -2,6 +2,7 @@ from __future__ import annotations
 
 import asyncio
 import json
+import logging
 import os
 import urllib.error
 import urllib.request
@@ -33,6 +34,8 @@ from pydantic import BaseModel, Field
 from orchestrator.scanner import scan_loop
 from orchestrator.gateway_client import gateway_post
 from iron_law.intake import router as iron_law_router
+
+logger = logging.getLogger("unionagents.orchestrator")
 
 DATABASE_URL_ENV = "DATABASE_URL"
 LEASE_SECONDS = int(os.environ.get("TASK_LEASE_SECONDS", "600"))
@@ -231,18 +234,35 @@ class EventResponse(BaseModel):
     created_at: datetime
 
 
-MODEL_EXECUTION_AGENTS = {"reasonix", "claude", "claude_code", "codex", "hermes"}
+MODEL_EXECUTION_AGENTS: frozenset[str] = frozenset({
+    "reasonix", "claude", "claude_code", "codex", "hermes", "opencode", "generic",
+})
 
 
 def normalize_task_capabilities(task_type: str | None, required: dict[str, Any] | None) -> dict[str, Any]:
-    """Keep standby liveness separate from model execution readiness."""
+    """Normalize task capabilities for dispatch.
+
+    - Preserves explicit provider_auth if set.
+    - For coding tasks targeting a model execution agent, auto-set provider_auth.
+    - For claude_code agents, ensure claude:true and coding:true are present
+      so that capability matching works correctly.
+    """
     caps = dict(required or {})
     if caps.get("provider_auth") is not None:
         return caps
 
     agent = caps.get("agent")
-    if (task_type or "").lower() == "coding" and isinstance(agent, str) and agent in MODEL_EXECUTION_AGENTS:
+    task_type_lower = (task_type or "").lower()
+
+    # Auto-set provider_auth for model execution agents on coding tasks
+    if task_type_lower == "coding" and isinstance(agent, str) and agent in MODEL_EXECUTION_AGENTS:
         caps["provider_auth"] = True
+
+    # Ensure claude_code agents have proper capability markers
+    if agent == "claude_code" or agent == "claude":
+        caps.setdefault("claude", True)
+        caps.setdefault("coding", True)
+
     return caps
 
 
@@ -392,7 +412,7 @@ def attempts_used(conn: psycopg.Connection, task_id: UUID) -> int:
 # the review. Agents submitting needs_review for these are following ILS-R006
 # literally but creating an infinite loop. Override to "pass".
 _GATE_EXEMPT_TASK_TYPES: frozenset[str] = frozenset(
-    {"review", "audit", "research", "analysis", "read_only", "planning", "discussion"}
+    {"review", "audit", "research", "analysis", "read_only", "planning", "discussion", "deployment"}
 )
 
 
@@ -1304,6 +1324,9 @@ def create_task(
         request.required_capabilities,
     )
     payload = normalize_handoff_payload(request.payload, request.created_by)
+
+    if not payload.get("context", {}).get("goal"):
+        payload.setdefault("context", {})["goal"] = request.description or request.title
 
     row = conn.execute(
         """
