@@ -63,7 +63,7 @@ def fetch_tasks(conn, status_filter: str) -> list[dict]:
         WHERE t.status IN ({placeholder})
           AND a.summary IS NOT NULL
           AND length(trim(a.summary)) >= {MIN_SUMMARY_LENGTH}
-        ORDER BY t.id, a.attempt_number DESC
+        ORDER BY t.id, a.attempt_no DESC
         """
     ).fetchall()
     return [dict(r) for r in rows]
