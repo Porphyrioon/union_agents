@@ -21,7 +21,7 @@ from pydantic import BaseModel, Field
 from iron_law.context import assemble_context, assemble_leader_snapshot, save_project_context
 from orchestrator.policy import assign_agent as policy_assign_agent
 from orchestrator.gateway_client import gateway_post
-from iron_law.rules import RuleViolation, validate_task_before_dispatch
+from iron_law.rules import RuleViolation, validate_task_before_dispatch, GATE_EXEMPT_TASK_TYPES
 from iron_law.hooks import on_intake, on_dispatch, on_completion, HookBlockError
 from iron_law.intent_packet import IntentPacket, IntentType
 from iron_law.ownership import get_registry, OwnershipConflictError
@@ -201,11 +201,16 @@ def create_task_with_context(
     )
 
     # 2. 构造任务
+    # Exempt task types default to "auto" acceptance so Rule 5 doesn't block them.
+    acceptance_check = req.acceptance_check
+    if acceptance_check is None and req.task_type.lower() in GATE_EXEMPT_TASK_TYPES:
+        acceptance_check = {"type": "auto"}
+
     task_dict = {
         "title": req.title,
         "description": req.description,
         "task_type": req.task_type,
-        "acceptance_check": req.acceptance_check,
+        "acceptance_check": acceptance_check,
         "required_capabilities": req.required_capabilities,
         "payload": {
             "instruction": req.description,
@@ -279,7 +284,7 @@ def create_task_with_context(
             "description": req.description,
             "task_type": req.task_type,
             "priority": req.priority,
-            "acceptance_check": Jsonb(req.acceptance_check or {}),
+            "acceptance_check": Jsonb(acceptance_check or {}),
             "required_capabilities": Jsonb(task_dict["required_capabilities"]),
             "payload": Jsonb(task_dict["payload"]),
             "dependencies": Jsonb(deps),
