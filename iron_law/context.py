@@ -24,6 +24,47 @@ DATABASE_URL = os.environ.get("DATABASE_URL")
 DEFAULT_TOP_K = int(os.environ.get("ILS_DEFAULT_TOP_K", "3"))
 MIN_SIMILARITY = float(os.environ.get("ILS_MIN_SIMILARITY", "0.4"))
 
+# Agent operational protocol — injected into every task context so agents
+# don't need to know where the docs are. Mirrors ACP §5 (docs/UAS-ACP-v1.0.md).
+_AGENT_PROTOCOL: dict[str, Any] = {
+    "version": "1.0",
+    "doc": "docs/UAS-ACP-v1.0.md",
+    "action_sequence": [
+        "1. GET /iron-law/context/{task_id}  — read similar cases + prior failures + this protocol",
+        "2. POST /tasks/{task_id}/lease {agent_id}  — acquire exclusive lock",
+        "3. POST /tasks/{task_id}/heartbeat {agent_id}  — every 30s, or lease expires",
+        "4. POST /tasks/{task_id}/complete {agent_id, acceptance_result, summary, artifact_uris}",
+        "5. On blocker: POST /tasks/{task_id}/fail {agent_id, reason, error_type}",
+    ],
+    "acceptance_result": {
+        "pass": "work done, acceptance criteria met → status=done → RAG sedimentation",
+        "fail": "criteria not met, system will retry with backoff → status=failed_retryable",
+        "needs_review": "human decision required → status=needs_review (use sparingly)",
+    },
+    "gate_exempt_task_types": [
+        "review", "audit", "research", "analysis", "read_only", "planning", "discussion",
+    ],
+    "gate_exempt_rules": [
+        "Exempt types: submit acceptance_result='pass', NOT 'needs_review'",
+        "needs_review on exempt types causes infinite loop (system overrides, but still wrong)",
+        "Rule 1 (context.goal) and Rule 5 (acceptance_check) are skipped for exempt types",
+        "Rule 3 (granularity ≤1h) applies to ALL task types including exempt",
+    ],
+    "error_types": {
+        "blocked_permission": "need authorization from 老何",
+        "blocked_auth": "need API key / credentials",
+        "blocked_rate_limit": "rate limited, set blocked_until in fail payload",
+        "blocked_env": "missing dependency or config",
+        "acceptance_failed": "acceptance_check ran and failed",
+    },
+    "do_not": [
+        "Submit needs_review for audit/review/research tasks",
+        "Stop heartbeat during long execution (lease expires after ~5min)",
+        "Mark done without evidence in summary (ILS-R006 requires execution proof)",
+        "Scope-creep beyond task description (create a new task instead)",
+    ],
+}
+
 # 项目上下文存储目录
 DATA_DIR = Path(os.environ.get("ILS_DATA_DIR", Path(__file__).resolve().parent / "data"))
 
@@ -311,6 +352,7 @@ def assemble_context(
         "similar_cases": similar_cases,
         "project_context": project_ctx,
         "prior_failures": prior_failures,
+        "agent_protocol": _AGENT_PROTOCOL,
         "assembled_at": datetime.now(timezone.utc).isoformat(),
     }
     if task_id:
