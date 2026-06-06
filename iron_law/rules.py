@@ -6,6 +6,12 @@ from __future__ import annotations
 
 from typing import Any
 
+# Task types where strict intake gates (Rule 1 context, Rule 5 acceptance_check)
+# don't apply. These tasks ARE the analysis — context is their output, not input.
+GATE_EXEMPT_TASK_TYPES: frozenset[str] = frozenset(
+    {"review", "audit", "research", "analysis", "read_only", "planning", "discussion"}
+)
+
 
 class RuleViolation(Exception):
     def __init__(self, rule: int, message: str, auto_fixable: bool = False):
@@ -80,6 +86,24 @@ def validate_task_before_dispatch(task: dict[str, Any]) -> list[str]:
     """
     warnings: list[str] = []
     payload = task.get("payload") or {}
+    task_type = (task.get("task_type") or "").lower()
+
+    if task_type in GATE_EXEMPT_TASK_TYPES:
+        # Audit/review/research tasks are exempt from Rule 1 (context.goal) and
+        # Rule 5 (acceptance_check). Their output IS the context; requiring it
+        # as input creates a chicken-and-egg block. Rule 3 still applies.
+        try:
+            check_rule3_task_granularity(
+                task.get("title", ""),
+                payload.get("estimated_hours"),
+                task.get("description", ""),
+            )
+        except RuleViolation as e:
+            if e.auto_fixable:
+                warnings.append(str(e))
+            else:
+                raise
+        return warnings
 
     # 规则1：上下文
     check_rule1_context_required(payload)

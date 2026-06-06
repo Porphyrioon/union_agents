@@ -16,6 +16,7 @@ from psycopg.types.json import Jsonb
 
 SCAN_INTERVAL_SECONDS = 60
 AGENT_OFFLINE_AFTER_SECONDS = 180
+NEEDS_REVIEW_TIMEOUT_HOURS = 72
 
 logger = logging.getLogger("unionagents.scanner")
 
@@ -38,9 +39,11 @@ async def scan_loop(
                 _scan_expired_leases(conn)
                 _scan_unblock_rate_limited(conn)
                 _scan_failed_retryable(conn)
+                _scan_timeout_silent_resume(conn)
                 _scan_offline_agents(conn)
                 _scan_completion_consistency(conn)
                 _scan_redispatch_queued(conn)
+                _scan_needs_review_timeout(conn)
                 conn.commit()
         except Exception:
             logger.exception("scanner cycle failed")
@@ -309,6 +312,70 @@ def _scan_completion_consistency(conn: psycopg.Connection) -> None:
         logger.info("scanner: repaired finished_at for done task %s", row["id"])
 
 
+TIMEOUT_SILENT_REQUEUE_AFTER_SECONDS = 120
+
+
+def _scan_timeout_silent_resume(conn: psycopg.Connection) -> None:
+    """Re-queue timeout_silent tasks that haven't exceeded max_attempts.
+
+    timeout_silent means the agent took the lease but never reported back.
+    After a cooldown window, we give the task another attempt.
+    Tasks that have hit max_attempts are left alone (human review needed).
+    """
+    now = _utcnow()
+    cutoff = now - timedelta(seconds=TIMEOUT_SILENT_REQUEUE_AFTER_SECONDS)
+    rows = conn.execute(
+        """
+        SELECT t.id,
+               t.max_attempts,
+               COALESCE(
+                   (SELECT count(*) FROM task_attempts ta WHERE ta.task_id = t.id),
+                   0
+               ) AS attempt_count,
+               t.updated_at
+        FROM tasks t
+        WHERE t.status = 'timeout_silent'
+          AND t.updated_at < %(cutoff)s
+        FOR UPDATE SKIP LOCKED
+        """,
+        {"cutoff": cutoff},
+    ).fetchall()
+
+    for row in rows:
+        task_id = row["id"]
+        if row["attempt_count"] >= row["max_attempts"]:
+            continue  # exhausted — leave for human review
+
+        conn.execute(
+            """
+            UPDATE tasks
+            SET status = 'queued',
+                lease_owner = NULL,
+                lease_expires_at = NULL,
+                updated_at = %(now)s
+            WHERE id = %(task_id)s
+            """,
+            {"task_id": task_id, "now": now},
+        )
+        conn.execute(
+            """
+            INSERT INTO events (task_id, event_type, message, level, payload)
+            VALUES (%(task_id)s, 'task.timeout_requeued', %(msg)s, 'info', %(payload)s)
+            """,
+            {
+                "task_id": task_id,
+                "msg": f"timeout_silent re-queued after {TIMEOUT_SILENT_REQUEUE_AFTER_SECONDS}s cooldown.",
+                "payload": Jsonb({
+                    "scanned_at": now.isoformat(),
+                    "attempt_count": row["attempt_count"],
+                    "max_attempts": row["max_attempts"],
+                }),
+            },
+        )
+        logger.info("scanner: task %s timeout_silent → queued (attempt %s/%s)",
+                    task_id, row["attempt_count"], row["max_attempts"])
+
+
 REDISPATCH_STALE_AFTER_SECONDS = 60
 
 
@@ -392,3 +459,62 @@ def _scan_redispatch_queued(conn: psycopg.Connection) -> None:
         ok = gateway_post("/tasks/dispatch", payload)
         if ok:
             logger.info("scanner: re-dispatched queued task %s (%s)", task_id, row["title"][:40])
+
+
+# ── scan step 8: needs_review timeout → failed_final ─────────────────────────
+
+
+def _scan_needs_review_timeout(conn: psycopg.Connection) -> None:
+    """Fail tasks that have been stuck in needs_review for too long.
+
+    needs_review is supposed to be a temporary state for human review. Tasks
+    that remain there for more than NEEDS_REVIEW_TIMEOUT_HOURS are silently
+    accumulating with no one noticing. After the timeout, move them to
+    failed_final so they surface in dashboards and can be restarted explicitly.
+    """
+    now = _utcnow()
+    cutoff = now - timedelta(hours=NEEDS_REVIEW_TIMEOUT_HOURS)
+    rows = conn.execute(
+        """
+        SELECT id, title, updated_at
+        FROM tasks
+        WHERE status = 'needs_review'
+          AND updated_at < %(cutoff)s
+        FOR UPDATE SKIP LOCKED
+        """,
+        {"cutoff": cutoff},
+    ).fetchall()
+
+    for row in rows:
+        task_id = row["id"]
+        hours_stuck = (now - row["updated_at"]).total_seconds() / 3600
+        conn.execute(
+            """
+            UPDATE tasks
+            SET status = 'failed_final',
+                error_type = 'needs_review_timeout',
+                updated_at = %(now)s,
+                finished_at = COALESCE(finished_at, %(now)s)
+            WHERE id = %(task_id)s
+            """,
+            {"task_id": task_id, "now": now},
+        )
+        conn.execute(
+            """
+            INSERT INTO events (task_id, event_type, message, level, payload)
+            VALUES (%(task_id)s, 'task.needs_review_timeout', %(msg)s, 'error', %(payload)s)
+            """,
+            {
+                "task_id": task_id,
+                "msg": f"needs_review timed out after {hours_stuck:.1f}h — moved to failed_final.",
+                "payload": Jsonb({
+                    "scanned_at": now.isoformat(),
+                    "hours_stuck": round(hours_stuck, 1),
+                    "timeout_hours": NEEDS_REVIEW_TIMEOUT_HOURS,
+                }),
+            },
+        )
+        logger.error(
+            "scanner: task %s (%s) needs_review → failed_final after %.1fh",
+            task_id, (row["title"] or "")[:40], hours_stuck,
+        )
