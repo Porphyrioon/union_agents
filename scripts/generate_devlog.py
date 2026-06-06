@@ -111,7 +111,7 @@ def get_tasks_by_date(conn, since: str | None, until: str | None) -> dict[str, l
         FROM tasks t
         LEFT JOIN task_attempts a ON a.task_id = t.id
         WHERE {where}
-        ORDER BY t.id, a.attempt_number DESC
+        ORDER BY t.id, a.attempt_no DESC
         """,
         params,
     ).fetchall()
