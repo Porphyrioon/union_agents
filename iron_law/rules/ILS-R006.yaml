@@ -14,9 +14,12 @@ executed. Agents wrote files; nobody verified the pipeline ran.
 This rule prevents "git commit = done" fallacy.
 
 ## Exceptions
-- Design docs: require "needs_review" not "done"
-- Research tasks: require "needs_review" not "done"
 - Pure refactoring with automated test coverage: pass if tests pass
+- **Audit / review / research / analysis / planning tasks: submit acceptance_result "pass"**
+  These task types ARE the review — requiring needs_review creates an unresolvable loop.
+  The system (orchestrator) enforces this via _GATE_EXEMPT_TASK_TYPES bypass.
+  Do NOT submit "needs_review" for task_type in: audit, review, research, analysis,
+  read_only, planning, discussion.
 
 ## Detection
 If a complete_task call has:
