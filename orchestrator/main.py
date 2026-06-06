@@ -35,7 +35,7 @@ from orchestrator.gateway_client import gateway_post
 from iron_law.intake import router as iron_law_router
 
 DATABASE_URL_ENV = "DATABASE_URL"
-LEASE_SECONDS = 90
+LEASE_SECONDS = int(os.environ.get("TASK_LEASE_SECONDS", "600"))
 STREAMING_GATEWAY_URL = os.environ.get("STREAMING_GATEWAY_URL", "http://127.0.0.1:8001")
 
 
@@ -114,6 +114,11 @@ class CompleteTaskRequest(BaseModel):
 
 class StatusResponse(BaseModel):
     status: str
+
+
+class AcceptTaskRequest(BaseModel):
+    accepted_by: str = "leader"
+    summary: str = ""
 
 
 class FailTaskRequest(BaseModel):
@@ -271,6 +276,13 @@ class MachineResponse(BaseModel):
     updated_at: datetime
 
 
+class WakeResponse(BaseModel):
+    agent_id: str
+    machine: str | None
+    triggered: bool
+    message: str
+
+
 class HubSessionCreateRequest(BaseModel):
     title: str
     objective: str = ""
@@ -334,6 +346,19 @@ def ensure_agent_exists(conn: psycopg.Connection, agent_id: UUID) -> dict[str, A
     if not agent:
         raise HTTPException(status_code=status.HTTP_404_NOT_FOUND, detail="Agent not found.")
     return agent
+
+
+def mark_agent_seen(conn: psycopg.Connection, agent_id: UUID) -> None:
+    conn.execute(
+        """
+        UPDATE agents
+        SET status = 'online',
+            last_heartbeat_at = now(),
+            updated_at = now()
+        WHERE id = %s
+        """,
+        (agent_id,),
+    )
 
 
 def to_task_response(row: dict[str, Any]) -> TaskResponse:
@@ -447,14 +472,61 @@ def ensure_artifact_rows(
         )
 
 
-def completion_requires_artifact(task: dict[str, Any]) -> bool:
+def required_artifact_paths(task: dict[str, Any]) -> list[str]:
     acceptance_check = task.get("acceptance_check") or {}
     payload = task.get("payload") or {}
-    return bool(
-        acceptance_check.get("required_artifacts")
-        or payload.get("required_artifacts")
-        or payload.get("required_artifact_paths")
-    )
+    paths: list[str] = []
+    for source in (acceptance_check, payload):
+        for key in ("required_artifacts", "required_artifact_paths"):
+            value = source.get(key)
+            if isinstance(value, str):
+                paths.append(value)
+            elif isinstance(value, list):
+                paths.extend(str(item) for item in value if item)
+    return list(dict.fromkeys(paths))
+
+
+def completion_requires_artifact(task: dict[str, Any]) -> bool:
+    return bool(required_artifact_paths(task))
+
+
+def artifact_policy(task: dict[str, Any]) -> dict[str, Any]:
+    payload = task.get("payload") or {}
+    policy = payload.get("artifact_policy") if isinstance(payload, dict) else {}
+    return policy if isinstance(policy, dict) else {}
+
+
+def validate_completion_artifacts(
+    conn: psycopg.Connection,
+    task: dict[str, Any],
+    artifact_uris: list[str],
+) -> list[str]:
+    required_paths = required_artifact_paths(task)
+    if not required_paths:
+        return []
+
+    reasons: list[str] = []
+    submitted = set(artifact_uris)
+    missing_paths = [path for path in required_paths if path not in submitted]
+    if missing_paths:
+        reasons.append("missing required artifact paths: " + ", ".join(missing_paths))
+
+    if artifact_policy(task).get("require_sha256") is True:
+        rows = conn.execute(
+            """
+            SELECT uri, sha256
+            FROM artifacts
+            WHERE task_id = %s
+              AND uri = ANY(%s)
+            """,
+            (task["id"], artifact_uris),
+        ).fetchall() if artifact_uris else []
+        sha_by_uri = {row["uri"]: row["sha256"] for row in rows}
+        missing_sha = [uri for uri in artifact_uris if not sha_by_uri.get(uri)]
+        if missing_sha:
+            reasons.append("missing artifact sha256: " + ", ".join(missing_sha))
+
+    return reasons
 
 
 def _parse_datetime(value: Any) -> datetime | None:
@@ -468,6 +540,17 @@ def _parse_datetime(value: Any) -> datetime | None:
         return parsed
     except ValueError:
         return None
+
+
+def effective_agent_status(row: dict[str, Any], now: datetime | None = None) -> str:
+    """Expose status from heartbeat freshness, not stale stored flags."""
+    heartbeat_at = row.get("last_heartbeat_at")
+    if not heartbeat_at:
+        return "offline"
+    now = now or datetime.now(timezone.utc)
+    if heartbeat_at.tzinfo is None:
+        heartbeat_at = heartbeat_at.replace(tzinfo=timezone.utc)
+    return "online" if now - heartbeat_at <= timedelta(seconds=120) else "offline"
 
 
 def normalize_handoff_payload(
@@ -684,6 +767,7 @@ def poll_task(
 ) -> TaskPollResponse:
     agent = ensure_agent_exists(conn, request.agent_id)
     with conn.transaction():
+        mark_agent_seen(conn, request.agent_id)
         task = conn.execute(
             """
             WITH ready_task AS (
@@ -763,6 +847,7 @@ def heartbeat_task(
 ) -> HeartbeatResponse:
     ensure_agent_exists(conn, request.agent_id)
     with conn.transaction():
+        mark_agent_seen(conn, request.agent_id)
         task = conn.execute(
             """
             UPDATE tasks
@@ -836,6 +921,7 @@ def complete_task(
 ) -> StatusResponse:
     ensure_agent_exists(conn, request.agent_id)
     with conn.transaction():
+        mark_agent_seen(conn, request.agent_id)
         task = conn.execute(
             """
             SELECT *
@@ -862,15 +948,13 @@ def complete_task(
 
         acceptance_result = request.acceptance_result
         summary = request.summary
-        if (
-            acceptance_result == "pass"
-            and completion_requires_artifact(task)
-            and not request.artifact_uris
-        ):
-            acceptance_result = "needs_review"
-            summary = (summary + "\n" if summary else "") + (
-                "Completion rejected by artifact gate: required artifact list is empty."
-            )
+        if acceptance_result == "pass":
+            artifact_errors = validate_completion_artifacts(conn, task, request.artifact_uris)
+            if artifact_errors:
+                acceptance_result = "needs_review"
+                summary = (summary + "\n" if summary else "") + (
+                    "Completion rejected by artifact gate: " + "; ".join(artifact_errors)
+                )
 
         next_status = status_from_acceptance(
             acceptance_result,
@@ -980,6 +1064,7 @@ def fail_task(
         )
 
     with conn.transaction():
+        mark_agent_seen(conn, request.agent_id)
         task = conn.execute(
             """
             SELECT *
@@ -1238,7 +1323,7 @@ def watch_tasks(
 
     artifact_rows = conn.execute(
         """
-        SELECT task_id, uri
+        SELECT task_id, uri, sha256
         FROM artifacts
         WHERE task_id = ANY(%s)
         ORDER BY created_at
@@ -1246,8 +1331,10 @@ def watch_tasks(
         ([row["id"] for row in rows],),
     ).fetchall() if rows else []
     artifacts_by_task: dict[UUID, list[str]] = {}
+    artifact_sha_by_task: dict[UUID, dict[str, str | None]] = {}
     for artifact in artifact_rows:
         artifacts_by_task.setdefault(artifact["task_id"], []).append(artifact["uri"])
+        artifact_sha_by_task.setdefault(artifact["task_id"], {})[artifact["uri"]] = artifact["sha256"]
 
     items: list[TaskWatchItem] = []
     for row in rows:
@@ -1267,14 +1354,27 @@ def watch_tasks(
         reasons: list[str] = []
         if row["status"] == "queued":
             reasons.append("not_leased")
+        if row["status"] == "timeout_silent":
+            reasons.append("timeout_silent")
+        if row["status"].startswith("blocked_"):
+            reasons.append(row["status"])
+        if row["status"] == "failed_retryable":
+            reasons.append("failed_retryable")
         if row["status"] in {"leased", "running"} and row["lease_expires_at"] and row["lease_expires_at"] < now:
             reasons.append("lease_expired")
         if is_overdue:
             reasons.append("overdue")
         if row["status"] == "needs_review":
             reasons.append("needs_review")
-        if completion_requires_artifact(row) and row["status"] in {"done", "needs_review"} and not artifact_uris:
-            reasons.append("missing_artifact")
+        if completion_requires_artifact(row) and row["status"] in {"done", "needs_review"}:
+            required_paths = required_artifact_paths(row)
+            missing_paths = [path for path in required_paths if path not in set(artifact_uris)]
+            if missing_paths:
+                reasons.append("missing_artifact")
+            if artifact_policy(row).get("require_sha256") is True:
+                sha_by_uri = artifact_sha_by_task.get(row["id"], {})
+                if any(not sha_by_uri.get(uri) for uri in artifact_uris):
+                    reasons.append("missing_artifact_sha")
 
         items.append(
             TaskWatchItem(
@@ -1368,6 +1468,35 @@ def register_task_artifact(
     return ArtifactCreateResponse(artifact_id=row["id"])
 
 
+@app.post("/tasks/{task_id}/resume-dag")
+def resume_dag_endpoint(
+    task_id: UUID,
+    conn: psycopg.Connection = Depends(db_connection),
+) -> dict[str, Any]:
+    """L7 DAG checkpoint resume.
+
+    Re-queues all stuck child tasks (timeout_silent / blocked_* / failed_retryable)
+    that belong to the given parent task. Already-done tasks are skipped.
+    Useful after an agent crash or orchestrator restart to continue a decomposed DAG.
+    """
+    from orchestrator.checkpoint import resume_dag
+    if not conn.execute("SELECT id FROM tasks WHERE id = %s", (task_id,)).fetchone():
+        raise HTTPException(status_code=status.HTTP_404_NOT_FOUND, detail="Task not found.")
+    return resume_dag(str(task_id), conn)
+
+
+@app.get("/tasks/{task_id}/dag-status")
+def dag_status_endpoint(
+    task_id: UUID,
+    conn: psycopg.Connection = Depends(db_connection),
+) -> dict[str, Any]:
+    """Return status summary of all child tasks for a parent DAG task."""
+    from orchestrator.checkpoint import get_dag_status
+    if not conn.execute("SELECT id FROM tasks WHERE id = %s", (task_id,)).fetchone():
+        raise HTTPException(status_code=status.HTTP_404_NOT_FOUND, detail="Task not found.")
+    return get_dag_status(str(task_id), conn)
+
+
 @app.patch("/tasks/{task_id}", response_model=TaskResponse)
 def patch_task(
     task_id: UUID,
@@ -1427,6 +1556,119 @@ def patch_task(
             (task_id, Jsonb({"updated_fields": sorted(updates.keys())})),
         )
     return TaskResponse(**row)
+
+
+@app.post("/tasks/{task_id}/accept", response_model=StatusResponse)
+def accept_task(
+    task_id: UUID,
+    request: AcceptTaskRequest,
+    conn: psycopg.Connection = Depends(db_connection),
+) -> StatusResponse:
+    """Leader-side completion closeout for artifact-backed deliveries.
+
+    This is deliberately stricter than a raw status patch: the task can only be
+    accepted when its required artifact paths and sha policy are satisfied.
+    """
+    with conn.transaction():
+        task = conn.execute(
+            "SELECT * FROM tasks WHERE id = %s FOR UPDATE",
+            (task_id,),
+        ).fetchone()
+        if not task:
+            raise HTTPException(status_code=status.HTTP_404_NOT_FOUND, detail="Task not found.")
+        if task["status"] == "done":
+            return StatusResponse(status="done")
+        if task["status"] in {"cancelled", "failed_final"}:
+            raise HTTPException(
+                status_code=status.HTTP_409_CONFLICT,
+                detail=f"Cannot accept terminal task status={task['status']}.",
+            )
+
+        artifact_rows = conn.execute(
+            """
+            SELECT uri
+            FROM artifacts
+            WHERE task_id = %s
+            ORDER BY created_at
+            """,
+            (task_id,),
+        ).fetchall()
+        artifact_uris = [row["uri"] for row in artifact_rows]
+        artifact_errors = validate_completion_artifacts(conn, task, artifact_uris)
+        if artifact_errors:
+            raise HTTPException(
+                status_code=status.HTTP_409_CONFLICT,
+                detail="Artifact gate failed: " + "; ".join(artifact_errors),
+            )
+
+        attempt = conn.execute(
+            """
+            SELECT id
+            FROM task_attempts
+            WHERE task_id = %s
+            ORDER BY attempt_no DESC, created_at DESC
+            LIMIT 1
+            """,
+            (task_id,),
+        ).fetchone()
+        if attempt:
+            conn.execute(
+                """
+                UPDATE task_attempts
+                SET status = 'done',
+                    finished_at = COALESCE(finished_at, now()),
+                    summary = COALESCE(NULLIF(%s, ''), summary),
+                    error_type = NULL,
+                    error_message = NULL,
+                    updated_at = now(),
+                    metadata = metadata || %s::jsonb
+                WHERE id = %s
+                """,
+                (
+                    request.summary,
+                    Jsonb(
+                        {
+                            "accepted_by": request.accepted_by,
+                            "leader_accept": True,
+                            "artifact_uris": artifact_uris,
+                        }
+                    ),
+                    attempt["id"],
+                ),
+            )
+
+        conn.execute(
+            """
+            UPDATE tasks
+            SET status = 'done',
+                lease_owner = NULL,
+                lease_expires_at = NULL,
+                blocked_until = NULL,
+                finished_at = now(),
+                updated_at = now()
+            WHERE id = %s
+            """,
+            (task_id,),
+        )
+        conn.execute(
+            """
+            INSERT INTO events (task_id, attempt_id, event_type, message, level, payload)
+            VALUES (%s, %s, 'task.accepted', %s, 'info', %s)
+            """,
+            (
+                task_id,
+                attempt["id"] if attempt else None,
+                "Task accepted by leader after artifact gate verification.",
+                Jsonb(
+                    {
+                        "accepted_by": request.accepted_by,
+                        "summary": request.summary,
+                        "artifact_uris": artifact_uris,
+                    }
+                ),
+            ),
+        )
+    return StatusResponse(status="done")
 
 
 @app.get("/tasks", response_model=list[TaskResponse])
@@ -1521,7 +1763,7 @@ def reset_task(
     task_id: UUID,
     conn: psycopg.Connection = Depends(db_connection),
 ) -> StatusResponse:
-    """Force a failed_retryable task back to queued (bypasses backoff)."""
+    """Force a stalled/retryable task back to queued (bypasses backoff)."""
     with conn.transaction():
         task = conn.execute(
             "SELECT * FROM tasks WHERE id = %s FOR UPDATE",
@@ -1529,15 +1771,27 @@ def reset_task(
         ).fetchone()
         if not task:
             raise HTTPException(status_code=status.HTTP_404_NOT_FOUND, detail="Task not found.")
-        if task["status"] != "failed_retryable":
+        resettable_statuses = {
+            "failed_retryable",
+            "timeout_silent",
+            "blocked_dependency",
+            "blocked_env",
+        }
+        if task["status"] not in resettable_statuses:
             raise HTTPException(
                 status_code=status.HTTP_409_CONFLICT,
-                detail=f"Task status is '{task['status']}', expected 'failed_retryable'.",
+                detail=(
+                    f"Task status is '{task['status']}', expected one of "
+                    f"{sorted(resettable_statuses)}."
+                ),
             )
         conn.execute(
             """
             UPDATE tasks
             SET status = 'queued',
+                lease_owner = NULL,
+                lease_expires_at = NULL,
+                blocked_until = NULL,
                 updated_at = now()
             WHERE id = %s
             """,
@@ -1560,13 +1814,15 @@ def list_agents(
     rows = conn.execute(
         "SELECT * FROM agents ORDER BY last_heartbeat_at DESC NULLS LAST LIMIT 100"
     ).fetchall()
+    now = datetime.now(timezone.utc)
     return [
         {
             "id": str(r["id"]),
             "name": r["name"],
             "agent_type": r["agent_type"],
             "host_id": r["host_id"],
-            "status": r["status"],
+            "status": effective_agent_status(r, now),
+            "stored_status": r["status"],
             "os": r["os"],
             "shell": r["shell"],
             "last_heartbeat_at": r["last_heartbeat_at"].isoformat() if r["last_heartbeat_at"] else None,
@@ -1604,12 +1860,83 @@ def mark_agent_offline(
     by zeroing last_heartbeat — scanner and routing see it as offline within one cycle."""
     epoch = datetime(1970, 1, 1, tzinfo=timezone.utc)
     conn.execute(
-        "UPDATE agents SET last_heartbeat = %s WHERE id = %s",
+        "UPDATE agents SET status = 'offline', last_heartbeat_at = %s, updated_at = now() WHERE id = %s",
         (epoch, agent_id),
     )
     conn.commit()
-    return StatusResponse(ok=True, message="agent marked offline")
+    return StatusResponse(status="offline")
 
+
+@app.post("/agents/{agent_id}/wake", response_model=WakeResponse)
+async def wake_agent(
+    agent_id: UUID,
+    conn: psycopg.Connection = Depends(db_connection),
+) -> WakeResponse:
+    """SSH into the machine hosting this agent and run its wake_cmd to restart the agent service.
+    Requires the machine to be registered in the machines table with always_on=true and a wake_cmd."""
+    agent = conn.execute("SELECT id, host_id FROM agents WHERE id = %s", (agent_id,)).fetchone()
+    if not agent:
+        raise HTTPException(status_code=status.HTTP_404_NOT_FOUND, detail="Agent not found.")
+
+    host_id = agent["host_id"]
+    machine = conn.execute(
+        """
+        SELECT name, ssh_host, ssh_port, ssh_user, ssh_key_path, wake_cmd
+        FROM machines
+        WHERE name = %s AND always_on = true AND wake_cmd IS NOT NULL
+        """,
+        (host_id,),
+    ).fetchone()
+
+    if not machine:
+        raise HTTPException(
+            status_code=status.HTTP_422_UNPROCESSABLE_ENTITY,
+            detail=f"No wake-capable machine found for host_id '{host_id}'. "
+                   "Register machine with always_on=true and wake_cmd first.",
+        )
+
+    ssh_args = [
+        "ssh",
+        "-o", "StrictHostKeyChecking=no",
+        "-o", "ConnectTimeout=10",
+        "-p", str(machine["ssh_port"] or 22),
+    ]
+    if machine["ssh_key_path"]:
+        ssh_args += ["-i", machine["ssh_key_path"]]
+    ssh_args += [f"{machine['ssh_user'] or 'root'}@{machine['ssh_host']}", machine["wake_cmd"]]
+
+    try:
+        proc = await asyncio.create_subprocess_exec(
+            *ssh_args,
+            stdout=asyncio.subprocess.PIPE,
+            stderr=asyncio.subprocess.PIPE,
+        )
+        _, stderr = await asyncio.wait_for(proc.communicate(), timeout=15.0)
+
+        if proc.returncode != 0:
+            return WakeResponse(
+                agent_id=str(agent_id),
+                machine=machine["name"],
+                triggered=False,
+                message=f"SSH command exited {proc.returncode}: {stderr.decode().strip()[:200]}",
+            )
+
+        return WakeResponse(
+            agent_id=str(agent_id),
+            machine=machine["name"],
+            triggered=True,
+            message="Wake command executed. Agent should reconnect within ~30s.",
+        )
+    except asyncio.TimeoutError:
+        return WakeResponse(
+            agent_id=str(agent_id),
+            machine=machine["name"],
+            triggered=False,
+            message="SSH timed out after 15s.",
+        )
+    except Exception as exc:
+        raise HTTPException(status_code=status.HTTP_500_INTERNAL_SERVER_ERROR,
+                            detail=f"Wake failed: {exc}") from exc
 
 
 @app.get("/agents/{agent_id}")
@@ -1625,7 +1952,8 @@ def get_agent(
         "name": row["name"],
         "agent_type": row["agent_type"],
         "host_id": row["host_id"],
-        "status": row["status"],
+        "status": effective_agent_status(row),
+        "stored_status": row["status"],
         "os": row["os"],
         "shell": row["shell"],
         "python_version": row["python_version"],
