@@ -42,7 +42,8 @@ def assign_agent(task_type: str) -> str:
     Walk every agent entry; the first whose `allowed_task_types` includes
     *task_type* AND that is currently active wins.
 
-    Returns `"codewhile"` as the universal fallback when no policy matches.
+    Falls back to `"claude_code"` for coding/review tasks when no policy matches,
+    and `"codewhile"` as the universal fallback for everything else.
     """
     now = datetime.now(timezone.utc)
     agents = _policy.get("agents", {})
@@ -75,6 +76,12 @@ def assign_agent(task_type: str) -> str:
         if task_type in allowed:
             logger.debug("routing %s → %s", task_type, agent_name)
             return agent_name
+
+    # Smart fallback: coding/review tasks go to claude_code by default
+    coding_types = {"coding", "review", "implementation", "fix", "feature"}
+    if task_type.lower() in coding_types:
+        logger.debug("routing %s → claude_code (default fallback for coding tasks)", task_type)
+        return "claude_code"
 
     # universal fallback
     logger.debug("routing %s → codewhile (fallback)", task_type)
