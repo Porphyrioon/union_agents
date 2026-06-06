@@ -692,6 +692,54 @@ def health() -> HealthResponse:
     )
 
 
+@app.get("/tasks/stats")
+def task_stats(conn: psycopg.Connection = Depends(db_connection)) -> dict:
+    """Return task counts by status and a failed_final breakdown by task_type."""
+    by_status = {
+        row["status"]: row["cnt"]
+        for row in conn.execute(
+            "SELECT status, count(*) AS cnt FROM tasks GROUP BY status ORDER BY cnt DESC"
+        ).fetchall()
+    }
+    failed_by_type = {
+        row["task_type"]: row["cnt"]
+        for row in conn.execute(
+            """
+            SELECT task_type, count(*) AS cnt
+            FROM tasks
+            WHERE status = 'failed_final'
+            GROUP BY task_type
+            ORDER BY cnt DESC
+            LIMIT 20
+            """
+        ).fetchall()
+    }
+    needs_review_oldest = conn.execute(
+        """
+        SELECT id, title, updated_at
+        FROM tasks
+        WHERE status = 'needs_review'
+        ORDER BY updated_at
+        LIMIT 5
+        """
+    ).fetchall()
+    return {
+        "by_status": by_status,
+        "failed_final_by_type": failed_by_type,
+        "needs_review_oldest": [
+            {
+                "id": str(r["id"]),
+                "title": r["title"],
+                "stuck_hours": round(
+                    (datetime.now(timezone.utc) - r["updated_at"]).total_seconds() / 3600, 1
+                ),
+            }
+            for r in needs_review_oldest
+        ],
+        "total": sum(by_status.values()),
+    }
+
+
 @app.post("/agents/register", response_model=AgentRegisterResponse)
 def register_agent(
     request: AgentRegisterRequest,
@@ -1063,7 +1111,7 @@ def complete_task(
                 tags=[str(task.get("task_type", "general"))],
             )
         except Exception:
-            pass  # RAG 沉淀失败不影响主流程
+            logger.error("iron_law: RAG sedimentation failed for task %s", task_id, exc_info=True)
     return StatusResponse(status=next_status)
 
 
