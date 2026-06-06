@@ -1,5 +1,6 @@
 import * as fs from 'fs';
 import * as path from 'path';
+import { execSync } from 'child_process';
 import { AgentConfig } from './config';
 import { OrchestratorApi, Task } from './api';
 import { DeepSeekClient, Message, parseFinish, parseBlock } from './deepseek';
@@ -67,7 +68,7 @@ blocked_until: <ISO8601 timestamp, ONLY for blocked_rate_limit>
 - All file operations MUST stay within the workspace directory.
 - Destructive operations (rm -rf, git push --force, DROP TABLE) are forbidden.
 - Do NOT ask the user questions — this is a headless execution.
-- Use ${cfg.model}. Quality over speed.
+- Use ${cfg.model || 'deepseek-chat'}. Quality over speed.
 - Start by exploring the workspace with list_dir and read_file before making changes.${stageBlock}${skillBlock}`;
 }
 
@@ -88,12 +89,16 @@ function initWorkspace(task: Task, workspacePath: string, artifactsPath: string)
   } else if (mode === 'git-clone') {
     const url = context['url'] as string | undefined;
     if (url) {
-      // eslint-***REMOVED***-next-line @typescript-eslint/no-var-requires
-      const { execSync } = require('child_process') as typeof import('child_process');
       execSync(`git clone "${url}" "${workspacePath}"`, { timeout: 120_000, stdio: 'pipe' });
     }
+  } else if (mode === 'git-worktree') {
+    // git-worktree: workspace dir is pre-populated by the caller;
+    // just verify it exists and is a git repository.
+    const gitDir = path.join(workspacePath, '.git');
+    if (!fs.existsSync(gitDir)) {
+      throw new Error(`git-worktree mode: workspace ${workspacePath} is not a git repository`);
+    }
   }
-  // git-worktree: managed externally per task; workspace dir already set up
 }
 
 function artifactUriFromPath(workspacePath: string, artifactPath: string): string {
