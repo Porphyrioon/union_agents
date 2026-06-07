@@ -147,7 +147,7 @@ async function codexAgentSession(task, agentId, cfg, api) {
         const summary = fs.existsSync(outputPath)
             ? fs.readFileSync(outputPath, 'utf-8').trim()
             : (result.stdout.trim() || 'Codex task completed.');
-        const executor = new toolexec_1.ToolExecutor(workspacePath, task.id, cfg.orchestratorUrl, log);
+        const executor = new toolexec_1.ToolExecutor(cfg.workspaceRoot, task.id, cfg.orchestratorUrl, log);
         const acceptanceResult = await (0, acceptance_1.runAcceptanceCheck)(task.acceptance_check, workspacePath, executor, log);
         await api.complete(task.id, agentId, summary.slice(0, 8000), [outputPath], acceptanceResult);
         log.info('done task_id=%s', task.id);
