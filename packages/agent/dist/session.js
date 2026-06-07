@@ -36,6 +36,7 @@ Object.defineProperty(exports, "__esModule", { value: true });
 exports.agentSession = agentSession;
 const fs = __importStar(require("fs"));
 const path = __importStar(require("path"));
+const child_process_1 = require("child_process");
 const deepseek_1 = require("./deepseek");
 const toolexec_1 = require("./toolexec");
 const security_1 = require("./security");
@@ -96,7 +97,7 @@ blocked_until: <ISO8601 timestamp, ONLY for blocked_rate_limit>
 - All file operations MUST stay within the workspace directory.
 - Destructive operations (rm -rf, git push --force, DROP TABLE) are forbidden.
 - Do NOT ask the user questions — this is a headless execution.
-- Use ${cfg.model}. Quality over speed.
+- Use ${cfg.model || 'deepseek-chat'}. Quality over speed.
 - Start by exploring the workspace with list_dir and read_file before making changes.${stageBlock}${skillBlock}`;
 }
 function initWorkspace(task, workspacePath, artifactsPath) {
@@ -115,12 +116,17 @@ function initWorkspace(task, workspacePath, artifactsPath) {
     else if (mode === 'git-clone') {
         const url = context['url'];
         if (url) {
-            // eslint-disable-next-line @typescript-eslint/no-var-requires
-            const { execSync } = require('child_process');
-            execSync(`git clone "${url}" "${workspacePath}"`, { timeout: 120_000, stdio: 'pipe' });
+            (0, child_process_1.execSync)(`git clone "${url}" "${workspacePath}"`, { timeout: 120_000, stdio: 'pipe' });
         }
     }
-    // git-worktree: managed externally per task; workspace dir already set up
+    else if (mode === 'git-worktree') {
+        // git-worktree: workspace dir is pre-populated by the caller;
+        // just verify it exists and is a git repository.
+        const gitDir = path.join(workspacePath, '.git');
+        if (!fs.existsSync(gitDir)) {
+            throw new Error(`git-worktree mode: workspace ${workspacePath} is not a git repository`);
+        }
+    }
 }
 function artifactUriFromPath(workspacePath, artifactPath) {
     if (/^[a-z]+:\/\//i.test(artifactPath))
@@ -194,7 +200,7 @@ async function agentSession(task, agentId, cfg, api, stage) {
         return;
     }
     const hb = startHeartbeat(api, task.id, agentId, cfg.heartbeatInterval);
-    const executor = new toolexec_1.ToolExecutor(workspacePath, task.id, cfg.orchestratorUrl, log);
+    const executor = new toolexec_1.ToolExecutor(cfg.workspaceRoot, task.id, cfg.orchestratorUrl, log);
     const client = new deepseek_1.DeepSeekClient(cfg);
     const messages = [
         { role: 'system', content: buildSystemPrompt(task, workspacePath, cfg, stage) },

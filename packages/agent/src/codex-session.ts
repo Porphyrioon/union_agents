@@ -147,7 +147,7 @@ export async function codexAgentSession(
       ? fs.readFileSync(outputPath, 'utf-8').trim()
       : (result.stdout.trim() || 'Codex task completed.');
 
-    const executor = new ToolExecutor(workspacePath, task.id, cfg.orchestratorUrl, log);
+    const executor = new ToolExecutor(cfg.workspaceRoot, task.id, cfg.orchestratorUrl, log);
     const acceptanceResult = await runAcceptanceCheck(
       task.acceptance_check as AcceptanceCheck | null,
       workspacePath,

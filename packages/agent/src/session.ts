@@ -185,7 +185,7 @@ export async function agentSession(
   }
 
   const hb       = startHeartbeat(api, task.id, agentId, cfg.heartbeatInterval);
-  const executor = new ToolExecutor(workspacePath, task.id, cfg.orchestratorUrl, log);
+  const executor = new ToolExecutor(cfg.workspaceRoot, task.id, cfg.orchestratorUrl, log);
   const client   = new DeepSeekClient(cfg);
 
   const messages: Message[] = [
