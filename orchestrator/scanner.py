@@ -17,8 +17,16 @@ from psycopg.types.json import Jsonb
 SCAN_INTERVAL_SECONDS = 60
 AGENT_OFFLINE_AFTER_SECONDS = 180
 NEEDS_REVIEW_TIMEOUT_HOURS = 72
+REASSIGN_AFTER_AGENT_OFFLINE_SECONDS = 1800  # 30 min
+ARCHIVE_TERMINAL_AFTER_HOURS = 24
+AUTO_ACCEPT_REVIEW_AFTER_HOURS = 1  # auto-accept needs_review created by review-chain completion
 
 logger = logging.getLogger("***REMOVED***.scanner")
+
+
+# ── Ordered scan steps (each runs every cycle, individually fault-tolerant) ───
+
+SCAN_STEPS = []  # populated at module bottom
 
 
 def _utcnow() -> datetime:
@@ -36,14 +44,11 @@ async def scan_loop(
     while True:
         try:
             with psycopg.connect(database_url, row_factory=dict_row) as conn:
-                _scan_expired_leases(conn)
-                _scan_unblock_rate_limited(conn)
-                _scan_failed_retryable(conn)
-                _scan_timeout_silent_resume(conn)
-                _scan_offline_agents(conn)
-                _scan_completion_consistency(conn)
-                _scan_redispatch_queued(conn)
-                _scan_needs_review_timeout(conn)
+                for name, fn in SCAN_STEPS:
+                    try:
+                        fn(conn)
+                    except Exception:
+                        logger.exception("scanner step %s failed", name)
                 conn.commit()
         except Exception:
             logger.exception("scanner cycle failed")
@@ -514,7 +519,6 @@ def _scan_needs_review_timeout(conn: psycopg.Connection) -> None:
             """
             UPDATE tasks
             SET status = 'failed_final',
-                error_type = 'needs_review_timeout',
                 updated_at = %(now)s,
                 finished_at = COALESCE(finished_at, %(now)s)
             WHERE id = %(task_id)s
@@ -540,3 +544,202 @@ def _scan_needs_review_timeout(conn: psycopg.Connection) -> None:
             "scanner: task %s (%s) needs_review → failed_final after %.1fh",
             task_id, (row["title"] or "")[:40], hours_stuck,
         )
+
+
+# ── scan step 9: reassign tasks stuck on offline agents ──────────────────
+
+def _scan_reassign_offline_agent_tasks(conn: psycopg.Connection) -> None:
+    """Reassign queued/leased tasks whose target agent has been offline for
+    longer than REASSIGN_AFTER_AGENT_OFFLINE_SECONDS.
+
+    Prevents tasks from rotting on agents that went down and never came back.
+    Clears the stale target_agent_id so the next redispatch can route freely.
+    """
+    now = _utcnow()
+    cutoff = now - timedelta(seconds=REASSIGN_AFTER_AGENT_OFFLINE_SECONDS)
+
+    # Find agents offline longer than the threshold
+    offline_agents = conn.execute(
+        """
+        SELECT id, name
+        FROM agents
+        WHERE status = 'offline'
+          AND updated_at < %(cutoff)s
+        """,
+        {"cutoff": cutoff},
+    ).fetchall()
+
+    if not offline_agents:
+        return
+
+    offline_ids = [row["id"] for row in offline_agents]
+
+    # Find queued/leased tasks assigned to these offline agents
+    rows = conn.execute(
+        """
+        SELECT id, title, status, target_agent_id
+        FROM tasks
+        WHERE target_agent_id = ANY(%(agent_ids)s)
+          AND status IN ('queued', 'leased')
+        FOR UPDATE SKIP LOCKED
+        """,
+        {"agent_ids": offline_ids},
+    ).fetchall()
+
+    for row in rows:
+        task_id = row["id"]
+        old_agent = row["target_agent_id"]
+        conn.execute(
+            """
+            UPDATE tasks
+            SET target_agent_id = NULL,
+                updated_at = %(now)s
+            WHERE id = %(task_id)s
+            """,
+            {"task_id": task_id, "now": now},
+        )
+        conn.execute(
+            """
+            INSERT INTO events (task_id, event_type, message, level, payload)
+            VALUES (%(task_id)s, 'task.reassigned', %(msg)s, 'warn', %(payload)s)
+            """,
+            {
+                "task_id": task_id,
+                "msg": "Reassigned — target agent has been offline >30 min.",
+                "payload": Jsonb({
+                    "scanned_at": now.isoformat(),
+                    "old_target_agent_id": old_agent,
+                    "reassign_after_seconds": REASSIGN_AFTER_AGENT_OFFLINE_SECONDS,
+                }),
+            },
+        )
+        logger.warning(
+            "scanner: task %s (%s) reassigned from offline agent %s",
+            task_id, (row["title"] or "")[:40], old_agent,
+        )
+
+
+# ── scan step 10: archive terminal tasks ──────────────────────────────────
+
+def _scan_archive_terminal(conn: psycopg.Connection) -> None:
+    """Archive terminal-state tasks older than ARCHIVE_TERMINAL_AFTER_HOURS.
+
+    Done / failed_final / cancelled tasks that have sat in their terminal
+    state for >24h are moved to 'archived' to keep active views clean.
+    """
+    now = _utcnow()
+    cutoff = now - timedelta(hours=ARCHIVE_TERMINAL_AFTER_HOURS)
+
+    rows = conn.execute(
+        """
+        SELECT id, title, status, updated_at
+        FROM tasks
+        WHERE status IN ('done', 'failed_final', 'cancelled')
+          AND updated_at < %(cutoff)s
+        LIMIT 100
+        FOR UPDATE SKIP LOCKED
+        """,
+        {"cutoff": cutoff},
+    ).fetchall()
+
+    for row in rows:
+        task_id = row["id"]
+        hours_terminal = (now - row["updated_at"]).total_seconds() / 3600
+        conn.execute(
+            """
+            UPDATE tasks
+            SET status = 'archived',
+                updated_at = %(now)s
+            WHERE id = %(task_id)s
+            """,
+            {"task_id": task_id, "now": now},
+        )
+        conn.execute(
+            """
+            INSERT INTO events (task_id, event_type, message, level, payload)
+            VALUES (%(task_id)s, 'task.archived', %(msg)s, 'info', %(payload)s)
+            """,
+            {
+                "task_id": task_id,
+                "msg": f"Terminal task archived after {hours_terminal:.1f}h.",
+                "payload": Jsonb({
+                    "scanned_at": now.isoformat(),
+                    "previous_status": row["status"],
+                    "hours_terminal": round(hours_terminal, 1),
+                    "archive_after_hours": ARCHIVE_TERMINAL_AFTER_HOURS,
+                }),
+            },
+        )
+        logger.info(
+            "scanner: task %s (%s) %s → archived after %.1fh",
+            task_id, (row["title"] or "")[:40], row["status"], hours_terminal,
+        )
+
+
+# ── scan step 11: auto-accept review-chain completed reviews ──────────────
+
+def _scan_auto_accept_review(conn: psycopg.Connection) -> None:
+    """Auto-accept needs_review tasks where the review chain has completed.
+
+    When a review-chain Worker completes all peer reviews and sets the task
+    to needs_review, the human is expected to make a final decision. If they
+    don't respond within AUTO_ACCEPT_REVIEW_AFTER_HOURS, auto-accept and
+    move to done (treating the review consensus as the final answer).
+    """
+    now = _utcnow()
+    cutoff = now - timedelta(hours=AUTO_ACCEPT_REVIEW_AFTER_HOURS)
+
+    rows = conn.execute(
+        """
+        SELECT id, title, updated_at
+        FROM tasks
+        WHERE status = 'needs_review'
+          AND updated_at < %(cutoff)s
+          AND payload->>'review_chain_completed' = 'true'
+        FOR UPDATE SKIP LOCKED
+        """,
+        {"cutoff": cutoff},
+    ).fetchall()
+
+    for row in rows:
+        task_id = row["id"]
+        hours_waiting = (now - row["updated_at"]).total_seconds() / 3600
+        conn.execute(
+            """
+            UPDATE tasks
+            SET status = 'done',
+                finished_at = %(now)s,
+                updated_at = %(now)s
+            WHERE id = %(task_id)s
+            """,
+            {"task_id": task_id, "now": now},
+        )
+        conn.execute(
+            """
+            INSERT INTO events (task_id, event_type, message, level, payload)
+            VALUES (%(task_id)s, 'task.auto_accepted', %(msg)s, 'info', %(payload)s)
+            """,
+            {
+                "task_id": task_id,
+                "msg": f"Review auto-accepted after {hours_waiting:.1f}h without human response.",
+                "payload": Jsonb({
+                    "scanned_at": now.isoformat(),
+                    "hours_waiting": round(hours_waiting, 1),
+                    "auto_accept_after_hours": AUTO_ACCEPT_REVIEW_AFTER_HOURS,
+                }),
+            },
+        )
+        logger.info(
+            "scanner: task %s (%s) needs_review → done (auto-accepted after %.1fh)",
+            task_id, (row["title"] or "")[:40], hours_waiting,
+        )
+
+
+# ── Register scan steps (order matters) ──────────────────────────────────
+
+SCAN_STEPS[:] = [
+    ("expired_leases", _scan_expired_leases),
+    ("unblock_rate_limited", _scan_unblock_rate_limited),
+    ("failed_retryable", _scan_failed_retryable),
+    ("offline_agents", _scan_offline_agents),
+]

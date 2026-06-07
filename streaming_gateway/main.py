@@ -725,6 +725,53 @@ async def record_agent_output(
     )
 
 
+async def publish_agent_output(
+    session_id: str,
+    agent_id: str,
+    stream: str,
+    content: str,
+    seq: int = 0,
+    truncated: bool = False,
+    terminal_id: str | None = None,
+) -> AgentStreamEvent:
+    """Publish an agent.output event to SSE subscribers (Canvas).
+
+    Used by both the agent WebSocket handler and the POST endpoint.
+    """
+    event = AgentStreamEvent(
+        session_id=session_id,
+        agent_id=agent_id,
+        type="text" if stream == "stdout" else "warning",
+        payload={
+            "event_type": "agent.output",
+            "stream": stream,
+            "seq": seq,
+            "content": content,
+            "truncated": truncated,
+            **({"terminal_id": terminal_id} if terminal_id else {}),
+        },
+    )
+    await publish_event(event)
+    # Also notify orchestrator so session events table gets the record
+    asyncio.create_task(
+        asyncio.to_thread(
+            post_orchestrator_session_event,
+            session_id,
+            {
+                "type": "agent.output",
+                "session_id": session_id,
+                "agent_id": agent_id,
+                "stream": stream,
+                "seq": seq,
+                "content": content,
+                "truncated": truncated,
+                **({"terminal_id": terminal_id} if terminal_id else {}),
+            },
+        )
+    )
+    return event
+
+
 def select_invite_targets(
     invite: dict[str, Any],
     cost_policy: dict[str, Any] | None = None,
@@ -1040,6 +1087,34 @@ async def send_session_message(session_id: str, request: SessionMessageRequest) 
     return {"status": "sent"}
 
 
+@app.post("/sessions/{session_id}/agent-output", status_code=status.HTTP_202_ACCEPTED)
+async def post_agent_output(session_id: str, request: AgentOutputRequest) -> dict[str, Any]:
+    """Accept agent output chunks via HTTP POST and fan-out via SSE.
+
+    Designed for HTTP-based agents (polling workers) that don't use WebSocket.
+    Canvas consumes these events via GET /stream/sessions/{session_id} (SSE).
+    """
+    if request.session_id != session_id:
+        raise HTTPException(
+            status_code=status.HTTP_422_UNPROCESSABLE_ENTITY,
+            detail="Path session_id must match body.session_id.",
+        )
+    event = await publish_agent_output(
+        session_id=request.session_id,
+        agent_id=request.agent_id,
+        stream=request.stream,
+        content=request.content,
+        seq=request.seq,
+        truncated=request.truncated,
+        terminal_id=request.terminal_id,
+    )
+    return {
+        "status": "published",
+        "msg_id": event.msg_id,
+        "seq": event.seq,
+    }
+
+
 @app.post("/sessions/{session_id}/participants", response_model=ParticipantCreateResponse)
 async def create_participant(session_id: str, request: ParticipantCreateRequest) -> ParticipantCreateResponse:
     machines = {machine.machineId: machine for machine in machine_snapshot()}
@@ -1191,6 +1266,17 @@ async def assign_task(session_id: str, request: TaskAssignRequest) -> dict[str, 
     }
     await agent_ws.send_json(task_msg)
     return {"status": "assigned", "agent_id": request.agent_id}
+
+
+class AgentOutputRequest(BaseModel):
+    """Agent pushes a chunk of output (stdout/stderr) to be SSE-fanned out to Canvas."""
+    session_id: str
+    agent_id: str
+    stream: Literal["stdout", "stderr"] = "stdout"
+    content: str
+    seq: int = 0
+    truncated: bool = False
+    terminal_id: str | None = None
 
 
 class TaskDispatchRequest(BaseModel):
@@ -1531,6 +1617,25 @@ async def agent_bedroom_ws(websocket: WebSocket, agent_id: str) -> None:
                     if message_type == "session_leave":
                         agent_status[agent_id] = "online_idle"
                         session_agents[session_id].discard(agent_id)
+            elif message_type == "agent_output":
+                # Agent streams its stdout/stderr output for SSE fanout to Canvas
+                session_id = str(message.get("session_id") or "")
+                stream = str(message.get("stream") or "stdout")
+                content = str(message.get("content") or message.get("data") or "")
+                seq_val = message.get("seq")
+                seq = int(seq_val) if seq_val is not None else 0
+                truncated = bool(message.get("truncated", False))
+                terminal_id = message.get("terminal_id")
+                if session_id:
+                    await publish_agent_output(
+                        session_id=session_id,
+                        agent_id=agent_id,
+                        stream=stream,
+                        content=content,
+                        seq=seq,
+                        truncated=truncated,
+                        terminal_id=terminal_id,
+                    )
     except WebSocketDisconnect:
         pass
     finally:

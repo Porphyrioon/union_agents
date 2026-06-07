@@ -57,7 +57,7 @@ def fetch_tasks(conn, status_filter: str) -> list[dict]:
             t.finished_at,
             a.summary,
             a.error_message,
-            a.attempt_number
+            a.attempt_no
         FROM tasks t
         JOIN task_attempts a ON a.task_id = t.id
         WHERE t.status IN ({placeholder})
