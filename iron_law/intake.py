@@ -432,6 +432,69 @@ def check_ownership(module_id: str) -> dict[str, Any]:
     return {"owned": False}
 
 
+class EnrichRequest(BaseModel):
+    """ILS 前置增强请求：接收用户的原始消息。"""
+    raw_text: str = Field(min_length=1, description="用户的原始自然语言输入")
+    user_id: str = Field(default="user", description="用户标识")
+    project: str = Field(default="omima", description="项目命名空间")
+
+
+class EnrichResponse(BaseModel):
+    """ILS 前置增强响应：返回增强后的上下文。"""
+    enriched: bool
+    similar_cases: list[dict[str, Any]]
+    ambiguity_flags: list[dict[str, str]]
+    risk_level: str
+    risk_reasons: list[str]
+    hermes_guidance: str
+    processing_ms: float
+
+
+@router.post("/enrich", response_model=EnrichResponse)
+def enrich_user_message(req: EnrichRequest) -> EnrichResponse:
+    """
+    铁律前置增强端点 (ILS v3.0)。
+
+    在 Hermes 解释用户消息之前调用此端点，
+    用用户的原始文本（不是 Hermes 的翻译）做：
+    1. 相似案例召回（RAG）
+    2. 歧义检测（指代词、缺失目标、复合需求）
+    3. 风险评估（高风险操作、历史失败模式）
+    4. 生成 Hermes 行为引导语
+
+    管道原则：此端点只增强，不阻断。
+    即使所有后端服务不可用，也返回 degraded 结果而不抛错。
+    """
+    from iron_law.pre_intake import enrich
+
+    try:
+        packet = enrich(
+            raw_text=req.raw_text,
+            user_id=req.user_id,
+            project=req.project,
+        )
+        return EnrichResponse(
+            enriched=True,
+            similar_cases=packet.similar_cases,
+            ambiguity_flags=packet.ambiguity_flags,
+            risk_level=packet.risk_level,
+            risk_reasons=packet.risk_reasons,
+            hermes_guidance=packet.hermes_guidance,
+            processing_ms=packet.processing_ms,
+        )
+    except Exception as exc:
+        logger.error("enrich failed, returning degraded response: %s", exc)
+        return EnrichResponse(
+            enriched=False,
+            similar_cases=[],
+            ambiguity_flags=[],
+            risk_level="unknown",
+            risk_reasons=[f"enrich failed: {exc}"],
+            hermes_guidance=f"---\n用户消息:\n{req.raw_text}",
+            processing_ms=0,
+        )
+
+
 @router.get("/health")
 def health() -> dict[str, Any]:
     """铁律系统健康检查。"""
