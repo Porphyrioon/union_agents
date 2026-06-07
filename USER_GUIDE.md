@@ -416,9 +416,9 @@ Agent  →   CLI           机器对机器，高效精确
 
 **Omima 就是这个聊天框。** 它不是又一个 Agent CLI，不是又一个 IDE，不是又一个 GUI。它是一个**意图入口**——UnionAgents 的统一语义输入框。你不再「写代码」，你只是在表达意图。Agent 网络通过 CLI 干活，结果回到你的聊天框。
 
-**暗世界才是 Agent 的舞台。** 用户只看到一个聊天框。但在看不见的地方——orchestrator 在调度任务，ILS 在向量化解构意图，RAG 在沉积经验，多个 Agent 在并行执行，boundary 在安全护栏内验证交付。这一切，用户不需要知道，也不需要看见。聊天框是光的入口，暗世界是引擎。
+**暗世界才是 Agent 的舞台。** 用户只看到一个聊天框。但在看不见的地方——orchestrator 在调度任务，ILS 在向量化解构意图，RAG 在沉积经验，多个 Agent 在并行执行，boundary 在安全护栏内验证交付。这一切，用户不需要知道，也不需要看见。
 
-界面形态不重要，重要的是你离「意图→结果」有多近。
+**暗世界，才是真正实现的产品形态。** 聊天框只是最薄的一层皮。真正的产品不是界面——是 orchestrator 的调度引擎、ILS 的意图解构、RAG 的经验沉淀、多 Agent 的并行协作、boundary 的安全护栏。UI 是 implementation detail，暗世界是 product。Omima 不是一个聊天框产品，Omima 是一个暗世界产品。
 
 ```
 vibe coding 时代           Omima 时代
