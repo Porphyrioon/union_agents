@@ -418,7 +418,7 @@ Agent  →   CLI           机器对机器，高效精确
 
 **暗世界才是 Agent 的舞台。** 用户只看到一个聊天框。但在看不见的地方——orchestrator 在调度任务，ILS 在向量化解构意图，RAG 在沉积经验，多个 Agent 在并行执行，boundary 在安全护栏内验证交付。这一切，用户不需要知道，也不需要看见。
 
-**暗世界，才是真正实现的产品形态。** 聊天框只是最薄的一层皮。真正的产品不是界面——是 orchestrator 的调度引擎、ILS 的意图解构、RAG 的经验沉淀、多 Agent 的并行协作、boundary 的安全护栏。UI 是 implementation detail，暗世界是 product。Omima 不是一个聊天框产品，Omima 是一个暗世界产品。
+**暗世界，才是真正实现的产品形态。** 手机、聊天框、电脑、IDE、GUI——这些都是**表世界**。表世界是皮，暗世界是引擎。真正的产品不是界面——是 orchestrator 的调度引擎、ILS 的意图解构、RAG 的经验沉淀、多 Agent 的并行协作、boundary 的安全护栏。表世界只负责呈现，功能全在暗世界。Omima 是一个暗世界产品。
 
 ```
 vibe coding 时代           Omima 时代
