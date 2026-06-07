@@ -1,0 +1,28 @@
+[Unit]
+Description=UnionAgents Go Orchestrator
+After=network.target postgresql.service
+Requires=postgresql.service
+
+[Service]
+Type=simple
+User=***REMOVED***
+Group=***REMOVED***
+WorkingDirectory=/opt/***REMOVED***-go
+EnvironmentFile=/opt/***REMOVED***-go/.env
+ExecStart=/opt/***REMOVED***-go/bin/orchestrator
+Restart=always
+RestartSec=5
+StandardOutput=journal
+StandardError=journal
+SyslogIdentifier=ua-orchestrator
+
+# Security hardening
+NoNewPrivileges=yes
+PrivateTmp=yes
+ProtectSystem=strict
+ProtectHome=yes
+ReadWritePaths=/opt/***REMOVED***-go
+ReadOnlyPaths=/
+
+[Install]
+WantedBy=multi-user.target

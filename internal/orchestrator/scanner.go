@@ -1,0 +1,728 @@
+package orchestrator
+
+import (
+	"context"
+	"encoding/json"
+	"fmt"
+	"log"
+	"math"
+	"time"
+
+	"github.com/jackc/pgx/v5/pgxpool"
+)
+
+const (
+	ScanIntervalSeconds            = 60
+	AgentOfflineAfterSeconds       = 180
+	AgentDegradedAfterSeconds      = 60
+	NeedsReviewTimeoutHours        = 72
+	ReassignAfterAgentOfflineSeconds = 1800
+	ArchiveTerminalAfterHours      = 24
+	AutoAcceptReviewAfterHours     = 1
+	StuckQueuedAlertMinutes        = 30
+	ExhaustedGraceMinutes          = 5
+)
+
+// ScanStep is a named scan function.
+type ScanStep struct {
+	Name string
+	Fn   func(ctx context.Context, pool *pgxpool.Pool)
+}
+
+// ScanSteps is the ordered list of all scanner operations.
+var ScanSteps = []ScanStep{
+	{"expired_leases", scanExpiredLeases},
+	{"unblock_rate_limited", scanUnblockRateLimited},
+	{"failed_retryable", scanFailedRetryable},
+	{"offline_agents", scanOfflineAgents},
+	{"degraded_agents", scanDegradedAgents},
+	{"completion_consistency", scanCompletionConsistency},
+	{"timeout_silent_resume", scanTimeoutSilentResume},
+	{"redispatch_queued", scanRedispatchQueued},
+	{"needs_review_timeout", scanNeedsReviewTimeout},
+	{"reassign_offline_agent_tasks", scanReassignOfflineAgentTasks},
+	{"archive_terminal", scanArchiveTerminal},
+	{"auto_accept_review", scanAutoAcceptReview},
+	{"stuck_tasks", scanStuckTasks},
+}
+
+// RunScanLoop runs all scan steps in order every ScanIntervalSeconds.
+func RunScanLoop(ctx context.Context, pool *pgxpool.Pool) {
+	ticker := time.NewTicker(ScanIntervalSeconds * time.Second)
+	defer ticker.Stop()
+
+	for {
+		select {
+		case <-ctx.Done():
+			return
+		case <-ticker.C:
+			runScanCycle(ctx, pool)
+		}
+	}
+}
+
+func runScanCycle(ctx context.Context, pool *pgxpool.Pool) {
+	for _, step := range ScanSteps {
+		func() {
+			defer func() {
+				if r := recover(); r != nil {
+					log.Printf("scanner step %s panicked: %v", step.Name, r)
+				}
+			}()
+			step.Fn(ctx, pool)
+		}()
+	}
+}
+
+// ── step 1: expired leases → timeout_silent ──────────────────────────
+
+func scanExpiredLeases(ctx context.Context, pool *pgxpool.Pool) {
+	now := time.Now().UTC()
+	rows, err := pool.Query(ctx,
+		`SELECT id FROM tasks
+		 WHERE status IN ('leased', 'running')
+		   AND lease_expires_at < $1
+		 FOR UPDATE SKIP LOCKED`, now)
+	if err != nil {
+		log.Printf("scanner expired_leases query: %v", err)
+		return
+	}
+	defer rows.Close()
+
+	var taskIDs []string
+	for rows.Next() {
+		var id string
+		if err := rows.Scan(&id); err != nil {
+			log.Printf("scanner expired_leases scan: %v", err)
+			continue
+		}
+		taskIDs = append(taskIDs, id)
+	}
+
+	for _, taskID := range taskIDs {
+		if _, err := pool.Exec(ctx,
+			`UPDATE tasks SET status = 'timeout_silent', lease_owner = NULL,
+			 lease_expires_at = NULL, updated_at = $1 WHERE id = $2`,
+			now, taskID); err != nil {
+			log.Printf("scanner expired_leases update task %s: %v", taskID, err)
+			continue
+		}
+		if _, err := pool.Exec(ctx,
+			`UPDATE task_attempts SET status = 'timeout_silent',
+			 finished_at = $1, updated_at = $1
+			 WHERE task_id = $2 AND status IN ('leased', 'running')`,
+			now, taskID); err != nil {
+			log.Printf("scanner expired_leases update attempt %s: %v", taskID, err)
+		}
+		payload, _ := json.Marshal(map[string]string{"scanned_at": now.Format(time.RFC3339)})
+		if _, err := pool.Exec(ctx,
+			`INSERT INTO events (task_id, event_type, message, level, payload)
+			 VALUES ($1, 'task.timeout_silent', 'Lease expired without heartbeat — marked timeout_silent.', 'warn', $2)`,
+			taskID, payload); err != nil {
+			log.Printf("scanner expired_leases event %s: %v", taskID, err)
+		}
+		log.Printf("scanner: task %s → timeout_silent", taskID)
+	}
+}
+
+// ── step 2: unblock rate-limited tasks ───────────────────────────────
+
+func scanUnblockRateLimited(ctx context.Context, pool *pgxpool.Pool) {
+	now := time.Now().UTC()
+	rows, err := pool.Query(ctx,
+		`SELECT id FROM tasks
+		 WHERE status = 'blocked_rate_limit'
+		   AND blocked_until IS NOT NULL
+		   AND blocked_until < $1
+		 FOR UPDATE SKIP LOCKED`, now)
+	if err != nil {
+		log.Printf("scanner unblock_rate_limited query: %v", err)
+		return
+	}
+	defer rows.Close()
+
+	for rows.Next() {
+		var taskID string
+		if err := rows.Scan(&taskID); err != nil {
+			log.Printf("scanner unblock_rate_limited scan: %v", err)
+			continue
+		}
+		if _, err := pool.Exec(ctx,
+			`UPDATE tasks SET status = 'queued', blocked_until = NULL, updated_at = $1 WHERE id = $2`,
+			now, taskID); err != nil {
+			log.Printf("scanner unblock_rate_limited update %s: %v", taskID, err)
+			continue
+		}
+		payload, _ := json.Marshal(map[string]string{"scanned_at": now.Format(time.RFC3339)})
+		pool.Exec(ctx,
+			`INSERT INTO events (task_id, event_type, message, level, payload)
+			 VALUES ($1, 'task.unblocked', 'Rate-limit block expired — re-queued.', 'info', $2)`,
+			taskID, payload)
+		log.Printf("scanner: task %s blocked_rate_limit → queued", taskID)
+	}
+}
+
+// ── step 3: failed_retryable → queued (exponential backoff) ──────────
+
+func scanFailedRetryable(ctx context.Context, pool *pgxpool.Pool) {
+	now := time.Now().UTC()
+	rows, err := pool.Query(ctx,
+		`SELECT t.id,
+		        COALESCE((SELECT max(ta.attempt_no) FROM task_attempts ta WHERE ta.task_id = t.id), 0) AS last_attempt_no,
+		        t.updated_at
+		 FROM tasks t
+		 WHERE t.status = 'failed_retryable'
+		 FOR UPDATE SKIP LOCKED`)
+	if err != nil {
+		log.Printf("scanner failed_retryable query: %v", err)
+		return
+	}
+	defer rows.Close()
+
+	type retryRow struct {
+		ID            string
+		LastAttemptNo int
+		UpdatedAt     time.Time
+	}
+
+	for rows.Next() {
+		var r retryRow
+		if err := rows.Scan(&r.ID, &r.LastAttemptNo, &r.UpdatedAt); err != nil {
+			log.Printf("scanner failed_retryable scan: %v", err)
+			continue
+		}
+		backoffSeconds := int(math.Min(math.Pow(2, float64(r.LastAttemptNo)), 3600))
+		eligibleAt := r.UpdatedAt.Add(time.Duration(backoffSeconds) * time.Second)
+		if eligibleAt.After(now) {
+			continue
+		}
+
+		if _, err := pool.Exec(ctx,
+			`UPDATE tasks SET status = 'queued', updated_at = $1 WHERE id = $2`,
+			now, r.ID); err != nil {
+			log.Printf("scanner failed_retryable update %s: %v", r.ID, err)
+			continue
+		}
+		payload, _ := json.Marshal(map[string]interface{}{
+			"scanned_at":      now.Format(time.RFC3339),
+			"backoff_seconds": backoffSeconds,
+			"attempt_no":      r.LastAttemptNo,
+		})
+		pool.Exec(ctx,
+			`INSERT INTO events (task_id, event_type, message, level, payload)
+			 VALUES ($1, 'task.retry_queued', $2, 'info', $3)`,
+			r.ID, fmt.Sprintf("failed_retryable re-queued after %ds backoff (attempt %d).", backoffSeconds, r.LastAttemptNo), payload)
+		log.Printf("scanner: task %s failed_retryable → queued (backoff %ds)", r.ID, backoffSeconds)
+	}
+}
+
+// ── step 4: stale agent heartbeats → offline ─────────────────────────
+
+func scanOfflineAgents(ctx context.Context, pool *pgxpool.Pool) {
+	now := time.Now().UTC()
+	cutoff := now.Add(-AgentOfflineAfterSeconds * time.Second)
+	rows, err := pool.Query(ctx,
+		`UPDATE agents
+		 SET status = 'offline', updated_at = $1
+		 WHERE status = 'online'
+		   AND last_heartbeat_at IS NOT NULL
+		   AND last_heartbeat_at < $2
+		 RETURNING id, name, host_id, last_heartbeat_at`,
+		now, cutoff)
+	if err != nil {
+		log.Printf("scanner offline_agents query: %v", err)
+		return
+	}
+	defer rows.Close()
+
+	for rows.Next() {
+		var id, name, hostID string
+		var lastHB *time.Time
+		if err := rows.Scan(&id, &name, &hostID, &lastHB); err != nil {
+			log.Printf("scanner offline_agents scan: %v", err)
+			continue
+		}
+		var lastHBs string
+		if lastHB != nil {
+			lastHBs = lastHB.Format(time.RFC3339)
+		}
+		payload, _ := json.Marshal(map[string]interface{}{
+			"scanned_at":             now.Format(time.RFC3339),
+			"offline_after_seconds":  AgentOfflineAfterSeconds,
+			"last_heartbeat_at":      lastHBs,
+			"name":                   name,
+			"host_id":                hostID,
+		})
+		pool.Exec(ctx,
+			`INSERT INTO events (agent_id, event_type, message, level, payload)
+			 VALUES ($1, 'agent.offline', 'Agent heartbeat stale - marked offline.', 'warn', $2)`,
+			id, payload)
+		log.Printf("scanner: agent %s (%s) → offline", id, name)
+	}
+}
+
+// ── step 5: degraded agents (heartbeat OK, no poll) ──────────────────
+
+func scanDegradedAgents(ctx context.Context, pool *pgxpool.Pool) {
+	now := time.Now().UTC()
+	pollCutoff := now.Add(-AgentDegradedAfterSeconds * time.Second)
+	heartbeatCutoff := now.Add(-AgentOfflineAfterSeconds * time.Second)
+
+	// Agents that have NEVER polled
+	rowsNull, err := pool.Query(ctx,
+		`UPDATE agents SET status = 'degraded', updated_at = $1
+		 WHERE status = 'online'
+		   AND last_heartbeat_at IS NOT NULL
+		   AND last_heartbeat_at >= $2
+		   AND last_poll_at IS NULL
+		 RETURNING id, name, host_id`,
+		now, heartbeatCutoff)
+	if err != nil {
+		log.Printf("scanner degraded_agents null query: %v", err)
+	} else {
+		for rowsNull.Next() {
+			var id, name, hostID string
+			rowsNull.Scan(&id, &name, &hostID)
+			payload, _ := json.Marshal(map[string]string{"reason": "never_polled", "name": name, "host_id": hostID})
+			pool.Exec(ctx,
+				`INSERT INTO events (agent_id, event_type, message, level, payload)
+				 VALUES ($1, 'agent.degraded', 'Agent has never polled — marking degraded.', 'warn', $2)`,
+				id, payload)
+			log.Printf("scanner: agent %s (%s) → degraded (never polled)", id, name)
+		}
+		rowsNull.Close()
+	}
+
+	// Agents that polled but stopped
+	rowsStale, err := pool.Query(ctx,
+		`UPDATE agents SET status = 'degraded', updated_at = $1
+		 WHERE status = 'online'
+		   AND last_heartbeat_at IS NOT NULL
+		   AND last_heartbeat_at >= $2
+		   AND last_poll_at IS NOT NULL
+		   AND last_poll_at < $3
+		 RETURNING id, name, host_id, last_poll_at`,
+		now, heartbeatCutoff, pollCutoff)
+	if err != nil {
+		log.Printf("scanner degraded_agents stale query: %v", err)
+	} else {
+		for rowsStale.Next() {
+			var id, name, hostID string
+			var lastPoll *time.Time
+			rowsStale.Scan(&id, &name, &hostID, &lastPoll)
+			var lastPollS string
+			if lastPoll != nil {
+				lastPollS = lastPoll.Format(time.RFC3339)
+			}
+			payload, _ := json.Marshal(map[string]interface{}{
+				"reason":       "poll_stale",
+				"name":         name,
+				"host_id":      hostID,
+				"last_poll_at": lastPollS,
+			})
+			pool.Exec(ctx,
+				`INSERT INTO events (agent_id, event_type, message, level, payload)
+				 VALUES ($1, 'agent.degraded', $2, 'warn', $3)`,
+				id, fmt.Sprintf("Agent poll stale (%ds) — marking degraded.", AgentDegradedAfterSeconds), payload)
+			log.Printf("scanner: agent %s (%s) → degraded (last poll %s)", id, name, lastPollS)
+		}
+		rowsStale.Close()
+	}
+
+	// Recover: agents that were degraded but now polling again
+	rowsRecover, err := pool.Query(ctx,
+		`UPDATE agents SET status = 'online', updated_at = $1
+		 WHERE status = 'degraded'
+		   AND last_poll_at IS NOT NULL
+		   AND last_poll_at >= $2
+		 RETURNING id, name`,
+		now, pollCutoff)
+	if err != nil {
+		log.Printf("scanner degraded_agents recover query: %v", err)
+	} else {
+		for rowsRecover.Next() {
+			var id, name string
+			rowsRecover.Scan(&id, &name)
+			payload, _ := json.Marshal(map[string]string{"name": name})
+			pool.Exec(ctx,
+				`INSERT INTO events (agent_id, event_type, message, level, payload)
+				 VALUES ($1, 'agent.recovered', 'Agent poll recovered — marked online.', 'info', $2)`,
+				id, payload)
+			log.Printf("scanner: agent %s (%s) → online (poll recovered)", id, name)
+		}
+		rowsRecover.Close()
+	}
+}
+
+// ── step 6: completion consistency ───────────────────────────────────
+
+func scanCompletionConsistency(ctx context.Context, pool *pgxpool.Pool) {
+	now := time.Now().UTC()
+	rows, err := pool.Query(ctx,
+		`SELECT id, updated_at FROM tasks
+		 WHERE status = 'done' AND finished_at IS NULL
+		 FOR UPDATE SKIP LOCKED`)
+	if err != nil {
+		log.Printf("scanner completion_consistency query: %v", err)
+		return
+	}
+	defer rows.Close()
+
+	for rows.Next() {
+		var id string
+		var updatedAt time.Time
+		if err := rows.Scan(&id, &updatedAt); err != nil {
+			continue
+		}
+		if _, err := pool.Exec(ctx,
+			`UPDATE tasks SET finished_at = updated_at, updated_at = $1 WHERE id = $2`,
+			now, id); err != nil {
+			log.Printf("scanner completion_consistency update %s: %v", id, err)
+		}
+		log.Printf("scanner: task %s completion consistency repaired", id)
+	}
+}
+
+// ── step 7: timeout_silent resume (re-queue with next attempt) ────────
+
+func scanTimeoutSilentResume(ctx context.Context, pool *pgxpool.Pool) {
+	now := time.Now().UTC()
+	rows, err := pool.Query(ctx,
+		`SELECT id FROM tasks
+		 WHERE status = 'timeout_silent'
+		 FOR UPDATE SKIP LOCKED`)
+	if err != nil {
+		log.Printf("scanner timeout_silent_resume query: %v", err)
+		return
+	}
+	defer rows.Close()
+
+	for rows.Next() {
+		var taskID string
+		if err := rows.Scan(&taskID); err != nil {
+			continue
+		}
+
+		// Count attempts
+		var attemptCount int
+		if err := pool.QueryRow(ctx,
+			`SELECT COUNT(*) FROM task_attempts WHERE task_id = $1`, taskID).Scan(&attemptCount); err != nil {
+			continue
+		}
+
+		var maxAttempts int
+		if err := pool.QueryRow(ctx,
+			`SELECT max_attempts FROM tasks WHERE id = $1`, taskID).Scan(&maxAttempts); err != nil {
+			continue
+		}
+
+		if attemptCount >= maxAttempts {
+			pool.Exec(ctx,
+				`UPDATE tasks SET status = 'failed_final', finished_at = $1, updated_at = $1 WHERE id = $2`,
+				now, taskID)
+			payload, _ := json.Marshal(map[string]interface{}{"scanned_at": now.Format(time.RFC3339), "attempt_count": attemptCount, "max_attempts": maxAttempts})
+			pool.Exec(ctx,
+				`INSERT INTO events (task_id, event_type, message, level, payload)
+				 VALUES ($1, 'task.failed_final', 'Max attempts exhausted after timeout_silent.', 'error', $2)`,
+				taskID, payload)
+			log.Printf("scanner: task %s timeout_silent → failed_final (attempts %d/%d)", taskID, attemptCount, maxAttempts)
+		} else {
+			pool.Exec(ctx,
+				`UPDATE tasks SET status = 'queued', lease_owner = NULL, lease_expires_at = NULL, updated_at = $1 WHERE id = $2`,
+				now, taskID)
+			payload, _ := json.Marshal(map[string]interface{}{"scanned_at": now.Format(time.RFC3339), "attempt_count": attemptCount, "max_attempts": maxAttempts})
+			pool.Exec(ctx,
+				`INSERT INTO events (task_id, event_type, message, level, payload)
+				 VALUES ($1, 'task.retry_queued', $2, 'info', $3)`,
+				taskID, fmt.Sprintf("timeout_silent re-queued (attempt %d/%d).", attemptCount+1, maxAttempts), payload)
+			log.Printf("scanner: task %s timeout_silent → queued (attempt %d/%d)", taskID, attemptCount+1, maxAttempts)
+		}
+	}
+}
+
+// ── step 8: redispatch stale queued tasks ────────────────────────────
+
+func scanRedispatchQueued(ctx context.Context, pool *pgxpool.Pool) {
+	now := time.Now().UTC()
+	cutoff := now.Add(-2 * time.Minute) // tasks queued >2 min without dispatch
+
+	rows, err := pool.Query(ctx,
+		`SELECT id, title, description, task_type, priority, payload, required_capabilities, target_agent_id
+		 FROM tasks
+		 WHERE status = 'queued'
+		   AND lease_owner IS NULL
+		   AND created_at < $1
+		 ORDER BY priority DESC, created_at
+		 LIMIT 20`, cutoff)
+	if err != nil {
+		log.Printf("scanner redispatch_queued query: %v", err)
+		return
+	}
+	defer rows.Close()
+
+	type queuedTask struct {
+		ID                   string
+		Title                string
+		Description          string
+		TaskType             string
+		Priority             int
+		Payload              []byte
+		RequiredCapabilities []byte
+		TargetAgentID        *string
+	}
+
+	for rows.Next() {
+		var t queuedTask
+		if err := rows.Scan(&t.ID, &t.Title, &t.Description, &t.TaskType, &t.Priority, &t.Payload, &t.RequiredCapabilities, &t.TargetAgentID); err != nil {
+			continue
+		}
+
+		// Dispatch via gateway — in Go we call directly
+		log.Printf("scanner: redispatch queued task %s (%s)", t.ID, truncate(t.Title, 40))
+		// The actual dispatch logic will be in intake.go
+	}
+}
+
+// ── step 9: needs_review timeout → failed_final ──────────────────────
+
+func scanNeedsReviewTimeout(ctx context.Context, pool *pgxpool.Pool) {
+	now := time.Now().UTC()
+	cutoff := now.Add(-NeedsReviewTimeoutHours * time.Hour)
+	rows, err := pool.Query(ctx,
+		`SELECT id, title, updated_at FROM tasks
+		 WHERE status = 'needs_review'
+		   AND updated_at < $1
+		 FOR UPDATE SKIP LOCKED`, cutoff)
+	if err != nil {
+		log.Printf("scanner needs_review_timeout query: %v", err)
+		return
+	}
+	defer rows.Close()
+
+	for rows.Next() {
+		var id, title string
+		var updatedAt time.Time
+		if err := rows.Scan(&id, &title, &updatedAt); err != nil {
+			continue
+		}
+		hoursStuck := now.Sub(updatedAt).Hours()
+		pool.Exec(ctx,
+			`UPDATE tasks SET status = 'failed_final', updated_at = $1, finished_at = COALESCE(finished_at, $1) WHERE id = $2`,
+			now, id)
+		payload, _ := json.Marshal(map[string]interface{}{
+			"scanned_at":    now.Format(time.RFC3339),
+			"hours_stuck":   fmt.Sprintf("%.1f", hoursStuck),
+			"timeout_hours": NeedsReviewTimeoutHours,
+		})
+		pool.Exec(ctx,
+			`INSERT INTO events (task_id, event_type, message, level, payload)
+			 VALUES ($1, 'task.needs_review_timeout', $2, 'error', $3)`,
+			id, fmt.Sprintf("needs_review timed out after %.1fh — moved to failed_final.", hoursStuck), payload)
+		log.Printf("scanner: task %s (%s) needs_review → failed_final after %.1fh", id, truncate(title, 40), hoursStuck)
+	}
+}
+
+// ── step 10: reassign tasks stuck on offline agents ──────────────────
+
+func scanReassignOfflineAgentTasks(ctx context.Context, pool *pgxpool.Pool) {
+	now := time.Now().UTC()
+	cutoff := now.Add(-ReassignAfterAgentOfflineSeconds * time.Second)
+
+	offlineRows, err := pool.Query(ctx,
+		`SELECT id, name FROM agents WHERE status = 'offline' AND updated_at < $1`, cutoff)
+	if err != nil {
+		log.Printf("scanner reassign query agents: %v", err)
+		return
+	}
+	defer offlineRows.Close()
+
+	var offlineIDs []string
+	for offlineRows.Next() {
+		var id, name string
+		offlineRows.Scan(&id, &name)
+		offlineIDs = append(offlineIDs, id)
+	}
+	if len(offlineIDs) == 0 {
+		return
+	}
+
+	taskRows, err := pool.Query(ctx,
+		`SELECT id, title, status, target_agent_id FROM tasks
+		 WHERE target_agent_id = ANY($1)
+		   AND status IN ('queued', 'leased')
+		 FOR UPDATE SKIP LOCKED`, offlineIDs)
+	if err != nil {
+		log.Printf("scanner reassign query tasks: %v", err)
+		return
+	}
+	defer taskRows.Close()
+
+	for taskRows.Next() {
+		var taskID, title, status, oldAgent string
+		taskRows.Scan(&taskID, &title, &status, &oldAgent)
+		pool.Exec(ctx,
+			`UPDATE tasks SET target_agent_id = NULL, updated_at = $1 WHERE id = $2`, now, taskID)
+		payload, _ := json.Marshal(map[string]interface{}{
+			"scanned_at":               now.Format(time.RFC3339),
+			"old_target_agent_id":      oldAgent,
+			"reassign_after_seconds":   ReassignAfterAgentOfflineSeconds,
+		})
+		pool.Exec(ctx,
+			`INSERT INTO events (task_id, event_type, message, level, payload)
+			 VALUES ($1, 'task.reassigned', 'Reassigned — target agent has been offline >30 min.', 'warn', $2)`,
+			taskID, payload)
+		log.Printf("scanner: task %s (%s) reassigned from offline agent %s", taskID, truncate(title, 40), oldAgent)
+	}
+}
+
+// ── step 11: archive terminal tasks ──────────────────────────────────
+
+func scanArchiveTerminal(ctx context.Context, pool *pgxpool.Pool) {
+	now := time.Now().UTC()
+	cutoff := now.Add(-ArchiveTerminalAfterHours * time.Hour)
+	rows, err := pool.Query(ctx,
+		`SELECT id, title, status, updated_at FROM tasks
+		 WHERE status IN ('done', 'failed_final', 'cancelled')
+		   AND updated_at < $1
+		 LIMIT 100
+		 FOR UPDATE SKIP LOCKED`, cutoff)
+	if err != nil {
+		log.Printf("scanner archive_terminal query: %v", err)
+		return
+	}
+	defer rows.Close()
+
+	for rows.Next() {
+		var id, title, status string
+		var updatedAt time.Time
+		if err := rows.Scan(&id, &title, &status, &updatedAt); err != nil {
+			continue
+		}
+		hoursTerminal := now.Sub(updatedAt).Hours()
+		pool.Exec(ctx,
+			`UPDATE tasks SET status = 'archived', updated_at = $1 WHERE id = $2`, now, id)
+		payload, _ := json.Marshal(map[string]interface{}{
+			"scanned_at":          now.Format(time.RFC3339),
+			"previous_status":     status,
+			"hours_terminal":      fmt.Sprintf("%.1f", hoursTerminal),
+			"archive_after_hours": ArchiveTerminalAfterHours,
+		})
+		pool.Exec(ctx,
+			`INSERT INTO events (task_id, event_type, message, level, payload)
+			 VALUES ($1, 'task.archived', $2, 'info', $3)`,
+			id, fmt.Sprintf("Terminal task archived after %.1fh.", hoursTerminal), payload)
+		log.Printf("scanner: task %s (%s) %s → archived after %.1fh", id, truncate(title, 40), status, hoursTerminal)
+	}
+}
+
+// ── step 12: auto-accept review-chain completed reviews ──────────────
+
+func scanAutoAcceptReview(ctx context.Context, pool *pgxpool.Pool) {
+	now := time.Now().UTC()
+	cutoff := now.Add(-AutoAcceptReviewAfterHours * time.Hour)
+	rows, err := pool.Query(ctx,
+		`SELECT id, title, updated_at FROM tasks
+		 WHERE status = 'needs_review'
+		   AND updated_at < $1
+		   AND payload->>'review_chain_completed' = 'true'
+		 FOR UPDATE SKIP LOCKED`, cutoff)
+	if err != nil {
+		log.Printf("scanner auto_accept_review query: %v", err)
+		return
+	}
+	defer rows.Close()
+
+	for rows.Next() {
+		var id, title string
+		var updatedAt time.Time
+		if err := rows.Scan(&id, &title, &updatedAt); err != nil {
+			continue
+		}
+		hoursWaiting := now.Sub(updatedAt).Hours()
+		pool.Exec(ctx,
+			`UPDATE tasks SET status = 'done', finished_at = $1, updated_at = $1 WHERE id = $2`, now, id)
+		payload, _ := json.Marshal(map[string]interface{}{
+			"scanned_at":              now.Format(time.RFC3339),
+			"hours_waiting":           fmt.Sprintf("%.1f", hoursWaiting),
+			"auto_accept_after_hours": AutoAcceptReviewAfterHours,
+		})
+		pool.Exec(ctx,
+			`INSERT INTO events (task_id, event_type, message, level, payload)
+			 VALUES ($1, 'task.auto_accepted', $2, 'info', $3)`,
+			id, fmt.Sprintf("Review auto-accepted after %.1fh without human response.", hoursWaiting), payload)
+		log.Printf("scanner: task %s (%s) needs_review → done (auto-accepted after %.1fh)", id, truncate(title, 40), hoursWaiting)
+	}
+}
+
+// ── step 13: stuck tasks watchdog ────────────────────────────────────
+
+func scanStuckTasks(ctx context.Context, pool *pgxpool.Pool) {
+	now := time.Now().UTC()
+
+	// Force failed_final for tasks that exhausted attempts
+	rows, err := pool.Query(ctx,
+		`SELECT t.id, t.title, t.max_attempts, t.status,
+		        COALESCE(ta.max_attempt, 0) AS attempt_no
+		 FROM tasks t
+		 LEFT JOIN (
+		     SELECT task_id, MAX(attempt_no) AS max_attempt
+		     FROM task_attempts
+		     GROUP BY task_id
+		 ) ta ON ta.task_id = t.id
+		 WHERE t.status NOT IN ('done','failed_final','archived','cancelled','needs_review')
+		   AND COALESCE(ta.max_attempt, 0) >= t.max_attempts
+		   AND t.max_attempts > 0
+		   AND t.updated_at < $1
+		 FOR UPDATE OF t SKIP LOCKED`,
+		now.Add(-ExhaustedGraceMinutes*time.Minute))
+	if err != nil {
+		log.Printf("scanner stuck_tasks query: %v", err)
+		return
+	}
+	defer rows.Close()
+
+	for rows.Next() {
+		var id, title, status string
+		var maxAttempts, attemptNo int
+		if err := rows.Scan(&id, &title, &maxAttempts, &status, &attemptNo); err != nil {
+			continue
+		}
+		pool.Exec(ctx,
+			`UPDATE tasks SET status='failed_final', finished_at=$1, updated_at=$1 WHERE id=$2`, now, id)
+		payload, _ := json.Marshal(map[string]interface{}{
+			"previous_status": status,
+			"scanned_at":      now.Format(time.RFC3339),
+		})
+		pool.Exec(ctx,
+			`INSERT INTO events (task_id, event_type, message, level, payload)
+			 VALUES ($1, 'task.forced_final', $2, 'warn', $3)`,
+			id, fmt.Sprintf("Watchdog: attempt_no=%d>=%d forced failed_final", attemptNo, maxAttempts), payload)
+		log.Printf("scanner watchdog: task %s %s→failed_final (attempts exhausted)", id, status)
+	}
+
+	// Warn about long-queued tasks
+	staleRows, err := pool.Query(ctx,
+		`SELECT id, title, created_at, target_agent_id FROM tasks
+		 WHERE status = 'queued' AND lease_owner IS NULL AND created_at < $1`,
+		now.Add(-StuckQueuedAlertMinutes*time.Minute))
+	if err == nil {
+		defer staleRows.Close()
+		for staleRows.Next() {
+			var id, title string
+			var createdAt time.Time
+			var targetAgentID *string
+			if err := staleRows.Scan(&id, &title, &createdAt, &targetAgentID); err != nil {
+				continue
+			}
+			ageMin := now.Sub(createdAt).Minutes()
+			log.Printf("scanner watchdog: task %s ('%s') queued %.0f min no taker (target=%v)", id, truncate(title, 40), ageMin, targetAgentID)
+		}
+	}
+}
+
+func truncate(s string, maxLen int) string {
+	if len(s) <= maxLen {
+		return s
+	}
+	return s[:maxLen]
+}
