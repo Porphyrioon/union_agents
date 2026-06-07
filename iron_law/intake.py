@@ -244,6 +244,12 @@ def create_task_with_context(
             "instruction": instruction,
             "context": context,
             "estimated_hours": req.estimated_hours,
+            "handoff": {
+                "schema": req.handoff_schema,
+                "artifacts": req.handoff_artifacts,
+                "verifier": req.handoff_verifier,
+                "parent_task": req.handoff_parent_task,
+            },
         },
     }
 
