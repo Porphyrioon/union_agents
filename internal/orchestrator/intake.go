@@ -470,5 +470,42 @@ func randomHex(n int) string {
 	return string(b)
 }
 
+// TaskStats handles GET /tasks/stats — returns count by status.
+func TaskStats(w http.ResponseWriter, r *http.Request) {
+	if pool == nil {
+		http.Error(w, `{"error":"db not initialized"}`, http.StatusServiceUnavailable)
+		return
+	}
+
+	ctx, cancel := context.WithTimeout(r.Context(), 3*time.Second)
+	defer cancel()
+
+	rows, err := pool.Query(ctx, `SELECT status, count(*) FROM tasks GROUP BY status`)
+	if err != nil {
+		log.Printf("task stats query: %v", err)
+		http.Error(w, `{"error":"db error"}`, http.StatusInternalServerError)
+		return
+	}
+	defer rows.Close()
+
+	byStatus := make(map[string]int)
+	total := 0
+	for rows.Next() {
+		var status string
+		var count int
+		if err := rows.Scan(&status, &count); err != nil {
+			continue
+		}
+		byStatus[status] = count
+		total += count
+	}
+
+	w.Header().Set("Content-Type", "application/json")
+	json.NewEncoder(w).Encode(map[string]interface{}{
+		"by_status": byStatus,
+		"total":     total,
+	})
+}
+
 // Ensure models import is used
 var _ = models.Task{}
