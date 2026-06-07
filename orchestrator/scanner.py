@@ -853,12 +853,82 @@ def _scan_auto_accept_review(conn: psycopg.Connection) -> None:
         )
 
 
-# ── Register scan steps (order matters) ──────────────────────────────────
+# ── scan step 12: stuck tasks watchdog ────────────────────────────────────
+
+STUCK_QUEUED_ALERT_MINUTES = 30   # queued with no taker 30+ min → warn
+EXHAUSTED_GRACE_MINUTES = 5       # attempts exhausted but not terminal → force
+
+def _scan_stuck_tasks(conn: psycopg.Connection) -> None:
+    now = _utcnow()
+
+    # Force failed_final for tasks that exhausted attempts but are not yet terminal
+    rows = conn.execute(
+        """
+        SELECT id, title, attempt_no, max_attempts, status
+        FROM tasks
+        WHERE status NOT IN ('done','failed_final','archived','cancelled','needs_review')
+          AND attempt_no >= max_attempts
+          AND max_attempts > 0
+          AND updated_at < %(cutoff)s
+        FOR UPDATE SKIP LOCKED
+        """,
+        {"cutoff": now - timedelta(minutes=EXHAUSTED_GRACE_MINUTES)},
+    ).fetchall()
+    for row in rows:
+        task_id = row["id"]
+        conn.execute(
+            """UPDATE tasks SET status='failed_final', finished_at=%(now)s, updated_at=%(now)s WHERE id=%(id)s""",
+            {"id": task_id, "now": now},
+        )
+        conn.execute(
+            """
+            INSERT INTO events (task_id, event_type, message, level, payload)
+            VALUES (%(id)s, 'task.forced_final', %(msg)s, 'warn', %(p)s)
+            """,
+            {
+                "id": task_id,
+                "msg": f"Watchdog: attempt_no={row['attempt_no']}>={row['max_attempts']} forced failed_final",
+                "p": Jsonb({"previous_status": row["status"], "scanned_at": now.isoformat()}),
+            },
+        )
+        logger.warning(
+            "scanner watchdog: task %s %s->failed_final (attempts exhausted)",
+            task_id, row["status"],
+        )
+
+    # Warn about long-queued tasks nobody has picked up
+    stale_rows = conn.execute(
+        """
+        SELECT id, title, created_at, target_agent_id
+        FROM tasks
+        WHERE status = 'queued'
+          AND lease_owner IS NULL
+          AND created_at < %(cutoff)s
+        """,
+        {"cutoff": now - timedelta(minutes=STUCK_QUEUED_ALERT_MINUTES)},
+    ).fetchall()
+    for row in stale_rows:
+        age_min = (now - row["created_at"]).total_seconds() / 60
+        logger.warning(
+            "scanner watchdog: task %s ('%s') queued %.0f min no taker (target=%s)",
+            row["id"], (row["title"] or "")[:40], age_min, row["target_agent_id"],
+        )
+
+
+# ── Register ALL scan steps (fixes missing registrations) ────────────────
 
 SCAN_STEPS[:] = [
-    ("expired_leases", _scan_expired_leases),
-    ("unblock_rate_limited", _scan_unblock_rate_limited),
-    ("failed_retryable", _scan_failed_retryable),
-    ("offline_agents", _scan_offline_agents),
-    ("degraded_agents", _scan_degraded_agents),
+    ("expired_leases",              _scan_expired_leases),
+    ("unblock_rate_limited",        _scan_unblock_rate_limited),
+    ("failed_retryable",            _scan_failed_retryable),
+    ("offline_agents",              _scan_offline_agents),
+    ("degraded_agents",             _scan_degraded_agents),
+    ("completion_consistency",      _scan_completion_consistency),
+    ("timeout_silent_resume",       _scan_timeout_silent_resume),
+    ("redispatch_queued",           _scan_redispatch_queued),
+    ("needs_review_timeout",        _scan_needs_review_timeout),
+    ("reassign_offline_agent_tasks",_scan_reassign_offline_agent_tasks),
+    ("archive_terminal",            _scan_archive_terminal),
+    ("auto_accept_review",          _scan_auto_accept_review),
+    ("stuck_tasks",                 _scan_stuck_tasks),
 ]
