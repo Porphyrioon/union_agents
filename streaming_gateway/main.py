@@ -1286,6 +1286,15 @@ class TaskDispatchRequest(BaseModel):
     task: dict[str, Any] = Field(default_factory=dict)
 
 
+class TaskOutputRequest(BaseModel):
+    """Agent pushes structured output events (thought/tool_call/tool_result)."""
+    agent_id: str
+    task_id: str
+    event_type: str  # thought | tool_call | tool_result | gate_status | rag_hit | next_tasks
+    content: str
+    timestamp: str = ""
+
+
 @app.post("/tasks/dispatch", status_code=status.HTTP_202_ACCEPTED)
 async def dispatch_task(request: TaskDispatchRequest) -> dict[str, Any]:
     """Push task_assigned to a specific agent (deterministic routing).
@@ -1320,6 +1329,30 @@ async def dispatch_task(request: TaskDispatchRequest) -> dict[str, Any]:
         except Exception:
             pass
     return {"notified": notified, "count": len(notified)}
+
+
+@app.post("/agents/{agent_id}/output", status_code=status.HTTP_202_ACCEPTED)
+async def post_task_output(agent_id: str, request: TaskOutputRequest) -> dict[str, Any]:
+    """Receive structured output events from agents.
+
+    Accepts thought/tool_call/tool_result events and stores them for
+    downstream consumption (Canvas, audit log, RAG).
+    """
+    timestamp = request.timestamp or datetime.now(timezone.utc).isoformat()
+    data = {
+        "agent_id": agent_id,
+        "task_id": request.task_id,
+        "event_type": request.event_type,
+        "content": request.content,
+        "timestamp": timestamp,
+    }
+    if gateway_db:
+        try:
+            gateway_db.save_event(data)
+        except Exception:
+            logger.exception("Failed to save agent output event from %s", agent_id)
+    logger.info("agent_output agent=%s task=%s type=%s", agent_id, request.task_id, request.event_type)
+    return {"status": "ok", "agent_id": agent_id, "event_type": request.event_type}
 
 
 @app.get("/stream/sessions/{session_id}")

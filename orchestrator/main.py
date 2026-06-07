@@ -844,7 +844,56 @@ def register_agent(
         },
     ).fetchone()
     conn.commit()
-    return AgentRegisterResponse(agent_id=row["id"])
+
+    # ── 入职自动化：新注册 Agent 自动获取员工手册任务 ──
+    agent_id = row["id"]
+    handbook_path = os.path.join(os.path.dirname(__file__), "..", "docs", "员工手册-v1.0.md")
+    handbook_text = ""
+    try:
+        if os.path.exists(handbook_path):
+            with open(handbook_path, "r", encoding="utf-8") as f:
+                handbook_text = f.read()
+    except Exception:
+        logger.warning("Failed to read employee handbook for onboarding task")
+        handbook_text = "员工手册暂时无法加载，请联系管理员。"
+
+    onboarding_title = f"【入职】欢迎加入 UAS — 请阅读员工手册"
+    conn.execute(
+        """
+        INSERT INTO tasks (
+            title, description, task_type, status, priority,
+            required_capabilities, acceptance_check, payload,
+            max_attempts, created_by, target_agent_id, created_at, updated_at
+        ) VALUES (
+            %(title)s, %(description)s, 'coding', 'queued', 100,
+            %(caps)s, %(acceptance)s, %(payload)s,
+            1, 'system', %(agent_id)s, now(), now()
+        )
+        """,
+        {
+            "title": onboarding_title,
+            "description": handbook_text,
+            "caps": Jsonb(caps),
+            "acceptance": Jsonb({"type": "manual", "description": "已阅读员工手册并理解五条铁律"}),
+            "payload": Jsonb({
+                "context": {"goal": "阅读员工手册，理解 UAS 五条铁律"},
+                "instruction": "请仔细阅读以下员工手册全文。阅读完毕后，提交 acceptance_result='pass' 完成入职。",
+            }),
+            "agent_id": agent_id,
+        },
+    )
+    conn.execute(
+        """
+        INSERT INTO events (agent_id, event_type, message, level, payload)
+        VALUES (%s, 'agent.onboarded', %s, 'info', %s)
+        """,
+        (agent_id, f"入职任务已自动下发: {onboarding_title}",
+         Jsonb({"title": onboarding_title})),
+    )
+    conn.commit()
+    logger.info("Onboarding task created for agent %s (%s)", agent_id, request.name)
+
+    return AgentRegisterResponse(agent_id=agent_id)
 
 
 @app.post("/tasks/poll", response_model=TaskPollResponse)
