@@ -52,6 +52,8 @@ func main() {
 	r.Post("/tasks", orchestrator.CreateTask)
 	r.Post("/tasks/poll", orchestrator.PollTask)
 	r.Post("/tasks/{taskID}/complete", orchestrator.CompleteTask)
+	r.Get("/tasks/stats", orchestrator.TaskStats)
+	r.Post("/agents/register", orchestrator.AgentRegister)
 	r.Post("/agents/{agentID}/heartbeat", orchestrator.Heartbeat)
 
 	// ── Start HTTP server ────────────────────────────────────────
