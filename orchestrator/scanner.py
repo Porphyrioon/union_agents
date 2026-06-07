@@ -726,7 +726,7 @@ def _scan_reassign_offline_agent_tasks(conn: psycopg.Connection) -> None:
                 "msg": "Reassigned — target agent has been offline >30 min.",
                 "payload": Jsonb({
                     "scanned_at": now.isoformat(),
-                    "old_target_agent_id": old_agent,
+                    "old_target_agent_id": str(old_agent),
                     "reassign_after_seconds": REASSIGN_AFTER_AGENT_OFFLINE_SECONDS,
                 }),
             },
@@ -862,15 +862,22 @@ def _scan_stuck_tasks(conn: psycopg.Connection) -> None:
     now = _utcnow()
 
     # Force failed_final for tasks that exhausted attempts but are not yet terminal
+    # attempt_no lives in task_attempts, so subquery the max attempt per task
     rows = conn.execute(
         """
-        SELECT id, title, attempt_no, max_attempts, status
-        FROM tasks
-        WHERE status NOT IN ('done','failed_final','archived','cancelled','needs_review')
-          AND attempt_no >= max_attempts
-          AND max_attempts > 0
-          AND updated_at < %(cutoff)s
-        FOR UPDATE SKIP LOCKED
+        SELECT t.id, t.title, t.max_attempts, t.status,
+               COALESCE(ta.max_attempt, 0) AS attempt_no
+        FROM tasks t
+        LEFT JOIN (
+            SELECT task_id, MAX(attempt_no) AS max_attempt
+            FROM task_attempts
+            GROUP BY task_id
+        ) ta ON ta.task_id = t.id
+        WHERE t.status NOT IN ('done','failed_final','archived','cancelled','needs_review')
+          AND COALESCE(ta.max_attempt, 0) >= t.max_attempts
+          AND t.max_attempts > 0
+          AND t.updated_at < %(cutoff)s
+        FOR UPDATE OF t SKIP LOCKED
         """,
         {"cutoff": now - timedelta(minutes=EXHAUSTED_GRACE_MINUTES)},
     ).fetchall()
