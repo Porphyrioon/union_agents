@@ -30,31 +30,47 @@ UAS = Union Agent System。一句话：**用自然语言同时指挥多台机器
 
 ---
 
-## 二、装哪个：单 Agent vs 多 Agent
+## 二、Agent 选型：谁适合你
 
-### 2.1 只装一个 Agent（个人使用）
+> 以下是基于实战踩坑的结论，不是纸面参数对比。
 
-**适用**：你只有一台电脑，想试试 AI 帮你干活。
+### 2.1 选型总表
 
-| 你的电脑 | 装什么 Agent | 一句话命令 |
-|----------|-------------|-----------|
-| Windows 笔记本 | Reasonix Agent | 下载 `reasonix-agent.exe`，双击运行 |
-| Mac / Linux | Claude Code Agent | `npm i -g @anthropic-ai/claude-code && uas-agent --type claude_code` |
-| 任何设备 | OpenCode Agent | `pip install opencode && uas-agent --type opencode` |
+| Agent | 适合谁 | 不适合谁 | 一句话评价 |
+|-------|--------|---------|-----------|
+| **🏆 Hermes Agent** | **所有人**。新手到老手 | — | 稳定、易用、功能强大。个人使用首选 |
+| Reasonix | 老运动员：懂 prompt、懂规则、知道怎么治它 | 新手 | v4flash/Pro 狂暴模式会让新手砸电脑 |
+| OpenCode | 项目规模大、需要深度 IDE 集成的团队 | 个人用户 | 太重了，装完要先配一堆东西 |
+| ~~OpenClaw~~ | — | 所有人 | 垃圾，扔掉 |
+| ~~Claude Code~~ | — | 个人用户 | 成本高、第三方认证麻烦、沙箱限制太操蛋 |
 
-装好后 Agent 会自动注册到 Orchestrator，你在 Cockpit 里就能看到它。
+### 2.2 怎么选
 
-### 2.2 装多个 Agent（团队/多任务）
+```
+你是个人用户？
+  └─ 是 → Hermes Agent，别想了
+  └─ 不是（团队/多机器）→ 继续往下
 
-**适用**：你有 2+ 台机器，或者一台机器想同时跑多个不同能力的 Agent。
+你有经验吗？（写过 prompt、调过 temperature、知道怎么训 Agent）
+  └─ 有 → Hermes 主力 + Reasonix 辅助（推理任务）
+  └─ 没有 → 只用 Hermes，别碰其他的
 
-| 组合 | 为什么这样配 |
-|------|-------------|
-| **老三 (Reasonix) + 老何 (Claude Code)** | 老三擅长推理分析，老何擅长代码审查和架构决策 |
-| **SCC (Claude Code) + O4 (OpenCode)** | SCC 管运维部署，O4 写 Go 代码 |
-| **全席位** | 5 个 reasonix + 2 个 claude_code + 1 个 generic ≈ 完整协作网络 |
+你需要跨语言大项目？（Go + Python + 前端，代码量 > 5 万行）
+  └─ 是 → Hermes + OpenCode（忍着重）
+  └─ 不是 → Hermes 够用
+```
 
-每个 Agent 在自己的机器上独立运行，通过 Orchestrator 协调。
+### 2.3 实战建议
+
+| 场景 | 装什么 | 配置要点 |
+|------|--------|---------|
+| 日常写代码、改 bug | Hermes Agent ×1 | 装好就能用，不用调 |
+| 复杂推理、架构分析 | Hermes + Reasonix | Reasonix 配 Pro 模型，别用 Flash |
+| 多项目并行推进 | Hermes × N 台机器 | 每台机器一个 Hermes，Cockpit 统一管 |
+| 运维 + 开发分离 | Hermes（开发）+ Hermes（部署） | 部署那台关掉代码修改权限 |
+| Windows 桌面 + Linux 服务器 | Hermes（Win）+ Hermes（Linux） | 两种环境的好处都能吃到 |
+
+> ⚠️ **不推荐的组合**：Claude Code + 任何东西。它在沙箱里会卡住 git pull、npm install 等常规操作，维护类任务基本做不了。
 
 ---
 
@@ -114,24 +130,29 @@ Agent 本身不跑模型——模型调用走 API。所以 Agent 节点不需要
 # SSH 到新机器
 ssh root@<新机器IP>
 
-# 安装 Claude Code Agent（推荐）
-npm install -g @anthropic-ai/claude-code
-
-# 安装 Agent 接入脚本
-git clone git://111.228.42.18:9418/ua-workspaces.git /opt/uas
-cd /opt/uas/packages/agent
+# 安装 Hermes Agent（首选，稳定易用）
+curl -fsSL https://hermes-agent.nousresearch.com/install.sh | bash
 
 # 配置环境变量
-cat > .env << EOF
-ORCHESTRATOR_URL=http://111.228.42.18:8000
-AGENT_NAME=新来的
-AGENT_TYPE=claude_code
-ANTHROPIC_API_KEY=sk-ant-xxx
+cat > ~/.hermes/config.yaml << EOF
+orchestrator_url: "http://111.228.42.18:8000"
+agent_name: "新来的"
+agent_type: "hermes"
 EOF
 
-# 启动
-node dist/poll.js
+# 配置模型（用 DeepSeek 性价比最高）
+hermes config set model deepseek-v4-pro
+hermes config set provider deepseek
+
+# 启动 Agent
+hermes agent start
 ```
+
+> 💡 如果机子太弱跑不动 Hermes，再考虑 Reasonix：
+> ```bash
+> # 备选方案：Reasonix（仅老运动员）
+> pip install reasonix && reasonix agent start
+> ```
 
 ### 4.3 验证
 
@@ -195,9 +216,9 @@ JD-ECS 上已有 v2ray 代理（SOCKS5 :10808），配好 `ProxyCommand` 即可�
 
 ### Q: 怎么添加新的 AI 模型？
 修改 Agent 的环境变量，不同 Agent 类型配置方式不同：
-- Claude Code：`ANTHROPIC_API_KEY` + `ANTHROPIC_MODEL`
-- OpenCode：`OPENAI_API_KEY` + `OPENAI_BASE_URL` + `OPENAI_MODEL`
+- Hermes Agent：`hermes config set model <模型名>` + `hermes config set provider <提供商>`
 - Reasonix：在 Agent 配置文件中指定 provider
+- OpenCode：`OPENAI_API_KEY` + `OPENAI_BASE_URL` + `OPENAI_MODEL`（太重，不推荐个人用）
 
 ---
 
@@ -221,7 +242,7 @@ JD-ECS 上已有 v2ray 代理（SOCKS5 :10808），配好 `ProxyCommand` 即可�
    ┌───▼──┐ ┌─▼───┐ ┌─▼───┐ ┌▼────┐
    │老三   │ │老何 │ │SCC  │ │ O4  │
    │Win    │ │ECS  │ │ECS  │ │VPS  │
-   │Reason │ │Claude│ │Claude│ │Open │
+   │Reason │ │Hermes│ │Hermes│ │Open │
    └───────┘ └─────┘ └─────┘ └─────┘
 ```
 
