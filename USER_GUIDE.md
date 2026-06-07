@@ -258,3 +258,73 @@ JD-ECS 上已有 v2ray 代理（SOCKS5 :10808），配好 `ProxyCommand` 即可�
 | 代理出口 | 腾讯云香港 | 1C1G | ¥32 |
 
 **总月费：¥287 跑一个 5-Agent 团队。**
+
+---
+
+## 附录：AI Coding CLI 全图横评
+
+> 2026 年市场上 30+ 款 AI 编程 CLI 工具。以下分**国内可用**（无需魔法）和**国外需魔法**两类对比。
+> 标 ⚡ 的是老板亲自踩过坑的。
+
+### A. 国内可用（无 VPN，直连）
+
+| 工具 | 产地 | 类型 | 月费 | 模型支持 | 实战判词 |
+|------|------|------|:---:|---------|---------|
+| 🏆 **Hermes Agent** ⚡ | Nous Research | CLI | ¥0（BYOK） | 任意 | **个人首选。** 稳定、易用、功能强大。新手到老手通用 |
+| **Reasonix** ⚡ | 国内 | CLI | ¥0（BYOK） | 任意 | 老运动员专用。v4flash 狂暴模式会让新手砸电脑 |
+| **Qwen Code** | 阿里 | CLI | **免费 API** | Qwen 系列 | Apache 2.0 开源。阿里补贴期，薅羊毛正当时 |
+| **iFlow CLI** | 阿里心流 | CLI | ¥0（开源） | GLM-5/Kimi/MiniMax 等 | 迭代极快，每周发版。终端玩家和极客最爱 |
+| **Kimi Code CLI** | 月之暗面 | CLI | ¥0（BYOK） | Kimi K2.5 | 支持 100 Agent 群集模式，野心大 |
+| **OpenCode** | 国内开源 | CLI | ¥0（BYOK） | **75+ 提供商** | 模型自由度高，本地优先。MIT 许可。但太重，个人用费劲 |
+| **腾讯 CodeBuddy** | 腾讯 | CLI+IDE | 免费 | 混元+DeepSeek | 85% 腾讯程序员在用。企业级，微信生态深度集成 |
+| **通义灵码** | 阿里 | IDE 插件 | 免费 | Qwen 系列 | 工号 AI001。云原生场景最强，Java/Go 断层优势 |
+| **Trae** | 字节 | IDE | **永久免费** | Claude/GPT 等 | 字节版 Cursor 平替，中文适配 9.8 分 |
+
+### B. 国外（需 VPN + 美元支付，个人不推荐）
+
+| 工具 | 产地 | 月费 | 亮点 | 为什么不推荐 |
+|------|------|:---:|------|-------------|
+| ~~Claude Code~~ ⚡ | Anthropic | $17-200 | SWE-bench 80.9%，1M 上下文 | **沙箱操蛋。** git pull 都卡。第三方认证流程反人类。成本高 |
+| ~~Codex CLI~~ | OpenAI | $20（Plus） | GPT-5 系列，云沙箱 | 得先有 ChatGPT Plus。OpenAI 封号风险 |
+| ~~Gemini CLI~~ | Google | 免费 1000 次/天 | Gemini 2.5 Pro，1M 上下文 | Google 账号注册需要海外手机号 |
+| ~~GitHub Copilot CLI~~ | Microsoft | $10/月 | 深度 GitHub 集成 | GitHub 时不时抽风。50 次/月免费不够用 |
+| ~~Aider~~ | 开源 | $0 + API 费 | Git 原生，成熟 | 需要自己配模型 API，入门门槛高 |
+| ~~Cline~~ | 开源 | $0 + API 费 | 500 万安装量 | VS Code 插件形态，不是独立 CLI |
+| ~~Windsurf~~ | Codeium | $20/月 | Flow 持久上下文 | IDE 形态，重。个人用户杀鸡用牛刀 |
+| ~~Cursor~~ | Anysphere | $16/月 | 最好用的 Tab 补全 | IDE 形态。国内支付麻烦 |
+| ~~OpenClaw~~ ⚡ | 开源 | $0 + API 费 | 接国产模型 | **垃圾。** 已实测，扔掉 |
+| ~~Goose~~ | Block | $0 + API 费 | Apache 2.0，MCP 原生 | 配置 MCP server 门槛高 |
+
+### C. 快速决策：你到底该用哪个
+
+```
+你是个人开发者，在中国大陆？
+  │
+  ├─ 是 → Hermes Agent。装好就能用，配个 DeepSeek API 月费不到 ¥50
+  │      如果想试试别的：Qwen Code（免费 API 薅羊毛）> iFlow CLI（极客）
+  │
+  └─ 不是 → 看预算
+            ├─ $0 预算 → Gemini CLI（免费 1000 次/天）
+            ├─ $20/月 → Claude Code（最强但沙箱烦）
+            └─ $200/月 → Claude Code Max + Cursor + Aider 全家桶
+
+你是小团队（3-10 人），有服务器？
+  │
+  ├─ 国内云 → Hermes Agent × N 台 + UAS Orchestrator 统一调度
+  └─ 海外云 → Claude Code（主力）+ Aider（辅助审查）
+
+你是企业（100+ 人），对安全有要求？
+  │
+  ├─ 国内 → 腾讯 CodeBuddy 企业版 / OpenCode 私有部署
+  └─ 海外 → Augment Code / Amazon Q Developer
+```
+
+### D. 开销速算
+
+| 方案 | 月费 | 包含 |
+|------|:---:|------|
+| **最低配（个人）** | **¥30-50** | Hermes Agent + DeepSeek API |
+| 标准配（个人进阶） | ¥50-100 | Hermes + 移动云 g1 VPS 跑第二个 Agent |
+| 小团队（3 Agent） | ¥200-300 | Hermes ×3 + ECS 中枢 + DeepSeek API |
+| 薅羊毛配 | ¥0-20 | Qwen Code 免费 API + Trae 免费 IDE |
+| 国外全家桶 | $50-200 | Claude Code + Cursor + Copilot + VPN 月费
