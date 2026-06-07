@@ -5,7 +5,7 @@
 <h1 align="center">OMIMA</h1>
 <p align="center"><strong>你的无感脑机</strong></p>
 <p align="center">
-  纯粹的工具，不是助理<br>
+  以人为本的下一代互联网应用协议标准<br>
   微信 / 飞书连接，不用有线
 </p>
 
