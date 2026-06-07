@@ -1,11 +1,14 @@
 package orchestrator
 
 import (
+	"bytes"
 	"context"
 	"encoding/json"
 	"fmt"
 	"log"
 	"math"
+	"net/http"
+	"os"
 	"time"
 
 	"github.com/jackc/pgx/v5/pgxpool"
@@ -477,9 +480,44 @@ func scanRedispatchQueued(ctx context.Context, pool *pgxpool.Pool) {
 			continue
 		}
 
-		// Dispatch via gateway — in Go we call directly
-		log.Printf("scanner: redispatch queued task %s (%s)", t.ID, truncate(t.Title, 40))
-		// The actual dispatch logic will be in intake.go
+		// Dispatch via gateway HTTP
+		gatewayURL := os.Getenv("GATEWAY_URL")
+		if gatewayURL == "" {
+			gatewayURL = "http://***REMOVED***:8001"
+		}
+
+		payload, _ := json.Marshal(map[string]interface{}{
+			"task_id":         t.ID,
+			"target_agent_id": t.TargetAgentID,
+			"task": map[string]interface{}{
+				"id":        t.ID,
+				"title":     t.Title,
+				"task_type": t.TaskType,
+			},
+		})
+
+		client := &http.Client{Timeout: 5 * time.Second}
+		resp, err := client.Post(gatewayURL+"/tasks/dispatch", "application/json", bytes.NewReader(payload))
+		if err != nil {
+			log.Printf("scanner: redispatch task %s HTTP fail: %v", t.ID, err)
+			continue
+		}
+		resp.Body.Close()
+
+		if resp.StatusCode >= 200 && resp.StatusCode < 300 {
+			log.Printf("scanner: redispatched task %s (%s)", t.ID, truncate(t.Title, 40))
+			// Log event
+			evtPayload, _ := json.Marshal(map[string]string{
+				"scanned_at": now.Format(time.RFC3339),
+				"method":     "gateway_post",
+			})
+			pool.Exec(ctx,
+				`INSERT INTO events (task_id, event_type, message, level, payload)
+				 VALUES ($1, 'task.redispatched', 'Re-dispatched via gateway', 'info', $2)`,
+				t.ID, evtPayload)
+		} else {
+			log.Printf("scanner: redispatch task %s HTTP %d", t.ID, resp.StatusCode)
+		}
 	}
 }
 
