@@ -2,6 +2,7 @@ package ironlaw
 
 import (
 	"encoding/json"
+	"regexp"
 	"strings"
 )
 
@@ -63,6 +64,51 @@ func checkRule3TaskGranularity(title, description string, estimatedHours *float6
 			Rule:        3,
 			Message:     "任务描述包含多个串行步骤连接词，疑似大任务，建议拆分。",
 			AutoFixable: true,
+		}
+	}
+	return nil
+}
+
+func checkRule2OwnershipLock(task map[string]interface{}) *RuleViolation {
+	caps, _ := task["required_capabilities"].(map[string]interface{})
+	if caps == nil || len(caps) == 0 {
+		return &RuleViolation{
+			Rule:        2,
+			Message:     "任务缺少 required_capabilities，无法确定 agent 归属，可能导致执行冲突。请指定至少一个 capability 标签。",
+			AutoFixable: true,
+		}
+	}
+	return nil
+}
+
+var reRule4Destructive = regexp.MustCompile(`(?i)(删|drop|truncate|clear|wipe|purge)`)
+
+func checkRule4ScopeLock(task map[string]interface{}) *RuleViolation {
+	desc := stringField(task, "description")
+	descLower := strings.ToLower(desc)
+
+	dbKeywords := []string{"数据库", "database", "db", "表", "table", "collection", "索引", "index"}
+	hasDBRef := false
+	for _, kw := range dbKeywords {
+		if strings.Contains(descLower, kw) {
+			hasDBRef = true
+			break
+		}
+	}
+
+	if hasDBRef && reRule4Destructive.MatchString(desc) {
+		payload, _ := task["payload"].(map[string]interface{})
+		if payload != nil {
+			if bc, ok := payload["backup_confirmed"]; ok {
+				if confirmed, ok := bc.(bool); ok && confirmed {
+					return nil
+				}
+			}
+		}
+		return &RuleViolation{
+			Rule:        4,
+			Message:     "疑似数据库破坏性操作，必须在 payload 中设置 backup_confirmed: true 并确认备份已完成。",
+			AutoFixable: false,
 		}
 	}
 	return nil
@@ -144,6 +190,16 @@ func ValidateTaskBeforeDispatch(task map[string]interface{}) (warnings []string,
 	}
 
 	if v := checkRule1ContextRequired(task); v != nil {
+		return warnings, v
+	}
+
+	if v := checkRule2OwnershipLock(task); v != nil {
+		if v.AutoFixable {
+			warnings = append(warnings, v.Error())
+		}
+	}
+
+	if v := checkRule4ScopeLock(task); v != nil {
 		return warnings, v
 	}
 
