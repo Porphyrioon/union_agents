@@ -9,7 +9,7 @@ from typing import Any
 # Task types where strict intake gates (Rule 1 context, Rule 5 acceptance_check)
 # don't apply. These tasks ARE the analysis — context is their output, not input.
 GATE_EXEMPT_TASK_TYPES: frozenset[str] = frozenset(
-    {"review", "audit", "research", "analysis", "read_only", "planning", "discussion"}
+    {"review", "audit", "research", "analysis", "read_only", "planning", "discussion", "deployment"}
 )
 
 

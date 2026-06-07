@@ -3,10 +3,12 @@ export interface Task {
   title: string;
   task_type: string;
   status: string;
+  attempt_no: number;
   payload: Record<string, unknown>;
   dependencies: string[];
   priority: number;
   required_capabilities: Record<string, unknown> | string[] | null;
+  acceptance_check: Record<string, unknown> | null;
 }
 
 export class OrchestratorApi {
@@ -39,7 +41,13 @@ export class OrchestratorApi {
       model_policy: 'claude-subscription',
       max_concurrency: 1,
       network_capabilities: ['outbound-http'],
-      capabilities: { agent: 'claude', claude: true, coding: true, review: true },
+      capabilities: {
+        agent: 'claude',
+        claude: true,
+        coding: true,
+        review: true,
+        provider_auth: true,
+      },
     };
     const res = await this.post<{ agent_id: string }>('/agents/register', body);
     return res.agent_id;
@@ -54,20 +62,30 @@ export class OrchestratorApi {
     await this.post(`/tasks/${taskId}/heartbeat`, { agent_id: agentId });
   }
 
-  async complete(taskId: string, agentId: string, summary: string, artifacts: string[]): Promise<void> {
+  async complete(
+    taskId: string,
+    agentId: string,
+    summary: string,
+    artifacts: string[],
+    acceptanceResult: string = 'pass',
+  ): Promise<void> {
     await this.post(`/tasks/${taskId}/complete`, {
       agent_id: agentId,
       summary,
       artifact_uris: artifacts,
-      acceptance_result: 'pass',
+      acceptance_result: acceptanceResult,
     });
   }
 
-  async fail(taskId: string, agentId: string, errorType: string, errorMessage: string): Promise<void> {
-    await this.post(`/tasks/${taskId}/fail`, {
+  async fail(taskId: string, agentId: string, errorType: string, errorMessage: string, blockedUntil?: string): Promise<void> {
+    const body: Record<string, unknown> = {
       agent_id: agentId,
       error_type: errorType,
       error_message: errorMessage,
-    });
+    };
+    if (blockedUntil) {
+      body['blocked_until'] = blockedUntil;
+    }
+    await this.post(`/tasks/${taskId}/fail`, body);
   }
 }

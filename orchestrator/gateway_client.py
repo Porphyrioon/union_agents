@@ -60,7 +60,12 @@ def gateway_post(path: str, payload: dict[str, Any], *, _retry: bool = True) -> 
     Retries once with a fresh token on 401.
     Never raises — caller should treat False as a soft failure.
     """
-    token = _get_token()
+    try:
+        token = _get_token()
+    except Exception as exc:
+        logger.warning("gateway_client: cannot get token — %s", exc)
+        return False
+
     body = json.dumps(payload).encode()
     req = urllib.request.Request(
         f"{GATEWAY_URL.rstrip('/')}{path}",

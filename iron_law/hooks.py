@@ -6,6 +6,14 @@ from typing import Any
 from iron_law.logging import ils_log
 
 
+class HookBlockError(Exception):
+    """Raised by hooks that need to block task progression."""
+    def __init__(self, rule: int, message: str):
+        self.rule = rule
+        self.message = message
+        super().__init__(f"[Hook Block Rule {rule}] {message}")
+
+
 def on_intake(intent_packet: dict[str, Any]) -> None:
     """Called when a task enters the ILS intake pipeline."""
     ils_log.info(
@@ -17,7 +25,7 @@ def on_intake(intent_packet: dict[str, Any]) -> None:
     )
 
 
-def on_dispatch(task_id: str, agent_id: str, required_caps: dict[str, Any]) -> None:
+def on_dispatch(task_id: str, agent_id: str, required_caps: dict[str, Any], ownership_conflicts: list[dict[str, Any]] | None = None) -> None:
     """Called when a task is dispatched to an agent."""
     ils_log.info(
         "ILS_G004_dispatch",

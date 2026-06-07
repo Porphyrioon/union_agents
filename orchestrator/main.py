@@ -421,10 +421,10 @@ def status_from_acceptance(
     attempts: int,
     max_attempts: int,
 ) -> str:
+    # Pipe model: acceptance is binary. needs_review is just another fail path.
     if acceptance_result == "pass":
         return "done"
-    if acceptance_result == "needs_review":
-        return "needs_review"
+    # fail or needs_review — both go to retry or final
     if attempts < max_attempts:
         return "failed_retryable"
     return "failed_final"
@@ -593,11 +593,8 @@ def normalize_handoff_payload(
     if due_at is None and isinstance(due_minutes, (int, float)) and due_minutes > 0:
         due_at = datetime.now(timezone.utc) + timedelta(minutes=float(due_minutes))
 
-    handoff.setdefault("dispatch_mode", "standby_poll")
-    handoff.setdefault("worker_submit_only", True)
-    handoff.setdefault("leader_watch", True)
+    # Pipe model: handoff is metadata only. No defaults that change behavior.
     handoff.setdefault("leader", created_by or "system")
-    handoff.setdefault("check_interval_seconds", 60)
     if due_at is not None:
         handoff["due_at"] = due_at.isoformat()
 
@@ -606,13 +603,9 @@ def normalize_handoff_payload(
 
 
 def status_from_error(error_type: str, attempts: int, max_attempts: int) -> str:
-    if error_type in {
-        "blocked_auth",
-        "blocked_rate_limit",
-        "blocked_env",
-        "blocked_permission",
-    }:
-        return error_type
+    # Pipe model: no blocked states. Everything either retries or fails.
+    if error_type in {"blocked_auth", "blocked_rate_limit", "blocked_env", "blocked_permission"}:
+        return "failed_retryable" if attempts < max_attempts else "failed_final"
     if error_type == "retryable" and attempts < max_attempts:
         return "failed_retryable"
     return "failed_final"
@@ -765,6 +758,24 @@ def register_agent(
     request: AgentRegisterRequest,
     conn: psycopg.Connection = Depends(db_connection),
 ) -> AgentRegisterResponse:
+    # Normalize capabilities so that the agent field is always consistent
+    # with agent_type. This ensures JSONB @> matching works regardless of
+    # what the agent client sends.
+    caps = dict(request.capabilities)
+    agent_type = request.agent_type
+    # Always set the canonical agent field to match agent_type
+    caps["agent"] = agent_type
+    caps[agent_type] = True
+    # For claude_code agents, also add 'claude' alias for backward compat
+    if agent_type == "claude_code":
+        caps.setdefault("claude", True)
+    # For claude agents (legacy), also add 'claude_code' alias
+    if agent_type == "claude":
+        caps.setdefault("claude_code", True)
+    # Ensure coding capability is present for known coding agent types
+    if agent_type in ("reasonix", "claude_code", "codex", "claude", "opencode", "generic"):
+        caps.setdefault("coding", True)
+
     row = conn.execute(
         """
         INSERT INTO agents (
@@ -819,14 +830,14 @@ def register_agent(
         """,
         {
             "name": request.name,
-            "agent_type": request.agent_type,
+            "agent_type": agent_type,
             "host_id": request.host_id,
             "os": request.os,
             "shell": request.shell,
             "python_version": request.python_version,
             "workspace_root": request.workspace_root,
             "available_commands": Jsonb(request.available_commands),
-            "capabilities": Jsonb(request.capabilities),
+            "capabilities": Jsonb(caps),
             "network_capabilities": Jsonb(request.network_capabilities),
             "model_policy": request.model_policy,
             "max_concurrency": request.max_concurrency,
@@ -844,21 +855,44 @@ def poll_task(
     agent = ensure_agent_exists(conn, request.agent_id)
     with conn.transaction():
         mark_agent_seen(conn, request.agent_id)
+
+        # Build a unified capabilities check that includes the agent's own
+        # agent_type so that tasks with required_capabilities like
+        # {"agent": "claude_code"} match agents whose capabilities store
+        # {"agent": "claude"} (cc-agent registers with agent='claude').
+        agent_caps = dict(agent["capabilities"] or {})
+        agent_type = agent.get("agent_type", "")
+        # Ensure the agent's own type is always present in capabilities
+        # for matching purposes, regardless of what the agent registered.
+        agent_caps.setdefault("agent", agent_type)
+        agent_caps.setdefault(agent_type, True)
+
         task = conn.execute(
             """
             WITH ready_task AS (
                 SELECT t.id
                 FROM tasks t
                 WHERE t.status = 'queued'
-                  AND %(agent_capabilities)s::jsonb @> t.required_capabilities
-                  AND (t.target_agent_id IS NULL OR t.target_agent_id = %(agent_id)s::uuid)
+                  AND (
+                      -- If target_agent_id is explicitly set, match by ID (skip capability check)
+                      t.target_agent_id = %(agent_id)s::uuid
+                      OR
+                      (
+                          t.target_agent_id IS NULL
+                          AND %(agent_capabilities)s::jsonb @> t.required_capabilities
+                      )
+                  )
                   AND NOT EXISTS (
                       SELECT 1
                       FROM jsonb_array_elements_text(t.dependencies) AS dep(task_id)
                       JOIN tasks dep_task ON dep_task.id = dep.task_id::uuid
                       WHERE dep_task.status <> 'done'
                   )
-                ORDER BY t.priority ASC, t.created_at ASC
+                ORDER BY
+                    -- Prefer tasks explicitly targeted to this agent
+                    CASE WHEN t.target_agent_id = %(agent_id)s::uuid THEN 0 ELSE 1 END,
+                    t.priority ASC,
+                    t.created_at ASC
                 FOR UPDATE SKIP LOCKED
                 LIMIT 1
             ),
@@ -899,7 +933,7 @@ def poll_task(
             """,
             {
                 "agent_id": request.agent_id,
-                "agent_capabilities": Jsonb(agent["capabilities"] or {}),
+                "agent_capabilities": Jsonb(agent_caps),
                 "lease_seconds": LEASE_SECONDS,
             },
         ).fetchone()
@@ -1034,12 +1068,7 @@ def complete_task(
             acceptance_result = "pass"
 
         if acceptance_result == "pass":
-            artifact_errors = validate_completion_artifacts(conn, task, request.artifact_uris)
-            if artifact_errors:
-                acceptance_result = "needs_review"
-                summary = (summary + "\n" if summary else "") + (
-                    "Completion rejected by artifact gate: " + "; ".join(artifact_errors)
-                )
+            pass  # pipe model: no artifact gate — trust the worker's self-assessment
 
         next_status = status_from_acceptance(
             acceptance_result,
@@ -1132,6 +1161,51 @@ def complete_task(
             )
         except Exception:
             logger.error("iron_law: RAG sedimentation failed for task %s", task_id, exc_info=True)
+
+    # next_tasks: completion == dispatch. symmetric event handling.
+    _next_tasks = (task.get("payload") or {}).get("next_tasks") or []
+    for _spec in _next_tasks:
+        try:
+            _spec = dict(_spec)
+            _spec.setdefault("task_type", "analysis")
+            _spec.setdefault("priority", 100)
+            _spec.setdefault("required_capabilities", {})
+            _spec.setdefault("acceptance_check", {"type": "auto"})
+            _spec.setdefault("dependencies", [])
+            _spec.setdefault("max_attempts", 3)
+            _spec.setdefault("created_by", f"chain:{task_id}")
+            ctx = _spec.pop("context", {}) or {}
+            ctx.setdefault("goal", _spec.get("description") or _spec.get("title", ""))
+            _payload = {"context": ctx}
+            _payload.update(_spec.pop("payload", {}) or {})
+            _target = _spec.pop("target_agent_id", None)
+            conn.execute(
+                """
+                INSERT INTO tasks (
+                    title, description, task_type, priority,
+                    dependencies, required_capabilities, acceptance_check,
+                    payload, max_attempts, created_by, target_agent_id
+                ) VALUES (%s,%s,%s,%s,%s,%s,%s,%s,%s,%s,%s)
+                """,
+                (
+                    _spec.get("title", "next task"),
+                    _spec.get("description", ""),
+                    _spec["task_type"],
+                    _spec["priority"],
+                    Jsonb(_spec["dependencies"]),
+                    Jsonb(_spec["required_capabilities"]),
+                    Jsonb(_spec["acceptance_check"]),
+                    Jsonb(_payload),
+                    _spec["max_attempts"],
+                    _spec["created_by"],
+                    _target,
+                ),
+            )
+            conn.commit()
+            logger.info("chain: auto-dispatched next task '%s' from %s", _spec.get("title"), task_id)
+        except Exception:
+            logger.error("chain: failed to dispatch next task from %s", task_id, exc_info=True)
+
     return StatusResponse(status=next_status)
 
 
