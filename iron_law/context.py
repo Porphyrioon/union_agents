@@ -329,6 +329,7 @@ def assemble_context(
     raw_demand: str,
     project: str = "omima",
     task_id: str | None = None,
+    task_type: str = "coding",
     extra: dict[str, Any] | None = None,
 ) -> dict[str, Any]:
     """

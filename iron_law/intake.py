@@ -25,6 +25,12 @@ from iron_law.rules import RuleViolation, validate_task_before_dispatch, GATE_EX
 from iron_law.hooks import on_intake, on_dispatch, on_completion, HookBlockError
 from iron_law.intent_packet import IntentPacket, IntentType
 from iron_law.ownership import get_registry, OwnershipConflictError
+from iron_law.prompts import (
+    get_thermos_review_prompt,
+    get_pstack_context,
+    HANDOFF_SCHEMA,
+    HANDOFF_MINIMAL,
+)
 
 logger = logging.getLogger("iron_law.intake")
 
@@ -66,6 +72,11 @@ class TaskWithContextRequest(BaseModel):
     max_turns: int = 60
     priority: int = 50
     dependencies: list[str] = Field(default_factory=list)
+    # Orchestrate handoff 字段
+    handoff_schema: str = "1.0"
+    handoff_artifacts: list[str] = Field(default_factory=list)
+    handoff_verifier: str | None = None
+    handoff_parent_task: str | None = None
 
 
 class ProjectContextRequest(BaseModel):
@@ -189,16 +200,27 @@ def create_task_with_context(
     铁律任务创建：自动注入上下文，校验规则，发布到 Orchestrator 队列。
     比直接 POST /tasks 多了：上下文注入 + 规则校验 + 巡检。
     """
-    # 1. 组装 context
+    # 1. 组装 context (含 pstack 前置推理)
     context = assemble_context(
         raw_demand=req.context_goal,
         project=req.project,
+        task_type=req.task_type,
         extra={
             "relevant_files": req.relevant_files,
             "constraints": req.constraints,
             "estimated_hours": req.estimated_hours,
         },
     )
+
+    # 1b. 注入 pstack 前置推理检查表
+    pstack_ctx = get_pstack_context(req.task_type)
+    context["pstack"] = pstack_ctx
+
+    # 1c. 注入 thermos 审查 prompt（仅 review 类任务）
+    instruction = req.description
+    if req.task_type == "review":
+        review_prompt = get_thermos_review_prompt("both")
+        instruction = f"{review_prompt}\n\n---\n## 任务说明\n{req.description}"
 
     # 2. 构造任务
     # Exempt task types default to "auto" acceptance so Rule 5 doesn't block them.
@@ -212,8 +234,14 @@ def create_task_with_context(
         "task_type": req.task_type,
         "acceptance_check": acceptance_check,
         "required_capabilities": req.required_capabilities,
+        "handoff": {
+            "schema": req.handoff_schema,
+            "artifacts": req.handoff_artifacts,
+            "verifier": req.handoff_verifier,
+            "parent_task": req.handoff_parent_task,
+        },
         "payload": {
-            "instruction": req.description,
+            "instruction": instruction,
             "context": context,
             "estimated_hours": req.estimated_hours,
         },
