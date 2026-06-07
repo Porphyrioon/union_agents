@@ -855,6 +855,11 @@ def poll_task(
     agent = ensure_agent_exists(conn, request.agent_id)
     with conn.transaction():
         mark_agent_seen(conn, request.agent_id)
+        # Update last_poll_at so scanner can detect degraded agents (ILS v2.3)
+        conn.execute(
+            "UPDATE agents SET last_poll_at = now() WHERE id = %s",
+            (request.agent_id,),
+        )
 
         # Build a unified capabilities check that includes the agent's own
         # agent_type so that tasks with required_capabilities like
@@ -1178,7 +1183,8 @@ def complete_task(
             ctx.setdefault("goal", _spec.get("description") or _spec.get("title", ""))
             _payload = {"context": ctx}
             _payload.update(_spec.pop("payload", {}) or {})
-            _target = _spec.pop("target_agent_id", None)
+            _target_raw = _spec.pop("target_agent_id", None)
+            _target = UUID(_target_raw) if _target_raw and not isinstance(_target_raw, UUID) else _target_raw
             conn.execute(
                 """
                 INSERT INTO tasks (
@@ -1423,7 +1429,7 @@ def create_task(
             Jsonb(payload),
             request.max_attempts,
             request.created_by,
-            request.target_agent_id,
+            UUID(request.target_agent_id) if isinstance(request.target_agent_id, str) else request.target_agent_id,
         ),
     ).fetchone()
     conn.commit()

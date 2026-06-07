@@ -16,6 +16,7 @@ from psycopg.types.json import Jsonb
 
 SCAN_INTERVAL_SECONDS = 60
 AGENT_OFFLINE_AFTER_SECONDS = 180
+AGENT_DEGRADED_AFTER_SECONDS = 60  # heartbeat OK but no poll in 60s → degraded
 NEEDS_REVIEW_TIMEOUT_HOURS = 72
 REASSIGN_AFTER_AGENT_OFFLINE_SECONDS = 1800  # 30 min
 ARCHIVE_TERMINAL_AFTER_HOURS = 24
@@ -271,6 +272,123 @@ def _scan_offline_agents(conn: psycopg.Connection) -> None:
             },
         )
         logger.info("scanner: agent %s (%s) -> offline", row["id"], row["name"])
+
+
+# ── scan step: degraded agents (heartbeat OK, no poll) ─────────────────
+
+def _scan_degraded_agents(conn: psycopg.Connection) -> None:
+    """Detect ghost agents: heartbeat process alive, but worker process dead.
+
+    An agent that sends heartbeats but never polls is a zombie — it shows
+    'online' but can never actually pick up tasks. Mark these as 'degraded'
+    so the system (and humans) can see the problem.
+    """
+    now = _utcnow()
+    cutoff = now - timedelta(seconds=AGENT_DEGRADED_AFTER_SECONDS)
+
+    # Agents that have NEVER polled (last_poll_at is NULL) while heartbeating
+    rows_null = conn.execute(
+        """
+        UPDATE agents
+        SET status = 'degraded', updated_at = %(now)s
+        WHERE status = 'online'
+          AND last_heartbeat_at IS NOT NULL
+          AND last_heartbeat_at >= %(heartbeat_cutoff)s
+          AND last_poll_at IS NULL
+        RETURNING id, name, host_id
+        """,
+        {
+            "now": now,
+            "heartbeat_cutoff": now - timedelta(seconds=AGENT_OFFLINE_AFTER_SECONDS),
+        },
+    ).fetchall()
+
+    for row in rows_null:
+        conn.execute(
+            """
+            INSERT INTO events (agent_id, event_type, message, level, payload)
+            VALUES (%(agent_id)s, 'agent.degraded', %(msg)s, 'warn', %(payload)s)
+            """,
+            {
+                "agent_id": row["id"],
+                "msg": "Agent has never polled — marking degraded.",
+                "payload": Jsonb({
+                    "reason": "never_polled",
+                    "name": row["name"],
+                    "host_id": row["host_id"],
+                }),
+            },
+        )
+        logger.warning("scanner: agent %s (%s) -> degraded (never polled)", row["id"], row["name"])
+
+    # Agents that polled but stopped (last_poll_at older than 60s)
+    rows_stale = conn.execute(
+        """
+        UPDATE agents
+        SET status = 'degraded', updated_at = %(now)s
+        WHERE status = 'online'
+          AND last_heartbeat_at IS NOT NULL
+          AND last_heartbeat_at >= %(heartbeat_cutoff)s
+          AND last_poll_at IS NOT NULL
+          AND last_poll_at < %(poll_cutoff)s
+        RETURNING id, name, host_id, last_poll_at
+        """,
+        {
+            "now": now,
+            "heartbeat_cutoff": now - timedelta(seconds=AGENT_OFFLINE_AFTER_SECONDS),
+            "poll_cutoff": cutoff,
+        },
+    ).fetchall()
+
+    for row in rows_stale:
+        conn.execute(
+            """
+            INSERT INTO events (agent_id, event_type, message, level, payload)
+            VALUES (%(agent_id)s, 'agent.degraded', %(msg)s, 'warn', %(payload)s)
+            """,
+            {
+                "agent_id": row["id"],
+                "msg": f"Agent poll stale ({AGENT_DEGRADED_AFTER_SECONDS}s) — marking degraded.",
+                "payload": Jsonb({
+                    "reason": "poll_stale",
+                    "name": row["name"],
+                    "host_id": row["host_id"],
+                    "last_poll_at": row["last_poll_at"].isoformat() if row["last_poll_at"] else None,
+                }),
+            },
+        )
+        logger.warning(
+            "scanner: agent %s (%s) -> degraded (last poll %s)",
+            row["id"], row["name"],
+            row["last_poll_at"].isoformat() if row["last_poll_at"] else "never",
+        )
+
+    # Recover: agents that were degraded but now polling again
+    rows_recover = conn.execute(
+        """
+        UPDATE agents
+        SET status = 'online', updated_at = %(now)s
+        WHERE status = 'degraded'
+          AND last_poll_at IS NOT NULL
+          AND last_poll_at >= %(poll_cutoff)s
+        RETURNING id, name
+        """,
+        {"now": now, "poll_cutoff": cutoff},
+    ).fetchall()
+
+    for row in rows_recover:
+        conn.execute(
+            """
+            INSERT INTO events (agent_id, event_type, message, level, payload)
+            VALUES (%(agent_id)s, 'agent.recovered', %(msg)s, 'info', %(payload)s)
+            """,
+            {
+                "agent_id": row["id"],
+                "msg": "Agent poll recovered — marked online.",
+                "payload": Jsonb({"name": row["name"]}),
+            },
+        )
+        logger.info("scanner: agent %s (%s) -> online (poll recovered)", row["id"], row["name"])
 
 
 # ── scan step 5: re-dispatch stale queued tasks ───────────────────────────
@@ -742,4 +860,5 @@ SCAN_STEPS[:] = [
     ("unblock_rate_limited", _scan_unblock_rate_limited),
     ("failed_retryable", _scan_failed_retryable),
     ("offline_agents", _scan_offline_agents),
+    ("degraded_agents", _scan_degraded_agents),
 ]
