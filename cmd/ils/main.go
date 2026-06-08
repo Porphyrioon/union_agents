@@ -16,6 +16,8 @@ func main() {
 	}
 
 	switch os.Args[1] {
+	case "daemon":
+		daemonRun()
 	case "check":
 		cmdCheck()
 	case "embed":
@@ -35,11 +37,20 @@ func printUsage() {
 	fmt.Println(`ILS — UnionAgents Iron Law System v` + ironlaw.Version + `
 
 用法:
+  ils daemon                   启动持久 worker 守护进程（HTTP轮询 + Gateway WSS）
   ils check <task.json>        验证任务是否符合铁律
   ils embed                    输出 AGENTS.md 内容（嵌入系统提示）
   ils version                  输出版本号
 
+daemon 环境变量:
+  ORCHESTRATOR_URL  编排器地址（默认 http://111.228.42.18:8000）
+  GATEWAY_URL       Gateway WS 地址（默认 ws://111.228.42.18:3389）
+  GATEWAY_PASSWORD  Gateway 登录密码
+  AGENT_ID          Agent ID（空则自动注册）
+  AGENT_NAME        Agent 显示名（默认 hostname-ils）
+
 示例:
+  GATEWAY_PASSWORD=xxx ils daemon
   echo '{"title":"修复登录","task_type":"coding"}' | ils check -
   ils check task.json
   ils embed >> ~/.claude/CLAUDE.md`)
@@ -54,10 +65,8 @@ func cmdEmbed() {
 }
 
 func cmdCheck() {
-	// Read input from file or stdin
 	var raw string
 	if len(os.Args) < 3 || os.Args[2] == "-" {
-		// Read from stdin
 		var buf strings.Builder
 		b := make([]byte, 4096)
 		for {
@@ -85,14 +94,12 @@ func cmdCheck() {
 		return
 	}
 
-	// Parse task
 	task, err := ironlaw.ParseTask(raw)
 	if err != nil {
 		fmt.Fprintf(os.Stderr, `{"status":"error","error":"invalid JSON: %v"}`+"\n", err)
 		os.Exit(1)
 	}
 
-	// Validate
 	warnings, err := ironlaw.ValidateTaskBeforeDispatch(task)
 
 	result := map[string]interface{}{
