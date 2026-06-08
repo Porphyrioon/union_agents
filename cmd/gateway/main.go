@@ -104,6 +104,31 @@ func main() {
 		writeJSON(w, http.StatusOK, map[string]string{"status": "dispatched"})
 	})
 
+	// Broadcast endpoint — receives events from orchestrator, broadcasts to clients
+	mux.HandleFunc("POST /broadcast", func(w http.ResponseWriter, r *http.Request) {
+		var evt map[string]interface{}
+		if err := json.NewDecoder(r.Body).Decode(&evt); err != nil {
+			writeJSON(w, http.StatusBadRequest, map[string]string{"error": "invalid body"})
+			return
+		}
+
+		taskID, _ := evt["task_id"].(string)
+		eventType, _ := evt["type"].(string)
+
+		if taskID == "" {
+			writeJSON(w, http.StatusBadRequest, map[string]string{"error": "task_id required"})
+			return
+		}
+
+		// Convert to JSON and broadcast to all connected clients
+		// Clients listening via WebSocket will receive events based on task_id subscription
+		payload, _ := json.Marshal(evt)
+		gateway.BroadcastToAllClients(payload)
+
+		slog.Info("broadcast event", "type", eventType, "task", taskID)
+		writeJSON(w, http.StatusOK, map[string]string{"status": "ok"})
+	})
+
 	// Middleware chain: CORS → auth → recover → log → timeout
 	var handler http.Handler = mux
 	handler = gateway.AuthMiddleware(pool)(handler)
