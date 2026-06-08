@@ -1,0 +1,42 @@
+[
+ {
+  "Description": "Generic API Key",
+  "StartLine": 1,
+  "EndLine": 1,
+  "StartColumn": 10,
+  "EndColumn": 0,
+  "Match": "API_KEY=sk-3da572c76a8b488fa17ad1121446201b",
+  "Secret": "sk-3da572c76a8b488fa17ad1121446201b",
+  "File": ".env",
+  "SymlinkFile": "",
+  "Commit": "a3b3e653b16bf8277a679905c12139a76a4d14be",
+  "Entropy": 3.8541632,
+  "Author": "TCC / 桃叉叉",
+  "Email": "turando516@gmail.com",
+  "Date": "2026-06-04T10:03:33Z",
+  "Message": "feat(ILS): TCC review pass on risk-register v2.1 and intent-packet-schema v2.1\n\n- risk-register.yaml: 6 risks (R1-R6) approved, 3 amendments (schema enforcement, gate split, R4 likelihood)\n- intent-packet-schema.yaml: ASR detection strategy fixed YAML format, timestamp type corrected\n- Both reviewed and signed by TCC / 桃叉叉 (Claude Code)",
+  "Tags": [],
+  "RuleID": "generic-api-key",
+  "Fingerprint": "a3b3e653b16bf8277a679905c12139a76a4d14be:.env:generic-api-key:1"
+ },
+ {
+  "Description": "Generic API Key",
+  "StartLine": 2,
+  "EndLine": 3,
+  "StartColumn": 15,
+  "EndColumn": 1,
+  "Match": "API_KEY=sk-3da572c76a8b488fa17ad1121446201b",
+  "Secret": "sk-3da572c76a8b488fa17ad1121446201b",
+  "File": "start_老三.bat",
+  "SymlinkFile": "",
+  "Commit": "a3b3e653b16bf8277a679905c12139a76a4d14be",
+  "Entropy": 3.8541632,
+  "Author": "TCC / 桃叉叉",
+  "Email": "turando516@gmail.com",
+  "Date": "2026-06-04T10:03:33Z",
+  "Message": "feat(ILS): TCC review pass on risk-register v2.1 and intent-packet-schema v2.1\n\n- risk-register.yaml: 6 risks (R1-R6) approved, 3 amendments (schema enforcement, gate split, R4 likelihood)\n- intent-packet-schema.yaml: ASR detection strategy fixed YAML format, timestamp type corrected\n- Both reviewed and signed by TCC / 桃叉叉 (Claude Code)",
+  "Tags": [],
+  "RuleID": "generic-api-key",
+  "Fingerprint": "a3b3e653b16bf8277a679905c12139a76a4d14be:start_老三.bat:generic-api-key:2"
+ }
+]

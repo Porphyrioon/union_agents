@@ -1,7 +1,7 @@
 [Unit]
 Description=UnionAgents Go Orchestrator
-After=network.target postgresql.service
-Requires=postgresql.service
+After=network.target
+# PostgreSQL runs in Docker, not as a systemd unit
 
 [Service]
 Type=simple

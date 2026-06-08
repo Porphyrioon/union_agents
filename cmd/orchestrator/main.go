@@ -53,6 +53,8 @@ func main() {
 	mux.HandleFunc("GET /tasks/stats", orchestrator.TaskStats)
 	mux.HandleFunc("POST /agents/register", orchestrator.AgentRegister)
 	mux.HandleFunc("POST /agents/{agentID}/heartbeat", orchestrator.Heartbeat)
+	mux.HandleFunc("GET /agents", orchestrator.AgentList)
+	mux.HandleFunc("GET /agents/{agentID}", orchestrator.AgentGet)
 
 	// Middleware chain: recover → log → timeout
 	handler := recoverMiddleware(loggingMiddleware(mux))

@@ -179,3 +179,129 @@ API Key 失效 → blocked_auth | 网络中断 → 重试3次 | 任务超时 →
 	w.WriteHeader(http.StatusOK)
 	writeJSON(w, resp)
 }
+// AgentList handles GET /agents — returns all agents with heartbeat status.
+func AgentList(w http.ResponseWriter, r *http.Request) {
+	if pool == nil {
+		http.Error(w, `{"error":"db not initialized"}`, http.StatusServiceUnavailable)
+		return
+	}
+
+	ctx, cancel := context.WithTimeout(r.Context(), 3*time.Second)
+	defer cancel()
+
+	rows, err := pool.Query(ctx,
+		`SELECT id, name, agent_type, host_id, os, shell, status, max_concurrency,
+		 last_heartbeat_at, created_at, updated_at
+		 FROM agents ORDER BY name`)
+	if err != nil {
+		slog.Error("agent list query", "err", err)
+		http.Error(w, `{"error":"db error"}`, http.StatusInternalServerError)
+		return
+	}
+	defer rows.Close()
+
+	type AgentSummary struct {
+		ID              string    `json:"id"`
+		Name            string    `json:"name"`
+		AgentType       string    `json:"agent_type"`
+		HostID          string    `json:"host_id"`
+		OS              string    `json:"os"`
+		Shell           string    `json:"shell"`
+		Status          string    `json:"status"`
+		MaxConcurrency  int       `json:"max_concurrency"`
+		LastHeartbeatAt time.Time `json:"last_heartbeat_at"`
+		HeartbeatAgo    string    `json:"heartbeat_ago"`
+		CreatedAt       time.Time `json:"created_at"`
+		UpdatedAt       time.Time `json:"updated_at"`
+	}
+
+	agents := make([]AgentSummary, 0)
+	now := time.Now().UTC()
+
+	for rows.Next() {
+		var a AgentSummary
+		if err := rows.Scan(&a.ID, &a.Name, &a.AgentType, &a.HostID, &a.OS, &a.Shell,
+			&a.Status, &a.MaxConcurrency, &a.LastHeartbeatAt, &a.CreatedAt, &a.UpdatedAt); err != nil {
+			continue
+		}
+		a.HeartbeatAgo = now.Sub(a.LastHeartbeatAt).Truncate(time.Second).String()
+		agents = append(agents, a)
+	}
+
+	w.Header().Set("Content-Type", "application/json")
+	json.NewEncoder(w).Encode(map[string]interface{}{
+		"agents": agents,
+		"count":  len(agents),
+	})
+}
+
+// AgentGet handles GET /agents/{agentID} — returns single agent with recent tasks.
+func AgentGet(w http.ResponseWriter, r *http.Request) {
+	if pool == nil {
+		http.Error(w, `{"error":"db not initialized"}`, http.StatusServiceUnavailable)
+		return
+	}
+
+	agentID := r.PathValue("agentID")
+	if agentID == "" {
+		http.Error(w, `{"error":"agentID required"}`, http.StatusBadRequest)
+		return
+	}
+
+	ctx, cancel := context.WithTimeout(r.Context(), 5*time.Second)
+	defer cancel()
+
+	type AgentDetail struct {
+		ID              string                 `json:"id"`
+		Name            string                 `json:"name"`
+		AgentType       string                 `json:"agent_type"`
+		HostID          string                 `json:"host_id"`
+		OS              string                 `json:"os"`
+		Shell           string                 `json:"shell"`
+		Status          string                 `json:"status"`
+		Capabilities    map[string]interface{} `json:"capabilities"`
+		MaxConcurrency  int                    `json:"max_concurrency"`
+		LastHeartbeatAt time.Time              `json:"last_heartbeat_at"`
+		HeartbeatAgo    string                 `json:"heartbeat_ago"`
+		CreatedAt       time.Time              `json:"created_at"`
+	}
+
+	var a AgentDetail
+	var capsJSON []byte
+	err := pool.QueryRow(ctx,
+		`SELECT id, name, agent_type, host_id, os, shell, status,
+		 capabilities, max_concurrency, last_heartbeat_at, created_at
+		 FROM agents WHERE id = $1`, agentID,
+	).Scan(&a.ID, &a.Name, &a.AgentType, &a.HostID, &a.OS, &a.Shell,
+		&a.Status, &capsJSON, &a.MaxConcurrency, &a.LastHeartbeatAt, &a.CreatedAt)
+	if err != nil {
+		http.Error(w, `{"error":"agent not found"}`, http.StatusNotFound)
+		return
+	}
+	json.Unmarshal(capsJSON, &a.Capabilities)
+	a.HeartbeatAgo = time.Now().UTC().Sub(a.LastHeartbeatAt).Truncate(time.Second).String()
+
+	// Recent tasks for this agent
+	taskRows, err := pool.Query(ctx,
+		`SELECT id, title, status, created_at
+		 FROM tasks WHERE target_agent_id = $1
+		 ORDER BY created_at DESC LIMIT 10`, agentID)
+	tasks := make([]map[string]interface{}, 0)
+	if err == nil {
+		defer taskRows.Close()
+		for taskRows.Next() {
+			var id, title, status string
+			var ca time.Time
+			taskRows.Scan(&id, &title, &status, &ca)
+			tasks = append(tasks, map[string]interface{}{
+				"id": id, "title": title, "status": status, "created_at": ca,
+			})
+		}
+	}
+
+	w.Header().Set("Content-Type", "application/json")
+	json.NewEncoder(w).Encode(map[string]interface{}{
+		"agent": a,
+		"recent_tasks": tasks,
+	})
+}
