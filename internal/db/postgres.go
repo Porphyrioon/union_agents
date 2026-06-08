@@ -133,6 +133,34 @@ $$ LANGUAGE plpgsql`,
 		'online','healthy','degraded','offline','unhealthy','dead','draining','***REMOVED***d'
 	]))`,
 
+	// Dead letter queue (v1.2 — P1-5)
+	`CREATE TABLE IF NOT EXISTS dead_letter (
+		id uuid DEFAULT gen_random_uuid() NOT NULL PRIMARY KEY,
+		original_task_id uuid NOT NULL,
+		title text NOT NULL,
+		description text DEFAULT '' NOT NULL,
+		task_type text NOT NULL,
+		priority integer NOT NULL,
+		max_attempts integer NOT NULL,
+		payload jsonb DEFAULT '{}' NOT NULL,
+		required_capabilities jsonb DEFAULT '{}' NOT NULL,
+		acceptance_check jsonb DEFAULT '{}' NOT NULL,
+		created_by text NOT NULL,
+		target_agent_id uuid,
+		last_status text NOT NULL,
+		last_lease_owner uuid,
+		failure_reason text,
+		failure_summary text,
+		attempt_count integer DEFAULT 0 NOT NULL,
+		events_summary jsonb DEFAULT '[]' NOT NULL,
+		original_created_at timestamptz,
+		original_updated_at timestamptz,
+		archived_at timestamptz DEFAULT now() NOT NULL,
+		created_at timestamptz DEFAULT now() NOT NULL
+	)`,
+	`CREATE INDEX IF NOT EXISTS idx_dead_letter_original_task ON dead_letter (original_task_id)`,
+	`CREATE INDEX IF NOT EXISTS idx_dead_letter_archived_at ON dead_letter (archived_at)`,
+
 	// Tasks
 	`CREATE TABLE IF NOT EXISTS tasks (
     id uuid DEFAULT gen_random_uuid() NOT NULL PRIMARY KEY,
