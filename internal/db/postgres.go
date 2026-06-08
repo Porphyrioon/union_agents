@@ -21,7 +21,7 @@ func DSNFromEnv() string {
 	return fmt.Sprintf(
 		"postgres://%s:%s@%s:%s/%s?sslmode=%s",
 		envDefault("DB_USER", "postgres"),
-		envDefault("DB_PASSWORD", "postgres"),
+		os.Getenv("DB_PASSWORD"),
 		envDefault("DB_HOST", "***REMOVED***"),
 		envDefault("DB_PORT", "5432"),
 		envDefault("DB_NAME", "***REMOVED***"),

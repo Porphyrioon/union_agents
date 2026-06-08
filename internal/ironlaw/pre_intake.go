@@ -143,7 +143,7 @@ func SearchSimilarCases(rawText string, topK int) []SimilarCase {
 	if ragSearchFunc != nil {
 		results, err := ragSearchFunc(rawText, topK)
 		if err != nil {
-			slog.Error("pre-intake RAG search failed", "err", err)
+			slog.Warn("pre-intake RAG search failed", "err", err)
 			return nil
 		}
 		cases := make([]SimilarCase, 0, len(results))
@@ -169,7 +169,7 @@ func SearchSimilarCases(rawText string, topK int) []SimilarCase {
 	url := ragBaseURL + "/cases/search"
 	req, err := http.NewRequest("POST", url, bytes.NewReader(body))
 	if err != nil {
-		slog.Error("pre-intake RAG build request", "err", err)
+		slog.Warn("pre-intake RAG: build request failed", "err", err)
 		return nil
 	}
 	req.Header.Set("Content-Type", "application/json")
@@ -177,7 +177,7 @@ func SearchSimilarCases(rawText string, topK int) []SimilarCase {
 	client := &http.Client{Timeout: 8 * time.Second}
 	resp, err := client.Do(req)
 	if err != nil {
-		slog.Error("pre-intake RAG search failed", "err", err)
+		slog.Warn("pre-intake RAG search failed", "err", err)
 		return nil
 	}
 	defer resp.Body.Close()
@@ -186,7 +186,7 @@ func SearchSimilarCases(rawText string, topK int) []SimilarCase {
 		Results []ragResult `json:"results"`
 	}
 	if err := json.NewDecoder(resp.Body).Decode(&result); err != nil {
-		slog.Error("pre-intake RAG decode", "err", err)
+		slog.Warn("pre-intake RAG: decode failed", "err", err)
 		return nil
 	}
 
@@ -214,10 +214,10 @@ func extractLesson(c struct {
 		if len([]rune(s)) > 120 {
 			s = string([]rune(s)[:120])
 		}
-		parts = append(parts, "\u2713 "+s)
+		parts = append(parts, "✓ "+s)
 	}
 	if c.AcceptanceResult == "fail" {
-		parts = append(parts, "\u2717 验收失败")
+		parts = append(parts, "✗ 验收失败")
 	}
 	if c.Goal != "" && len([]rune(c.Goal)) < 100 {
 		parts = append(parts, "目标: "+c.Goal)
@@ -373,13 +373,7 @@ func Enrich(rawText, userID, project string) EnrichmentPacket {
 		ProcessingMs:   elapsed,
 	}
 
-	slog.Info("pre_intake enriched",
-		"risk", riskLevel,
-		"ambiguities", len(flags),
-		"similar", len(cases),
-		"compound", isCompound,
-		"ms", fmt.Sprintf("%.1f", elapsed),
-	)
+	slog.Info("pre_intake enriched", "risk", riskLevel, "ambiguities", len(flags), "similar", len(cases), "compound", isCompound, "ms", elapsed)
 
 	return packet
 }
