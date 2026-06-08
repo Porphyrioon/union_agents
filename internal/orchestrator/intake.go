@@ -1,6 +1,7 @@
 package orchestrator
 
 import (
+	"bytes"
 	"context"
 	"encoding/json"
 	"fmt"
@@ -75,6 +76,88 @@ type CompleteTaskRequest struct {
 	ErrorMessage     *string `json:"error_message,omitempty"`
 	Summary          *string `json:"summary,omitempty"`
 	AcceptanceResult string  `json:"acceptance_result,omitempty"`
+}
+
+// GetTask handles GET /tasks/{taskID} — returns task status + latest attempt summary.
+// This endpoint is consumed by Cockpit's HTTP poll fallback (fetch_task_status).
+func GetTask(w http.ResponseWriter, r *http.Request) {
+	taskID := r.PathValue("taskID")
+	if taskID == "" {
+		http.Error(w, `{"error":"taskID is required"}`, http.StatusBadRequest)
+		return
+	}
+
+	ctx, cancel := context.WithTimeout(r.Context(), 3*time.Second)
+	defer cancel()
+
+	var task struct {
+		ID            string
+		Title         string
+		Description   string
+		TaskType      string
+		Status        string
+		Priority      int
+		CreatedBy     string
+		LeaseOwner    *string
+		TargetAgentID *string
+		CreatedAt     time.Time
+		UpdatedAt     time.Time
+		FinishedAt    *time.Time
+	}
+
+	err := pool.QueryRow(ctx, `
+		SELECT id, title, description, task_type, status, priority,
+			created_by, lease_owner, target_agent_id,
+			created_at, updated_at, finished_at
+		FROM tasks WHERE id = $1`, taskID).
+		Scan(&task.ID, &task.Title, &task.Description, &task.TaskType,
+			&task.Status, &task.Priority, &task.CreatedBy,
+			&task.LeaseOwner, &task.TargetAgentID,
+			&task.CreatedAt, &task.UpdatedAt, &task.FinishedAt)
+	if err != nil {
+		http.Error(w, `{"error":"task not found"}`, http.StatusNotFound)
+		return
+	}
+
+	// Fetch latest attempt summary/error
+	var summary, errorMessage *string
+	var exitCode *int
+	pool.QueryRow(ctx, `
+		SELECT summary, error_message, exit_code
+		FROM task_attempts
+		WHERE task_id = $1
+		ORDER BY attempt_no DESC LIMIT 1`, taskID).
+		Scan(&summary, &errorMessage, &exitCode)
+
+	resp := map[string]interface{}{
+		"task_id":    task.ID,
+		"title":      task.Title,
+		"status":     task.Status,
+		"created_by": task.CreatedBy,
+		"created_at": task.CreatedAt.Format(time.RFC3339),
+		"updated_at": task.UpdatedAt.Format(time.RFC3339),
+	}
+	if task.FinishedAt != nil {
+		resp["finished_at"] = task.FinishedAt.Format(time.RFC3339)
+	}
+	if summary != nil {
+		resp["summary"] = *summary
+	}
+	if errorMessage != nil {
+		resp["error_message"] = *errorMessage
+	}
+	if exitCode != nil {
+		resp["exit_code"] = *exitCode
+	}
+	if task.LeaseOwner != nil {
+		resp["lease_owner"] = *task.LeaseOwner
+	}
+	if task.TargetAgentID != nil {
+		resp["target_agent_id"] = *task.TargetAgentID
+	}
+
+	w.Header().Set("Content-Type", "application/json")
+	writeJSON(w, resp)
 }
 
 // CreateTask handles POST /tasks — ILS validation + DB insert.
@@ -240,7 +323,7 @@ func CompleteTask(w http.ResponseWriter, r *http.Request) {
 	tx, err := pool.Begin(ctx)
 	if err != nil {
 		slog.Error("CompleteTask begin tx", "err", err)
-		http.Error(w, `{"error":"db error"}`, http.StatusInternalServerError)
+		http.Error(w, fmt.Sprintf(`{"error":"db error: %s"}`, err.Error()), http.StatusInternalServerError)
 		return
 	}
 	defer tx.Rollback(ctx)
@@ -251,7 +334,7 @@ func CompleteTask(w http.ResponseWriter, r *http.Request) {
 		WHERE id = $3`, req.Status, now, taskID)
 	if err != nil {
 		slog.Error("CompleteTask update", "err", err)
-		http.Error(w, `{"error":"db error"}`, http.StatusInternalServerError)
+		http.Error(w, fmt.Sprintf(`{"error":"db update error: %s"}`, err.Error()), http.StatusInternalServerError)
 		return
 	}
 
@@ -259,11 +342,15 @@ func CompleteTask(w http.ResponseWriter, r *http.Request) {
 	_, err = tx.Exec(ctx, `
 		UPDATE task_attempts SET status = $1, exit_code = $2, error_type = $3,
 			error_message = $4, summary = $5, finished_at = $6, updated_at = $6
-		WHERE task_id = $7 AND status IN ('leased','running')
-		ORDER BY attempt_no DESC LIMIT 1`,
+		WHERE ctid = (
+			SELECT ctid FROM task_attempts
+			WHERE task_id = $7 AND status IN ('leased','running')
+			ORDER BY attempt_no DESC LIMIT 1
+		)`,
 		req.Status, req.ExitCode, req.ErrorType, req.ErrorMessage, req.Summary, now, taskID)
 	if err != nil {
 		slog.Error("CompleteTask attempt update", "err", err)
+		// Continue — the attempt update is non-critical
 	}
 
 	// Log main event
@@ -271,10 +358,14 @@ func CompleteTask(w http.ResponseWriter, r *http.Request) {
 		"completed_at": now.Format(time.RFC3339),
 		"status":       req.Status,
 	})
-	tx.Exec(ctx, `
+	_, err = tx.Exec(ctx, `
 		INSERT INTO events (task_id, event_type, message, level, payload)
 		VALUES ($1, $2, $3, 'info', $4)`,
 		taskID, "task."+req.Status, fmt.Sprintf("Task completed with status %s", req.Status), evtPayload)
+	if err != nil {
+		slog.Error("CompleteTask event insert", "err", err)
+		// Continue — the event log is non-critical
+	}
 
 	// ── NEXT_TASKS chain dispatch ─────────────────────────────────────────
 	// If the completed task's payload contains "next_tasks", create them.
@@ -345,11 +436,19 @@ func CompleteTask(w http.ResponseWriter, r *http.Request) {
 	// Commit transaction
 	if err := tx.Commit(ctx); err != nil {
 		slog.Error("CompleteTask commit", "err", err)
-		http.Error(w, `{"error":"db error"}`, http.StatusInternalServerError)
+		http.Error(w, fmt.Sprintf(`{"error":"db commit error: %s"}`, err.Error()), http.StatusInternalServerError)
 		return
 	}
 
 	slog.Info("task completed", "id", taskID, "status", req.Status)
+
+	// Broadcast task completion to Gateway for client notification
+	go broadcastToGateway("task:complete", taskID, map[string]interface{}{
+		"status":  req.Status,
+		"result":  req.Summary,
+		"error":   req.ErrorMessage,
+		"exit_code": req.ExitCode,
+	})
 
 	// Circuit breaker: record success or failure for the agent
 	// Get the lease owner (agent_id) from the task
@@ -568,6 +667,19 @@ func PollTask(w http.ResponseWriter, r *http.Request) {
 
 	slog.Info("task leased", "id", task.ID, "agent", req.AgentID, "attempt", attemptNo)
 
+	// Broadcast task dispatch to Gateway for real-time agents
+	var payload map[string]interface{}
+	if err := json.Unmarshal(task.Payload, &payload); err != nil {
+		payload = map[string]interface{}{}
+	}
+	go broadcastToGateway("task:dispatch", task.ID, map[string]interface{}{
+		"agent_id": req.AgentID,
+		"title":    task.Title,
+		"description": task.Description,
+		"task_type": task.TaskType,
+		"payload": payload,
+	})
+
 	resp := map[string]interface{}{
 		"id":             task.ID,
 		"title":          task.Title,
@@ -683,4 +795,42 @@ func writeError(w http.ResponseWriter, status int, msg string) {
 	w.Header().Set("Content-Type", "application/json")
 	w.WriteHeader(status)
 	writeJSON(w, map[string]string{"error": msg})
+}
+
+// broadcastToGateway sends task events to Gateway WSS for client notification.
+func broadcastToGateway(eventType string, taskID string, data map[string]interface{}) {
+	gwURL := os.Getenv("GATEWAY_URL")
+	if gwURL == "" {
+		gwURL = "http://127.0.0.1:8001"
+	}
+
+	payload := map[string]interface{}{
+		"type":    eventType,
+		"task_id": taskID,
+		"event_type": eventType,
+	}
+	for k, v := range data {
+		payload[k] = v
+	}
+
+	body, _ := json.Marshal(payload)
+	ctx, cancel := context.WithTimeout(context.Background(), 5*time.Second)
+	defer cancel()
+
+	req, _ := http.NewRequestWithContext(ctx, "POST", gwURL+"/broadcast", bytes.NewReader(body))
+	req.Header.Set("Content-Type", "application/json")
+
+	client := &http.Client{Timeout: 5 * time.Second}
+	resp, err := client.Do(req)
+	if err != nil {
+		slog.Warn("broadcast to gateway failed", "event", eventType, "task", taskID, "err", err)
+		return
+	}
+	defer resp.Body.Close()
+
+	if resp.StatusCode != http.StatusOK && resp.StatusCode != http.StatusAccepted {
+		slog.Warn("broadcast to gateway non-ok", "event", eventType, "task", taskID, "status", resp.StatusCode)
+	} else {
+		slog.Debug("broadcast to gateway ok", "event", eventType, "task", taskID)
+	}
 }

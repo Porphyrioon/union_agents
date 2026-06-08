@@ -46,6 +46,7 @@ func main() {
 	})
 
 	mux.HandleFunc("POST /tasks", orchestrator.CreateTask)
+	mux.HandleFunc("GET /tasks/{taskID}", orchestrator.GetTask)
 	mux.HandleFunc("POST /tasks/poll", orchestrator.PollTask)
 	mux.HandleFunc("POST /tasks/{taskID}/complete", orchestrator.CompleteTask)
 	mux.HandleFunc("POST /tasks/{taskID}/heartbeat", orchestrator.TaskHeartbeat)

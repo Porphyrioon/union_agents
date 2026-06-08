@@ -79,33 +79,34 @@ func handleInboundMessage(_ context.Context, event *larkim.P2MessageReceiveV1, o
 
 	gwToken, _ := gatewayLoginWithCreds(orchURL, envOr("GATEWAY_USERNAME", "admin"), os.Getenv("GATEWAY_PASSWORD"))
 
-	taskID, err := createOrchestratorTask(orchURL, gwToken, text, senderID)
+	targetAgent := envOr("BRIDGE_TARGET_AGENT", "9b7cc793-4ac2-4023-b055-c85f281fd774")
+	taskID, err := createOrchestratorTask(orchURL, gwToken, text, senderID, targetAgent)
 	if err != nil {
-		sendReply(appID, appSecret, chatID, msgID, "⚠️ 任务创建失败: "+err.Error())
+		sendReply(appID, appSecret, chatID, msgID, "⚠️ 消息转发失败: "+err.Error())
 		return nil
 	}
-	fmt.Printf("[bridge] task: %s\n", taskID[:8])
-	sendReply(appID, appSecret, chatID, msgID, "📦 任务已接收 · "+taskID[:8]+"  处理中…")
+	fmt.Printf("[bridge] → TCC task: %s\n", taskID[:8])
 
-	result := pollOrchestratorResult(orchURL, gwToken, taskID, 120*time.Second)
+	result := pollOrchestratorResult(orchURL, gwToken, taskID, 30*time.Second)
 	sendReply(appID, appSecret, chatID, msgID, result)
 	return nil
 }
 
-// createOrchestratorTask posts a task to the orchestrator.
-func createOrchestratorTask(orchURL, token, text, senderID string) (string, error) {
+// createOrchestratorTask posts a task to the orchestrator targeting a specific agent.
+func createOrchestratorTask(orchURL, token, text, senderID, assignedTo string) (string, error) {
 	body := map[string]interface{}{
 		"title":       text[:min(80, len(text))],
 		"description": text,
 		"task_type":   "coding",
 		"created_by":  "im:" + senderID,
+		"assigned_to": assignedTo,
 		"payload": map[string]interface{}{
 			"context":     map[string]string{"goal": text},
 			"instruction": text,
 		},
 		"required_capabilities": map[string]interface{}{},
 		"acceptance_check": map[string]interface{}{
-			"type":        "manual",
+			"type":        "auto",
 			"description": "完成: " + text[:min(60, len(text))],
 		},
 	}
@@ -163,7 +164,7 @@ func pollOrchestratorResult(orchURL, token, taskID string, timeout time.Duration
 		}
 		time.Sleep(3 * time.Second)
 	}
-	return "⏱️ 超时 · task: " + taskID[:8]
+	return "⏱️ 任务已提交 · TCC 处理中\n请在 Omima Cockpit 查看结果 · task: " + taskID[:8]
 }
 
 // sendReply sends a text reply via the IM platform API.
