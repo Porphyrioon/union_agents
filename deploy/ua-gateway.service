@@ -5,24 +5,15 @@ Wants=ua-orchestrator.service
 
 [Service]
 Type=simple
-User=unionagents
-Group=unionagents
-WorkingDirectory=/opt/unionagents-go
-EnvironmentFile=/opt/unionagents-go/.env
-ExecStart=/opt/unionagents-go/bin/gateway
+User=root
+WorkingDirectory=/root/unionagents-go
+EnvironmentFile=/root/unionagents-go/.env
+ExecStart=/root/unionagents-go/bin/gateway
 Restart=always
 RestartSec=5
 StandardOutput=journal
 StandardError=journal
 SyslogIdentifier=ua-gateway
-
-# Security hardening
-NoNewPrivileges=yes
-PrivateTmp=yes
-ProtectSystem=strict
-ProtectHome=yes
-ReadWritePaths=/opt/unionagents-go
-ReadOnlyPaths=/
 
 [Install]
 WantedBy=multi-user.target
