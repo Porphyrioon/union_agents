@@ -4,15 +4,13 @@ import (
 	"context"
 	"encoding/json"
 	"fmt"
-	"log"
+	"log/slog"
 	"net/http"
 	"os"
 	"time"
 
-	"github.com/go-chi/chi/v5"
 	"github.com/jackc/pgx/v5/pgxpool"
 	"github.com/konspace/***REMOVED***-go/internal/ironlaw"
-	"github.com/konspace/***REMOVED***-go/internal/models"
 )
 
 // ── shared db ref ──────────────────────────────────────────────────────────
@@ -58,13 +56,13 @@ type ILSGateError struct {
 }
 
 type CompleteTaskRequest struct {
-	AgentID          string   `json:"agent_id"`
-	Status           string   `json:"status"`
-	ExitCode         *int     `json:"exit_code,omitempty"`
-	ErrorType        *string  `json:"error_type,omitempty"`
-	ErrorMessage     *string  `json:"error_message,omitempty"`
-	Summary          *string  `json:"summary,omitempty"`
-	AcceptanceResult string   `json:"acceptance_result,omitempty"`
+	AgentID          string  `json:"agent_id"`
+	Status           string  `json:"status"`
+	ExitCode         *int    `json:"exit_code,omitempty"`
+	ErrorType        *string `json:"error_type,omitempty"`
+	ErrorMessage     *string `json:"error_message,omitempty"`
+	Summary          *string `json:"summary,omitempty"`
+	AcceptanceResult string  `json:"acceptance_result,omitempty"`
 }
 
 // CreateTask handles POST /tasks — ILS validation + DB insert.
@@ -110,7 +108,7 @@ func CreateTask(w http.ResponseWriter, r *http.Request) {
 		return
 	}
 	for _, w := range warnings {
-		log.Printf("ILS_WARNING event_type=ils.warning msg=%s", w)
+		slog.Warn("ils_warning", "msg", w)
 	}
 
 	// Defaults
@@ -126,9 +124,24 @@ func CreateTask(w http.ResponseWriter, r *http.Request) {
 
 	// DB insert
 	now := time.Now().UTC()
-	payloadJSON, _ := json.Marshal(req.Payload)
-	acceptJSON, _ := json.Marshal(req.AcceptanceCheck)
-	capsJSON, _ := json.Marshal(req.RequiredCapabilities)
+	payloadJSON, err := json.Marshal(req.Payload)
+	if err != nil {
+		slog.Error("marshal payload", "err", err)
+		http.Error(w, `{"error":"invalid payload"}`, http.StatusBadRequest)
+		return
+	}
+	acceptJSON, err := json.Marshal(req.AcceptanceCheck)
+	if err != nil {
+		slog.Error("marshal acceptance_check", "err", err)
+		http.Error(w, `{"error":"invalid acceptance_check"}`, http.StatusBadRequest)
+		return
+	}
+	capsJSON, err := json.Marshal(req.RequiredCapabilities)
+	if err != nil {
+		slog.Error("marshal required_capabilities", "err", err)
+		http.Error(w, `{"error":"invalid required_capabilities"}`, http.StatusBadRequest)
+		return
+	}
 
 	ctx, cancel := context.WithTimeout(r.Context(), 5*time.Second)
 	defer cancel()
@@ -145,12 +158,12 @@ func CreateTask(w http.ResponseWriter, r *http.Request) {
 		acceptJSON, capsJSON, now, now,
 	).Scan(&taskID)
 	if err != nil {
-		log.Printf("CreateTask DB error: %v", err)
+		slog.Error("CreateTask db insert", "err", err)
 		http.Error(w, fmt.Sprintf(`{"error":"%s"}`, err.Error()), http.StatusInternalServerError)
 		return
 	}
 
-	log.Printf("task created: id=%s title=%s", taskID, req.Title)
+	slog.Info("task created", "id", taskID, "title", req.Title)
 
 	w.Header().Set("Content-Type", "application/json")
 	w.WriteHeader(http.StatusCreated)
@@ -168,7 +181,7 @@ func CompleteTask(w http.ResponseWriter, r *http.Request) {
 		return
 	}
 
-	taskID := chi.URLParam(r, "taskID")
+	taskID := r.PathValue("taskID")
 	if taskID == "" {
 		http.Error(w, `{"error":"taskID is required"}`, http.StatusBadRequest)
 		return
@@ -191,7 +204,7 @@ func CompleteTask(w http.ResponseWriter, r *http.Request) {
 	// Begin transaction for atomicity
 	tx, err := pool.Begin(ctx)
 	if err != nil {
-		log.Printf("CompleteTask begin tx: %v", err)
+		slog.Error("CompleteTask begin tx", "err", err)
 		http.Error(w, `{"error":"db error"}`, http.StatusInternalServerError)
 		return
 	}
@@ -202,7 +215,7 @@ func CompleteTask(w http.ResponseWriter, r *http.Request) {
 		UPDATE tasks SET status = $1, finished_at = $2, updated_at = $2
 		WHERE id = $3`, req.Status, now, taskID)
 	if err != nil {
-		log.Printf("CompleteTask update: %v", err)
+		slog.Error("CompleteTask update", "err", err)
 		http.Error(w, `{"error":"db error"}`, http.StatusInternalServerError)
 		return
 	}
@@ -215,7 +228,7 @@ func CompleteTask(w http.ResponseWriter, r *http.Request) {
 		ORDER BY attempt_no DESC LIMIT 1`,
 		req.Status, req.ExitCode, req.ErrorType, req.ErrorMessage, req.Summary, now, taskID)
 	if err != nil {
-		log.Printf("CompleteTask attempt update: %v", err)
+		slog.Error("CompleteTask attempt update", "err", err)
 	}
 
 	// Log main event
@@ -266,7 +279,7 @@ func CompleteTask(w http.ResponseWriter, r *http.Request) {
 							taskID, title, desc, taskType, priority, targetAgentID, childPayload, now,
 						).Scan(&childID)
 						if err != nil {
-							log.Printf("next_tasks chain insert %q: %v", title, err)
+							slog.Error("next_tasks chain insert", "title", title, "err", err)
 							continue
 						}
 						chainsCreated++
@@ -284,10 +297,10 @@ func CompleteTask(w http.ResponseWriter, r *http.Request) {
 							fmt.Sprintf("Chain task %s created from parent %s", childID, taskID),
 							childEvt,
 						)
-						log.Printf("next_tasks: created child task %s (parent=%s) title=%s", childID, taskID, title)
+						slog.Info("next_tasks created child", "child_id", childID, "parent", taskID, "title", title)
 					}
 					if chainsCreated > 0 {
-						log.Printf("next_tasks: %d chain tasks created from parent %s", chainsCreated, taskID)
+						slog.Info("next_tasks chain done", "count", chainsCreated, "parent", taskID)
 					}
 				}
 			}
@@ -296,16 +309,16 @@ func CompleteTask(w http.ResponseWriter, r *http.Request) {
 
 	// Commit transaction
 	if err := tx.Commit(ctx); err != nil {
-		log.Printf("CompleteTask commit: %v", err)
+		slog.Error("CompleteTask commit", "err", err)
 		http.Error(w, `{"error":"db error"}`, http.StatusInternalServerError)
 		return
 	}
 
-	log.Printf("task completed: id=%s status=%s", taskID, req.Status)
+	slog.Info("task completed", "id", taskID, "status", req.Status)
 	json.NewEncoder(w).Encode(map[string]interface{}{
-		"status":          req.Status,
-		"task_id":         taskID,
-		"completed_at":    now.Format(time.RFC3339),
+		"status":       req.Status,
+		"task_id":      taskID,
+		"completed_at": now.Format(time.RFC3339),
 	})
 }
 
@@ -399,7 +412,7 @@ func PollTask(w http.ResponseWriter, r *http.Request) {
 		VALUES ($1,$2,$3,$4,'leased',$5,$5)`,
 		task.ID, attemptNo, req.AgentID, leaseExpires, now)
 
-	log.Printf("task leased: id=%s agent=%s attempt=%d", task.ID, req.AgentID, attemptNo)
+	slog.Info("task leased", "id", task.ID, "agent", req.AgentID, "attempt", attemptNo)
 
 	resp := map[string]interface{}{
 		"id":             task.ID,
@@ -438,7 +451,7 @@ func Heartbeat(w http.ResponseWriter, r *http.Request) {
 		return
 	}
 
-	agentID := chi.URLParam(r, "agentID")
+	agentID := r.PathValue("agentID")
 	if agentID == "" {
 		http.Error(w, `{"error":"agentID is required"}`, http.StatusBadRequest)
 		return
@@ -452,7 +465,7 @@ func Heartbeat(w http.ResponseWriter, r *http.Request) {
 		`UPDATE agents SET last_heartbeat_at = $1, status = 'online', updated_at = $1 WHERE id = $2`,
 		now, agentID)
 	if err != nil {
-		log.Printf("heartbeat update %s: %v", agentID, err)
+		slog.Error("heartbeat update", "agent", agentID, "err", err)
 		http.Error(w, `{"error":"db error"}`, http.StatusInternalServerError)
 		return
 	}
@@ -482,7 +495,7 @@ func TaskStats(w http.ResponseWriter, r *http.Request) {
 
 	rows, err := pool.Query(ctx, `SELECT status, count(*) FROM tasks GROUP BY status`)
 	if err != nil {
-		log.Printf("task stats query: %v", err)
+		slog.Error("task stats query", "err", err)
 		http.Error(w, `{"error":"db error"}`, http.StatusInternalServerError)
 		return
 	}
@@ -499,13 +512,9 @@ func TaskStats(w http.ResponseWriter, r *http.Request) {
 		byStatus[status] = count
 		total += count
 	}
+	byStatus["total"] = total
 
-	w.Header().Set("Content-Type", "application/json")
 	json.NewEncoder(w).Encode(map[string]interface{}{
-		"by_status": byStatus,
-		"total":     total,
+		"stats": byStatus,
 	})
 }
-
-// Ensure models import is used
-var _ = models.Task{}

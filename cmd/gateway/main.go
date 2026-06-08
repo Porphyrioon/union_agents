@@ -3,24 +3,21 @@ package main
 import (
 	"context"
 	"encoding/json"
-	"log"
+	"log/slog"
 	"net/http"
 	"os"
 	"os/signal"
 	"syscall"
 	"time"
 
-	"github.com/go-chi/chi/v5"
-	"github.com/go-chi/chi/v5/middleware"
-	"github.com/go-chi/cors"
 	"github.com/jackc/pgx/v5/pgxpool"
 	"github.com/konspace/***REMOVED***-go/internal/db"
 	"github.com/konspace/***REMOVED***-go/internal/gateway"
 )
 
 func main() {
-	log.SetFlags(log.LstdFlags | log.Lshortfile)
-	log.Println("UnionAgents Go — Gateway starting...")
+	slog.SetDefault(slog.New(slog.NewTextHandler(os.Stderr, &slog.HandlerOptions{Level: slog.LevelInfo})))
+	slog.Info("UnionAgents Go — Gateway starting...")
 
 	// ── Auth init ────────────────────────────────────────────────
 	gateway.InitAuth()
@@ -30,30 +27,18 @@ func main() {
 
 	p, err := db.Connect(context.Background())
 	if err != nil {
-		log.Printf("WARNING: db connect failed (gateway will run without token persistence): %v", err)
+		slog.Warn("db connect failed (gateway will run without token persistence)", "err", err)
 	} else {
 		pool = p
 		defer pool.Close()
 		db.RunMigrations(context.Background())
 	}
 
-	// ── HTTP Router ──────────────────────────────────────────────
-	r := chi.NewRouter()
-	r.Use(middleware.Logger)
-	r.Use(middleware.Recoverer)
-	r.Use(middleware.RealIP)
-	r.Use(middleware.Timeout(60 * time.Second))
-	r.Use(cors.Handler(cors.Options{
-		AllowedOrigins:   []string{"*"},
-		AllowedMethods:   []string{"GET", "POST", "PUT", "DELETE", "OPTIONS"},
-		AllowedHeaders:   []string{"Accept", "Authorization", "Content-Type"},
-		AllowCredentials: true,
-		MaxAge:           300,
-	}))
-	r.Use(gateway.AuthMiddleware(pool))
+	// ── HTTP Router (stdlib) ─────────────────────────────────────
+	mux := http.NewServeMux()
 
-	// ── Routes ───────────────────────────────────────────────────
-	r.Get("/health", func(w http.ResponseWriter, r *http.Request) {
+	// health
+	mux.HandleFunc("GET /health", func(w http.ResponseWriter, r *http.Request) {
 		writeJSON(w, http.StatusOK, map[string]string{
 			"status":  "ok",
 			"service": "***REMOVED***-go-gateway",
@@ -62,7 +47,7 @@ func main() {
 	})
 
 	// Auth
-	r.Post("/auth/login", func(w http.ResponseWriter, r *http.Request) {
+	mux.HandleFunc("POST /auth/login", func(w http.ResponseWriter, r *http.Request) {
 		var req struct {
 			Username string `json:"username"`
 			Password string `json:"password"`
@@ -79,24 +64,24 @@ func main() {
 		writeJSON(w, http.StatusOK, map[string]string{"token": token})
 	})
 
-	r.Post("/auth/logout", func(w http.ResponseWriter, r *http.Request) {
+	mux.HandleFunc("POST /auth/logout", func(w http.ResponseWriter, r *http.Request) {
 		token := gateway.ExtractToken(r)
 		gateway.Logout(r.Context(), pool, token)
 		writeJSON(w, http.StatusOK, map[string]string{"status": "ok"})
 	})
 
 	// Agent output WebSocket
-	r.Get("/agents/{agentID}/output", func(w http.ResponseWriter, r *http.Request) {
-		agentID := chi.URLParam(r, "agentID")
+	mux.HandleFunc("GET /agents/{agentID}/output", func(w http.ResponseWriter, r *http.Request) {
+		agentID := r.PathValue("agentID")
 		gateway.HandleAgentOutput(w, r, pool, agentID)
 	})
 
 	// Dispatch endpoint (internal)
-	r.Post("/tasks/dispatch", func(w http.ResponseWriter, r *http.Request) {
+	mux.HandleFunc("POST /tasks/dispatch", func(w http.ResponseWriter, r *http.Request) {
 		var req struct {
-			TaskID     string                 `json:"task_id"`
-			TargetAgentID *string             `json:"target_agent_id"`
-			Task       map[string]interface{} `json:"task"`
+			TaskID        string                 `json:"task_id"`
+			TargetAgentID *string                `json:"target_agent_id"`
+			Task          map[string]interface{} `json:"task"`
 		}
 		if err := json.NewDecoder(r.Body).Decode(&req); err != nil {
 			writeJSON(w, http.StatusBadRequest, map[string]string{"error": "invalid body"})
@@ -119,6 +104,14 @@ func main() {
 		writeJSON(w, http.StatusOK, map[string]string{"status": "dispatched"})
 	})
 
+	// Middleware chain: CORS → auth → recover → log → timeout
+	var handler http.Handler = mux
+	handler = gateway.AuthMiddleware(pool)(handler)
+	handler = corsMiddleware(handler)
+	handler = recoverMiddleware(handler)
+	handler = loggingMiddleware(handler)
+	handler = http.TimeoutHandler(handler, 60*time.Second, "")
+
 	// ── Start HTTP server ────────────────────────────────────────
 	port := os.Getenv("GATEWAY_PORT")
 	if port == "" {
@@ -127,7 +120,7 @@ func main() {
 
 	srv := &http.Server{
 		Addr:         ":" + port,
-		Handler:      r,
+		Handler:      handler,
 		ReadTimeout:  15 * time.Second,
 		WriteTimeout: 60 * time.Second,
 		IdleTimeout:  120 * time.Second,
@@ -137,21 +130,65 @@ func main() {
 		sigCh := make(chan os.Signal, 1)
 		signal.Notify(sigCh, syscall.SIGINT, syscall.SIGTERM)
 		<-sigCh
-		log.Println("Shutting down...")
+		slog.Info("Shutting down...")
 		shutdownCtx, shutdownCancel := context.WithTimeout(context.Background(), 30*time.Second)
 		defer shutdownCancel()
 		srv.Shutdown(shutdownCtx)
 	}()
 
-	log.Printf("Gateway listening on :%s", port)
+	slog.Info("Gateway listening", "port", port)
 	if err := srv.ListenAndServe(); err != nil && err != http.ErrServerClosed {
-		log.Fatalf("server: %v", err)
+		slog.Error("gateway failed", "err", err)
+		os.Exit(1)
 	}
-	log.Println("Gateway stopped.")
+	slog.Info("Gateway stopped.")
 }
 
 func writeJSON(w http.ResponseWriter, status int, data interface{}) {
 	w.Header().Set("Content-Type", "application/json")
 	w.WriteHeader(status)
 	json.NewEncoder(w).Encode(data)
+}
+
+// corsMiddleware adds permissive CORS headers (replaces chi/cors).
+func corsMiddleware(next http.Handler) http.Handler {
+	return http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+		w.Header().Set("Access-Control-Allow-Origin", "*")
+		w.Header().Set("Access-Control-Allow-Methods", "GET, POST, PUT, DELETE, OPTIONS")
+		w.Header().Set("Access-Control-Allow-Headers", "Accept, Authorization, Content-Type")
+		w.Header().Set("Access-Control-Allow-Credentials", "true")
+		w.Header().Set("Access-Control-Max-Age", "300")
+
+		if r.Method == "OPTIONS" {
+			w.WriteHeader(http.StatusNoContent)
+			return
+		}
+		next.ServeHTTP(w, r)
+	})
+}
+
+// loggingMiddleware logs every request.
+func loggingMiddleware(next http.Handler) http.Handler {
+	return http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+		start := time.Now()
+		next.ServeHTTP(w, r)
+		slog.Info("http",
+			"method", r.Method,
+			"path", r.URL.Path,
+			"duration_ms", time.Since(start).Milliseconds(),
+		)
+	})
+}
+
+// recoverMiddleware recovers from panics in handlers.
+func recoverMiddleware(next http.Handler) http.Handler {
+	return http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+		defer func() {
+			if rv := recover(); rv != nil {
+				slog.Error("handler panic", "path", r.URL.Path, "panic", rv)
+				http.Error(w, `{"error":"internal server error"}`, http.StatusInternalServerError)
+			}
+		}()
+		next.ServeHTTP(w, r)
+	})
 }

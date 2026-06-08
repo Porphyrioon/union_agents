@@ -2,20 +2,18 @@ package main
 
 import (
 	"context"
-	"log"
+	"log/slog"
 	"net/http"
 	"os"
 	"time"
 
-	"github.com/go-chi/chi/v5"
-	"github.com/go-chi/chi/v5/middleware"
 	"github.com/konspace/***REMOVED***-go/internal/db"
 	"github.com/konspace/***REMOVED***-go/internal/orchestrator"
 )
 
 func main() {
-	log.SetFlags(log.LstdFlags | log.Lshortfile)
-	log.Println("UnionAgents Go — Orchestrator starting...")
+	slog.SetDefault(slog.New(slog.NewTextHandler(os.Stderr, &slog.HandlerOptions{Level: slog.LevelInfo})))
+	slog.Info("UnionAgents Go — Orchestrator starting...")
 
 	// ── Database ──────────────────────────────────────────────────
 	ctx, cancel := context.WithTimeout(context.Background(), 10*time.Second)
@@ -23,12 +21,13 @@ func main() {
 
 	pool, err := db.Connect(ctx)
 	if err != nil {
-		log.Fatalf("db connect: %v", err)
+		slog.Error("db connect failed", "err", err)
+		os.Exit(1)
 	}
 	defer pool.Close()
 
 	if err := db.RunMigrations(context.Background()); err != nil {
-		log.Printf("WARNING: migrations: %v", err)
+		slog.Warn("migrations warning", "err", err)
 	}
 
 	orchestrator.SetPool(pool)
@@ -38,23 +37,24 @@ func main() {
 	defer scannerCancel()
 	go orchestrator.RunScanLoop(scannerCtx, pool)
 
-	// ── HTTP Router (chi) ────────────────────────────────────────
-	r := chi.NewRouter()
-	r.Use(middleware.Logger)
-	r.Use(middleware.Recoverer)
-	r.Use(middleware.Timeout(60 * time.Second))
+	// ── HTTP Router (stdlib) ─────────────────────────────────────
+	mux := http.NewServeMux()
 
-	r.Get("/health", func(w http.ResponseWriter, r *http.Request) {
+	mux.HandleFunc("GET /health", func(w http.ResponseWriter, r *http.Request) {
 		w.Header().Set("Content-Type", "application/json")
 		w.Write([]byte(`{"status":"ok","service":"***REMOVED***-go-orchestrator"}`))
 	})
 
-	r.Post("/tasks", orchestrator.CreateTask)
-	r.Post("/tasks/poll", orchestrator.PollTask)
-	r.Post("/tasks/{taskID}/complete", orchestrator.CompleteTask)
-	r.Get("/tasks/stats", orchestrator.TaskStats)
-	r.Post("/agents/register", orchestrator.AgentRegister)
-	r.Post("/agents/{agentID}/heartbeat", orchestrator.Heartbeat)
+	mux.HandleFunc("POST /tasks", orchestrator.CreateTask)
+	mux.HandleFunc("POST /tasks/poll", orchestrator.PollTask)
+	mux.HandleFunc("POST /tasks/{taskID}/complete", orchestrator.CompleteTask)
+	mux.HandleFunc("GET /tasks/stats", orchestrator.TaskStats)
+	mux.HandleFunc("POST /agents/register", orchestrator.AgentRegister)
+	mux.HandleFunc("POST /agents/{agentID}/heartbeat", orchestrator.Heartbeat)
+
+	// Middleware chain: recover → log → timeout
+	handler := recoverMiddleware(loggingMiddleware(mux))
+	handler = http.TimeoutHandler(handler, 60*time.Second, "")
 
 	// ── Start HTTP server ────────────────────────────────────────
 	port := os.Getenv("ORCHESTRATOR_PORT")
@@ -64,14 +64,41 @@ func main() {
 
 	srv := &http.Server{
 		Addr:         ":" + port,
-		Handler:      r,
+		Handler:      handler,
 		ReadTimeout:  15 * time.Second,
 		WriteTimeout: 60 * time.Second,
 		IdleTimeout:  120 * time.Second,
 	}
 
-	log.Printf("Orchestrator (Go) listening on :%s", port)
+	slog.Info("Orchestrator listening", "port", port)
 	if err := srv.ListenAndServe(); err != nil && err != http.ErrServerClosed {
-		log.Fatalf("Orchestrator failed: %v", err)
+		slog.Error("orchestrator failed", "err", err)
+		os.Exit(1)
 	}
+}
+
+// loggingMiddleware logs every request.
+func loggingMiddleware(next http.Handler) http.Handler {
+	return http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+		start := time.Now()
+		next.ServeHTTP(w, r)
+		slog.Info("http",
+			"method", r.Method,
+			"path", r.URL.Path,
+			"duration_ms", time.Since(start).Milliseconds(),
+		)
+	})
+}
+
+// recoverMiddleware recovers from panics in handlers.
+func recoverMiddleware(next http.Handler) http.Handler {
+	return http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+		defer func() {
+			if rv := recover(); rv != nil {
+				slog.Error("handler panic", "path", r.URL.Path, "panic", rv)
+				http.Error(w, `{"error":"internal server error"}`, http.StatusInternalServerError)
+			}
+		}()
+		next.ServeHTTP(w, r)
+	})
 }

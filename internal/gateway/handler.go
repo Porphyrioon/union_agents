@@ -6,7 +6,7 @@ import (
 	"crypto/sha256"
 	"encoding/hex"
 	"fmt"
-	"log"
+	"log/slog"
 	"net/http"
 	"os"
 	"strconv"
@@ -44,7 +44,8 @@ func InitAuth() {
 	authSecret = os.Getenv("AUTH_SECRET")
 
 	if authEnabled && (authPassword == "" || authSecret == "") {
-		log.Fatal("AUTH_ENABLED=1 but AUTH_PASSWORD or AUTH_SECRET is not set")
+		slog.Error("AUTH_ENABLED set but AUTH_PASSWORD or AUTH_SECRET missing")
+		os.Exit(1)
 	}
 }
 
@@ -80,7 +81,7 @@ func VerifyToken(ctx context.Context, pool *pgxpool.Pool, token string) bool {
 		 ON CONFLICT (token) DO UPDATE SET expires_at = $2, updated_at = now()`,
 		token, expiresAt)
 	if err != nil {
-		log.Printf("token db insert: %v", err)
+		slog.Error("token db insert", "err", err)
 	}
 
 	// Cleanup expired tokens periodically
@@ -143,7 +144,7 @@ func HandleAgentOutput(w http.ResponseWriter, r *http.Request, pool *pgxpool.Poo
 
 	conn, err := upgrader.Upgrade(w, r, nil)
 	if err != nil {
-		log.Printf("ws upgrade agent %s: %v", agentID, err)
+		slog.Error("ws upgrade", "agent", agentID, "err", err)
 		return
 	}
 
@@ -153,7 +154,7 @@ func HandleAgentOutput(w http.ResponseWriter, r *http.Request, pool *pgxpool.Poo
 	connList = append(connList, conn)
 	activeConnections.Store(agentID, connList)
 
-	log.Printf("ws connected: agent=%s (total=%d)", agentID, len(connList))
+	slog.Info("ws connected", "agent", agentID, "total", len(connList))
 
 	// Read loop — keep connection alive and handle incoming messages
 	go func() {
@@ -172,12 +173,11 @@ func HandleAgentOutput(w http.ResponseWriter, r *http.Request, pool *pgxpool.Poo
 			_, msg, err := conn.ReadMessage()
 			if err != nil {
 				if websocket.IsUnexpectedCloseError(err, websocket.CloseGoingAway, websocket.CloseNormalClosure) {
-					log.Printf("ws read agent %s: %v", agentID, err)
+					slog.Error("ws read", "agent", agentID, "err", err)
 				}
 				return
 			}
-			// Echo or handle agent output
-			log.Printf("ws msg agent %s: %s", agentID, string(msg))
+			slog.Info("ws msg", "agent", agentID, "msg", string(msg))
 		}
 	}()
 
@@ -202,7 +202,7 @@ func BroadcastToAgent(agentID string, message []byte) {
 	for _, c := range conns.([]*websocket.Conn) {
 		c.SetWriteDeadline(time.Now().Add(10 * time.Second))
 		if err := c.WriteMessage(websocket.TextMessage, message); err != nil {
-			log.Printf("ws write agent %s: %v", agentID, err)
+			slog.Error("ws write", "agent", agentID, "err", err)
 		}
 	}
 }
@@ -214,8 +214,6 @@ func DispatchTask(agentID string, taskData map[string]interface{}) error {
 		return fmt.Errorf("agent %s not connected", agentID)
 	}
 
-	// payload, _ := json.Marshal(taskData)
-	// BroadcastToAgent handles the write
 	list := conns.([]*websocket.Conn)
 	if len(list) == 0 {
 		return fmt.Errorf("agent %s has no active connections", agentID)
@@ -224,7 +222,7 @@ func DispatchTask(agentID string, taskData map[string]interface{}) error {
 	for _, c := range list {
 		c.SetWriteDeadline(time.Now().Add(10 * time.Second))
 		if err := c.WriteJSON(taskData); err != nil {
-			log.Printf("ws dispatch agent %s: %v", agentID, err)
+			slog.Error("ws dispatch", "agent", agentID, "err", err)
 		}
 	}
 	return nil
@@ -247,7 +245,7 @@ func removeConnection(agentID string, conn *websocket.Conn) {
 	} else {
 		activeConnections.Store(agentID, list)
 	}
-	log.Printf("ws disconnected: agent=%s (remaining=%d)", agentID, len(list))
+	slog.Info("ws disconnected", "agent", agentID, "remaining", len(list))
 }
 
 // ── Token utilities ────────────────────────────────────────────────────
