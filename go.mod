@@ -2,7 +2,10 @@ module github.com/konspace/unionagents-go
 
 go 1.22.2
 
-require github.com/jackc/pgx/v5 v5.7.4
+require (
+	github.com/gorilla/websocket v1.5.3
+	github.com/jackc/pgx/v5 v5.7.4
+)
 
 require (
 	github.com/jackc/pgpassfile v1.0.0 // indirect

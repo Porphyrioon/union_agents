@@ -4,7 +4,7 @@ import (
 	"database/sql"
 	"encoding/json"
 	"fmt"
-	"log"
+	"log/slog"
 	"net/http"
 	"os"
 	"strings"
@@ -15,6 +15,8 @@ import (
 )
 
 func main() {
+	slog.SetDefault(slog.New(slog.NewTextHandler(os.Stderr, &slog.HandlerOptions{Level: slog.LevelInfo})))
+
 	if len(os.Args) > 1 {
 		cliDispatch(os.Args[1:])
 		return
@@ -29,9 +31,10 @@ func main() {
 		port = "8003"
 	}
 
-	log.Printf("ILS server starting on :%s", port)
+	slog.Info("ILS server starting", "port", port)
 	if err := http.ListenAndServe(":"+port, mux); err != nil {
-		log.Fatalf("ILS server failed: %v", err)
+		slog.Error("ILS server failed", "err", err)
+		os.Exit(1)
 	}
 }
 
@@ -128,7 +131,7 @@ func cliDispatch(args []string) {
 func connectDB() (*sql.DB, error) {
 	dsn := os.Getenv("DATABASE_URL")
 	if dsn == "" {
-		dsn = "postgres://postgres:postgres@127.0.0.1:5432/unionagents?sslmode=disable"
+		dsn = "postgres://postgres:***@127.0.0.1:5432/unionagents?sslmode=disable"
 	}
 	return sql.Open("pgx", dsn)
 }
@@ -223,4 +226,3 @@ func ilsStats() {
 		fmt.Println("  (no ILS events yet)")
 	}
 }
-

@@ -4,30 +4,30 @@ import (
 	"context"
 	"encoding/json"
 	"fmt"
-	"log"
+	"log/slog"
 	"net/http"
 	"time"
 )
 
 // AgentRegisterRequest is the body for POST /agents/register.
 type AgentRegisterRequest struct {
-	Name            string                 `json:"name"`
-	AgentType       string                 `json:"agent_type"`
-	HostID          string                 `json:"host_id"`
-	OS              string                 `json:"os,omitempty"`
-	Shell           string                 `json:"shell,omitempty"`
-	Capabilities    map[string]interface{} `json:"capabilities,omitempty"`
-	MaxConcurrency  int                    `json:"max_concurrency"`
+	Name           string                 `json:"name"`
+	AgentType      string                 `json:"agent_type"`
+	HostID         string                 `json:"host_id"`
+	OS             string                 `json:"os,omitempty"`
+	Shell          string                 `json:"shell,omitempty"`
+	Capabilities   map[string]interface{} `json:"capabilities,omitempty"`
+	MaxConcurrency int                    `json:"max_concurrency"`
 }
 
 // AgentRegisterResponse is returned after successful registration.
 type AgentRegisterResponse struct {
-	ID       string `json:"id"`
-	Name     string `json:"name"`
-	HostID   string `json:"host_id"`
-	Status   string `json:"status"`
-	IsNew    bool   `json:"is_new"`
-	OnboardTaskID string `json:"onboard_task_id,omitempty"`
+	ID             string `json:"id"`
+	Name           string `json:"name"`
+	HostID         string `json:"host_id"`
+	Status         string `json:"status"`
+	IsNew          bool   `json:"is_new"`
+	OnboardTaskID  string `json:"onboard_task_id,omitempty"`
 }
 
 // AgentRegister handles POST /agents/register — upsert agent + onboarding task.
@@ -49,7 +49,11 @@ func AgentRegister(w http.ResponseWriter, r *http.Request) {
 	if req.MaxConcurrency <= 0 {
 		req.MaxConcurrency = 1
 	}
-	capsJSON, _ := json.Marshal(req.Capabilities)
+	capsJSON, err := json.Marshal(req.Capabilities)
+	if err != nil {
+		http.Error(w, `{"error":"invalid capabilities"}`, http.StatusBadRequest)
+		return
+	}
 	if len(capsJSON) == 0 || string(capsJSON) == "null" {
 		capsJSON = []byte("{}")
 	}
@@ -57,12 +61,11 @@ func AgentRegister(w http.ResponseWriter, r *http.Request) {
 	ctx, cancel := context.WithTimeout(r.Context(), 5*time.Second)
 	defer cancel()
 
-	// Try INSERT with basic values first
 	now := time.Now().UTC()
 
 	// Check if agent with same name+host_id already exists
 	var existingID string
-	err := pool.QueryRow(ctx,
+	err = pool.QueryRow(ctx,
 		`SELECT id FROM agents WHERE name = $1 AND host_id = $2`,
 		req.Name, req.HostID,
 	).Scan(&existingID)
@@ -83,7 +86,7 @@ func AgentRegister(w http.ResponseWriter, r *http.Request) {
 			req.AgentType, req.OS, req.Shell, capsJSON, req.MaxConcurrency, now, agentID,
 		)
 		if err != nil {
-			log.Printf("agent register update %s: %v", agentID, err)
+			slog.Error("agent register update", "agent", agentID, "err", err)
 			http.Error(w, `{"error":"db update failed"}`, http.StatusInternalServerError)
 			return
 		}
@@ -97,13 +100,13 @@ func AgentRegister(w http.ResponseWriter, r *http.Request) {
 			req.Name, req.AgentType, req.HostID, req.OS, req.Shell, capsJSON, req.MaxConcurrency, now,
 		).Scan(&agentID)
 		if err != nil {
-			log.Printf("agent register insert: %v", err)
+			slog.Error("agent register insert", "err", err)
 			http.Error(w, fmt.Sprintf(`{"error":"db insert failed: %s"}`, err.Error()), http.StatusInternalServerError)
 			return
 		}
 	}
 
-	log.Printf("agent register: id=%s name=%s host=%s is_new=%v", agentID, req.Name, req.HostID, isNew)
+	slog.Info("agent register", "id", agentID, "name", req.Name, "host", req.HostID, "is_new", isNew)
 
 	resp := AgentRegisterResponse{
 		ID:     agentID,
@@ -165,10 +168,10 @@ API Key 失效 → blocked_auth | 网络中断 → 重试3次 | 任务超时 →
 			agentID, onboardPayload, now,
 		).Scan(&onboardTaskID)
 		if err != nil {
-			log.Printf("agent register onboard task create: %v", err)
+			slog.Error("agent register onboard task create", "err", err)
 		} else {
 			resp.OnboardTaskID = onboardTaskID
-			log.Printf("agent register: onboard task %s created for agent %s", onboardTaskID, agentID)
+			slog.Info("agent register onboard task created", "task_id", onboardTaskID, "agent", agentID)
 		}
 	}
 
@@ -176,5 +179,3 @@ API Key 失效 → blocked_auth | 网络中断 → 重试3次 | 任务超时 →
 	w.WriteHeader(http.StatusOK)
 	json.NewEncoder(w).Encode(resp)
 }
-
-

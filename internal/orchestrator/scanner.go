@@ -5,7 +5,7 @@ import (
 	"context"
 	"encoding/json"
 	"fmt"
-	"log"
+	"log/slog"
 	"math"
 	"net/http"
 	"os"
@@ -15,15 +15,15 @@ import (
 )
 
 const (
-	ScanIntervalSeconds            = 60
-	AgentOfflineAfterSeconds       = 180
-	AgentDegradedAfterSeconds      = 60
-	NeedsReviewTimeoutHours        = 72
+	ScanIntervalSeconds             = 60
+	AgentOfflineAfterSeconds        = 180
+	AgentDegradedAfterSeconds       = 60
+	NeedsReviewTimeoutHours         = 72
 	ReassignAfterAgentOfflineSeconds = 1800
-	ArchiveTerminalAfterHours      = 24
-	AutoAcceptReviewAfterHours     = 1
-	StuckQueuedAlertMinutes        = 30
-	ExhaustedGraceMinutes          = 5
+	ArchiveTerminalAfterHours       = 24
+	AutoAcceptReviewAfterHours      = 1
+	StuckQueuedAlertMinutes         = 30
+	ExhaustedGraceMinutes           = 5
 )
 
 // ScanStep is a named scan function.
@@ -69,7 +69,7 @@ func runScanCycle(ctx context.Context, pool *pgxpool.Pool) {
 		func() {
 			defer func() {
 				if r := recover(); r != nil {
-					log.Printf("scanner step %s panicked: %v", step.Name, r)
+					slog.Error("scanner step panicked", "step", step.Name, "panic", r)
 				}
 			}()
 			step.Fn(ctx, pool)
@@ -87,7 +87,7 @@ func scanExpiredLeases(ctx context.Context, pool *pgxpool.Pool) {
 		   AND lease_expires_at < $1
 		 FOR UPDATE SKIP LOCKED`, now)
 	if err != nil {
-		log.Printf("scanner expired_leases query: %v", err)
+		slog.Error("scanner expired_leases query", "err", err)
 		return
 	}
 	defer rows.Close()
@@ -96,7 +96,7 @@ func scanExpiredLeases(ctx context.Context, pool *pgxpool.Pool) {
 	for rows.Next() {
 		var id string
 		if err := rows.Scan(&id); err != nil {
-			log.Printf("scanner expired_leases scan: %v", err)
+			slog.Error("scanner expired_leases scan", "err", err)
 			continue
 		}
 		taskIDs = append(taskIDs, id)
@@ -107,7 +107,7 @@ func scanExpiredLeases(ctx context.Context, pool *pgxpool.Pool) {
 			`UPDATE tasks SET status = 'timeout_silent', lease_owner = NULL,
 			 lease_expires_at = NULL, updated_at = $1 WHERE id = $2`,
 			now, taskID); err != nil {
-			log.Printf("scanner expired_leases update task %s: %v", taskID, err)
+			slog.Error("scanner expired_leases update task", "task", taskID, "err", err)
 			continue
 		}
 		if _, err := pool.Exec(ctx,
@@ -115,16 +115,16 @@ func scanExpiredLeases(ctx context.Context, pool *pgxpool.Pool) {
 			 finished_at = $1, updated_at = $1
 			 WHERE task_id = $2 AND status IN ('leased', 'running')`,
 			now, taskID); err != nil {
-			log.Printf("scanner expired_leases update attempt %s: %v", taskID, err)
+			slog.Error("scanner expired_leases update attempt", "task", taskID, "err", err)
 		}
 		payload, _ := json.Marshal(map[string]string{"scanned_at": now.Format(time.RFC3339)})
 		if _, err := pool.Exec(ctx,
 			`INSERT INTO events (task_id, event_type, message, level, payload)
 			 VALUES ($1, 'task.timeout_silent', 'Lease expired without heartbeat — marked timeout_silent.', 'warn', $2)`,
 			taskID, payload); err != nil {
-			log.Printf("scanner expired_leases event %s: %v", taskID, err)
+			slog.Error("scanner expired_leases event", "task", taskID, "err", err)
 		}
-		log.Printf("scanner: task %s → timeout_silent", taskID)
+		slog.Info("scanner expired_leases", "task", taskID, "action", "→ timeout_silent")
 	}
 }
 
@@ -139,7 +139,7 @@ func scanUnblockRateLimited(ctx context.Context, pool *pgxpool.Pool) {
 		   AND blocked_until < $1
 		 FOR UPDATE SKIP LOCKED`, now)
 	if err != nil {
-		log.Printf("scanner unblock_rate_limited query: %v", err)
+		slog.Error("scanner unblock_rate_limited query", "err", err)
 		return
 	}
 	defer rows.Close()
@@ -147,13 +147,13 @@ func scanUnblockRateLimited(ctx context.Context, pool *pgxpool.Pool) {
 	for rows.Next() {
 		var taskID string
 		if err := rows.Scan(&taskID); err != nil {
-			log.Printf("scanner unblock_rate_limited scan: %v", err)
+			slog.Error("scanner unblock_rate_limited scan", "err", err)
 			continue
 		}
 		if _, err := pool.Exec(ctx,
 			`UPDATE tasks SET status = 'queued', blocked_until = NULL, updated_at = $1 WHERE id = $2`,
 			now, taskID); err != nil {
-			log.Printf("scanner unblock_rate_limited update %s: %v", taskID, err)
+			slog.Error("scanner unblock_rate_limited update", "task", taskID, "err", err)
 			continue
 		}
 		payload, _ := json.Marshal(map[string]string{"scanned_at": now.Format(time.RFC3339)})
@@ -161,7 +161,7 @@ func scanUnblockRateLimited(ctx context.Context, pool *pgxpool.Pool) {
 			`INSERT INTO events (task_id, event_type, message, level, payload)
 			 VALUES ($1, 'task.unblocked', 'Rate-limit block expired — re-queued.', 'info', $2)`,
 			taskID, payload)
-		log.Printf("scanner: task %s blocked_rate_limit → queued", taskID)
+		slog.Info("scanner unblock", "task", taskID, "action", "blocked_rate_limit → queued")
 	}
 }
 
@@ -177,7 +177,7 @@ func scanFailedRetryable(ctx context.Context, pool *pgxpool.Pool) {
 		 WHERE t.status = 'failed_retryable'
 		 FOR UPDATE SKIP LOCKED`)
 	if err != nil {
-		log.Printf("scanner failed_retryable query: %v", err)
+		slog.Error("scanner failed_retryable query", "err", err)
 		return
 	}
 	defer rows.Close()
@@ -191,7 +191,7 @@ func scanFailedRetryable(ctx context.Context, pool *pgxpool.Pool) {
 	for rows.Next() {
 		var r retryRow
 		if err := rows.Scan(&r.ID, &r.LastAttemptNo, &r.UpdatedAt); err != nil {
-			log.Printf("scanner failed_retryable scan: %v", err)
+			slog.Error("scanner failed_retryable scan", "err", err)
 			continue
 		}
 		backoffSeconds := int(math.Min(math.Pow(2, float64(r.LastAttemptNo)), 3600))
@@ -203,7 +203,7 @@ func scanFailedRetryable(ctx context.Context, pool *pgxpool.Pool) {
 		if _, err := pool.Exec(ctx,
 			`UPDATE tasks SET status = 'queued', updated_at = $1 WHERE id = $2`,
 			now, r.ID); err != nil {
-			log.Printf("scanner failed_retryable update %s: %v", r.ID, err)
+			slog.Error("scanner failed_retryable update", "task", r.ID, "err", err)
 			continue
 		}
 		payload, _ := json.Marshal(map[string]interface{}{
@@ -215,7 +215,7 @@ func scanFailedRetryable(ctx context.Context, pool *pgxpool.Pool) {
 			`INSERT INTO events (task_id, event_type, message, level, payload)
 			 VALUES ($1, 'task.retry_queued', $2, 'info', $3)`,
 			r.ID, fmt.Sprintf("failed_retryable re-queued after %ds backoff (attempt %d).", backoffSeconds, r.LastAttemptNo), payload)
-		log.Printf("scanner: task %s failed_retryable → queued (backoff %ds)", r.ID, backoffSeconds)
+		slog.Info("scanner retry", "task", r.ID, "backoff_s", backoffSeconds)
 	}
 }
 
@@ -233,7 +233,7 @@ func scanOfflineAgents(ctx context.Context, pool *pgxpool.Pool) {
 		 RETURNING id, name, host_id, last_heartbeat_at`,
 		now, cutoff)
 	if err != nil {
-		log.Printf("scanner offline_agents query: %v", err)
+		slog.Error("scanner offline_agents query", "err", err)
 		return
 	}
 	defer rows.Close()
@@ -242,7 +242,7 @@ func scanOfflineAgents(ctx context.Context, pool *pgxpool.Pool) {
 		var id, name, hostID string
 		var lastHB *time.Time
 		if err := rows.Scan(&id, &name, &hostID, &lastHB); err != nil {
-			log.Printf("scanner offline_agents scan: %v", err)
+			slog.Error("scanner offline_agents scan", "err", err)
 			continue
 		}
 		var lastHBs string
@@ -250,17 +250,17 @@ func scanOfflineAgents(ctx context.Context, pool *pgxpool.Pool) {
 			lastHBs = lastHB.Format(time.RFC3339)
 		}
 		payload, _ := json.Marshal(map[string]interface{}{
-			"scanned_at":             now.Format(time.RFC3339),
-			"offline_after_seconds":  AgentOfflineAfterSeconds,
-			"last_heartbeat_at":      lastHBs,
-			"name":                   name,
-			"host_id":                hostID,
+			"scanned_at":            now.Format(time.RFC3339),
+			"offline_after_seconds": AgentOfflineAfterSeconds,
+			"last_heartbeat_at":     lastHBs,
+			"name":                  name,
+			"host_id":               hostID,
 		})
 		pool.Exec(ctx,
 			`INSERT INTO events (agent_id, event_type, message, level, payload)
 			 VALUES ($1, 'agent.offline', 'Agent heartbeat stale - marked offline.', 'warn', $2)`,
 			id, payload)
-		log.Printf("scanner: agent %s (%s) → offline", id, name)
+		slog.Info("scanner agent offline", "agent", id, "name", name)
 	}
 }
 
@@ -281,7 +281,7 @@ func scanDegradedAgents(ctx context.Context, pool *pgxpool.Pool) {
 		 RETURNING id, name, host_id`,
 		now, heartbeatCutoff)
 	if err != nil {
-		log.Printf("scanner degraded_agents null query: %v", err)
+		slog.Error("scanner degraded_agents null query", "err", err)
 	} else {
 		for rowsNull.Next() {
 			var id, name, hostID string
@@ -291,7 +291,7 @@ func scanDegradedAgents(ctx context.Context, pool *pgxpool.Pool) {
 				`INSERT INTO events (agent_id, event_type, message, level, payload)
 				 VALUES ($1, 'agent.degraded', 'Agent has never polled — marking degraded.', 'warn', $2)`,
 				id, payload)
-			log.Printf("scanner: agent %s (%s) → degraded (never polled)", id, name)
+			slog.Info("scanner agent degraded (never polled)", "agent", id, "name", name)
 		}
 		rowsNull.Close()
 	}
@@ -307,7 +307,7 @@ func scanDegradedAgents(ctx context.Context, pool *pgxpool.Pool) {
 		 RETURNING id, name, host_id, last_poll_at`,
 		now, heartbeatCutoff, pollCutoff)
 	if err != nil {
-		log.Printf("scanner degraded_agents stale query: %v", err)
+		slog.Error("scanner degraded_agents stale query", "err", err)
 	} else {
 		for rowsStale.Next() {
 			var id, name, hostID string
@@ -327,7 +327,7 @@ func scanDegradedAgents(ctx context.Context, pool *pgxpool.Pool) {
 				`INSERT INTO events (agent_id, event_type, message, level, payload)
 				 VALUES ($1, 'agent.degraded', $2, 'warn', $3)`,
 				id, fmt.Sprintf("Agent poll stale (%ds) — marking degraded.", AgentDegradedAfterSeconds), payload)
-			log.Printf("scanner: agent %s (%s) → degraded (last poll %s)", id, name, lastPollS)
+			slog.Info("scanner agent degraded", "agent", id, "name", name, "last_poll", lastPollS)
 		}
 		rowsStale.Close()
 	}
@@ -341,7 +341,7 @@ func scanDegradedAgents(ctx context.Context, pool *pgxpool.Pool) {
 		 RETURNING id, name`,
 		now, pollCutoff)
 	if err != nil {
-		log.Printf("scanner degraded_agents recover query: %v", err)
+		slog.Error("scanner degraded_agents recover query", "err", err)
 	} else {
 		for rowsRecover.Next() {
 			var id, name string
@@ -351,7 +351,7 @@ func scanDegradedAgents(ctx context.Context, pool *pgxpool.Pool) {
 				`INSERT INTO events (agent_id, event_type, message, level, payload)
 				 VALUES ($1, 'agent.recovered', 'Agent poll recovered — marked online.', 'info', $2)`,
 				id, payload)
-			log.Printf("scanner: agent %s (%s) → online (poll recovered)", id, name)
+			slog.Info("scanner agent recovered", "agent", id, "name", name)
 		}
 		rowsRecover.Close()
 	}
@@ -366,7 +366,7 @@ func scanCompletionConsistency(ctx context.Context, pool *pgxpool.Pool) {
 		 WHERE status = 'done' AND finished_at IS NULL
 		 FOR UPDATE SKIP LOCKED`)
 	if err != nil {
-		log.Printf("scanner completion_consistency query: %v", err)
+		slog.Error("scanner completion_consistency query", "err", err)
 		return
 	}
 	defer rows.Close()
@@ -380,9 +380,9 @@ func scanCompletionConsistency(ctx context.Context, pool *pgxpool.Pool) {
 		if _, err := pool.Exec(ctx,
 			`UPDATE tasks SET finished_at = updated_at, updated_at = $1 WHERE id = $2`,
 			now, id); err != nil {
-			log.Printf("scanner completion_consistency update %s: %v", id, err)
+			slog.Error("scanner completion_consistency update", "task", id, "err", err)
 		}
-		log.Printf("scanner: task %s completion consistency repaired", id)
+		slog.Info("scanner completion repaired", "task", id)
 	}
 }
 
@@ -395,7 +395,7 @@ func scanTimeoutSilentResume(ctx context.Context, pool *pgxpool.Pool) {
 		 WHERE status = 'timeout_silent'
 		 FOR UPDATE SKIP LOCKED`)
 	if err != nil {
-		log.Printf("scanner timeout_silent_resume query: %v", err)
+		slog.Error("scanner timeout_silent_resume query", "err", err)
 		return
 	}
 	defer rows.Close()
@@ -428,7 +428,7 @@ func scanTimeoutSilentResume(ctx context.Context, pool *pgxpool.Pool) {
 				`INSERT INTO events (task_id, event_type, message, level, payload)
 				 VALUES ($1, 'task.failed_final', 'Max attempts exhausted after timeout_silent.', 'error', $2)`,
 				taskID, payload)
-			log.Printf("scanner: task %s timeout_silent → failed_final (attempts %d/%d)", taskID, attemptCount, maxAttempts)
+			slog.Info("scanner timeout_silent → failed_final", "task", taskID, "attempts", fmt.Sprintf("%d/%d", attemptCount, maxAttempts))
 		} else {
 			pool.Exec(ctx,
 				`UPDATE tasks SET status = 'queued', lease_owner = NULL, lease_expires_at = NULL, updated_at = $1 WHERE id = $2`,
@@ -438,7 +438,7 @@ func scanTimeoutSilentResume(ctx context.Context, pool *pgxpool.Pool) {
 				`INSERT INTO events (task_id, event_type, message, level, payload)
 				 VALUES ($1, 'task.retry_queued', $2, 'info', $3)`,
 				taskID, fmt.Sprintf("timeout_silent re-queued (attempt %d/%d).", attemptCount+1, maxAttempts), payload)
-			log.Printf("scanner: task %s timeout_silent → queued (attempt %d/%d)", taskID, attemptCount+1, maxAttempts)
+			slog.Info("scanner timeout_silent → queued", "task", taskID, "attempt", fmt.Sprintf("%d/%d", attemptCount+1, maxAttempts))
 		}
 	}
 }
@@ -458,7 +458,7 @@ func scanRedispatchQueued(ctx context.Context, pool *pgxpool.Pool) {
 		 ORDER BY priority DESC, created_at
 		 LIMIT 20`, cutoff)
 	if err != nil {
-		log.Printf("scanner redispatch_queued query: %v", err)
+		slog.Error("scanner redispatch_queued query", "err", err)
 		return
 	}
 	defer rows.Close()
@@ -499,13 +499,13 @@ func scanRedispatchQueued(ctx context.Context, pool *pgxpool.Pool) {
 		client := &http.Client{Timeout: 5 * time.Second}
 		resp, err := client.Post(gatewayURL+"/tasks/dispatch", "application/json", bytes.NewReader(payload))
 		if err != nil {
-			log.Printf("scanner: redispatch task %s HTTP fail: %v", t.ID, err)
+			slog.Error("scanner redispatch http fail", "task", t.ID, "err", err)
 			continue
 		}
 		resp.Body.Close()
 
 		if resp.StatusCode >= 200 && resp.StatusCode < 300 {
-			log.Printf("scanner: redispatched task %s (%s)", t.ID, truncate(t.Title, 40))
+			slog.Info("scanner redispatched", "task", t.ID, "title", truncate(t.Title, 40))
 			// Log event
 			evtPayload, _ := json.Marshal(map[string]string{
 				"scanned_at": now.Format(time.RFC3339),
@@ -516,7 +516,7 @@ func scanRedispatchQueued(ctx context.Context, pool *pgxpool.Pool) {
 				 VALUES ($1, 'task.redispatched', 'Re-dispatched via gateway', 'info', $2)`,
 				t.ID, evtPayload)
 		} else {
-			log.Printf("scanner: redispatch task %s HTTP %d", t.ID, resp.StatusCode)
+			slog.Warn("scanner redispatch http status", "task", t.ID, "status", resp.StatusCode)
 		}
 	}
 }
@@ -532,7 +532,7 @@ func scanNeedsReviewTimeout(ctx context.Context, pool *pgxpool.Pool) {
 		   AND updated_at < $1
 		 FOR UPDATE SKIP LOCKED`, cutoff)
 	if err != nil {
-		log.Printf("scanner needs_review_timeout query: %v", err)
+		slog.Error("scanner needs_review_timeout query", "err", err)
 		return
 	}
 	defer rows.Close()
@@ -556,7 +556,7 @@ func scanNeedsReviewTimeout(ctx context.Context, pool *pgxpool.Pool) {
 			`INSERT INTO events (task_id, event_type, message, level, payload)
 			 VALUES ($1, 'task.needs_review_timeout', $2, 'error', $3)`,
 			id, fmt.Sprintf("needs_review timed out after %.1fh — moved to failed_final.", hoursStuck), payload)
-		log.Printf("scanner: task %s (%s) needs_review → failed_final after %.1fh", id, truncate(title, 40), hoursStuck)
+		slog.Info("scanner needs_review → failed_final", "task", id, "title", truncate(title, 40), "hours", fmt.Sprintf("%.1f", hoursStuck))
 	}
 }
 
@@ -569,7 +569,7 @@ func scanReassignOfflineAgentTasks(ctx context.Context, pool *pgxpool.Pool) {
 	offlineRows, err := pool.Query(ctx,
 		`SELECT id, name FROM agents WHERE status = 'offline' AND updated_at < $1`, cutoff)
 	if err != nil {
-		log.Printf("scanner reassign query agents: %v", err)
+		slog.Error("scanner reassign query agents", "err", err)
 		return
 	}
 	defer offlineRows.Close()
@@ -590,7 +590,7 @@ func scanReassignOfflineAgentTasks(ctx context.Context, pool *pgxpool.Pool) {
 		   AND status IN ('queued', 'leased')
 		 FOR UPDATE SKIP LOCKED`, offlineIDs)
 	if err != nil {
-		log.Printf("scanner reassign query tasks: %v", err)
+		slog.Error("scanner reassign query tasks", "err", err)
 		return
 	}
 	defer taskRows.Close()
@@ -601,15 +601,15 @@ func scanReassignOfflineAgentTasks(ctx context.Context, pool *pgxpool.Pool) {
 		pool.Exec(ctx,
 			`UPDATE tasks SET target_agent_id = NULL, updated_at = $1 WHERE id = $2`, now, taskID)
 		payload, _ := json.Marshal(map[string]interface{}{
-			"scanned_at":               now.Format(time.RFC3339),
-			"old_target_agent_id":      oldAgent,
-			"reassign_after_seconds":   ReassignAfterAgentOfflineSeconds,
+			"scanned_at":             now.Format(time.RFC3339),
+			"old_target_agent_id":    oldAgent,
+			"reassign_after_seconds": ReassignAfterAgentOfflineSeconds,
 		})
 		pool.Exec(ctx,
 			`INSERT INTO events (task_id, event_type, message, level, payload)
 			 VALUES ($1, 'task.reassigned', 'Reassigned — target agent has been offline >30 min.', 'warn', $2)`,
 			taskID, payload)
-		log.Printf("scanner: task %s (%s) reassigned from offline agent %s", taskID, truncate(title, 40), oldAgent)
+		slog.Info("scanner task reassigned", "task", taskID, "title", truncate(title, 40), "old_agent", oldAgent)
 	}
 }
 
@@ -625,7 +625,7 @@ func scanArchiveTerminal(ctx context.Context, pool *pgxpool.Pool) {
 		 LIMIT 100
 		 FOR UPDATE SKIP LOCKED`, cutoff)
 	if err != nil {
-		log.Printf("scanner archive_terminal query: %v", err)
+		slog.Error("scanner archive_terminal query", "err", err)
 		return
 	}
 	defer rows.Close()
@@ -649,7 +649,7 @@ func scanArchiveTerminal(ctx context.Context, pool *pgxpool.Pool) {
 			`INSERT INTO events (task_id, event_type, message, level, payload)
 			 VALUES ($1, 'task.archived', $2, 'info', $3)`,
 			id, fmt.Sprintf("Terminal task archived after %.1fh.", hoursTerminal), payload)
-		log.Printf("scanner: task %s (%s) %s → archived after %.1fh", id, truncate(title, 40), status, hoursTerminal)
+		slog.Info("scanner archived", "task", id, "title", truncate(title, 40), "prev_status", status, "hours", fmt.Sprintf("%.1f", hoursTerminal))
 	}
 }
 
@@ -665,7 +665,7 @@ func scanAutoAcceptReview(ctx context.Context, pool *pgxpool.Pool) {
 		   AND payload->>'review_chain_completed' = 'true'
 		 FOR UPDATE SKIP LOCKED`, cutoff)
 	if err != nil {
-		log.Printf("scanner auto_accept_review query: %v", err)
+		slog.Error("scanner auto_accept_review query", "err", err)
 		return
 	}
 	defer rows.Close()
@@ -688,7 +688,7 @@ func scanAutoAcceptReview(ctx context.Context, pool *pgxpool.Pool) {
 			`INSERT INTO events (task_id, event_type, message, level, payload)
 			 VALUES ($1, 'task.auto_accepted', $2, 'info', $3)`,
 			id, fmt.Sprintf("Review auto-accepted after %.1fh without human response.", hoursWaiting), payload)
-		log.Printf("scanner: task %s (%s) needs_review → done (auto-accepted after %.1fh)", id, truncate(title, 40), hoursWaiting)
+		slog.Info("scanner auto-accepted", "task", id, "title", truncate(title, 40), "hours", fmt.Sprintf("%.1f", hoursWaiting))
 	}
 }
 
@@ -714,7 +714,7 @@ func scanStuckTasks(ctx context.Context, pool *pgxpool.Pool) {
 		 FOR UPDATE OF t SKIP LOCKED`,
 		now.Add(-ExhaustedGraceMinutes*time.Minute))
 	if err != nil {
-		log.Printf("scanner stuck_tasks query: %v", err)
+		slog.Error("scanner stuck_tasks query", "err", err)
 		return
 	}
 	defer rows.Close()
@@ -735,7 +735,7 @@ func scanStuckTasks(ctx context.Context, pool *pgxpool.Pool) {
 			`INSERT INTO events (task_id, event_type, message, level, payload)
 			 VALUES ($1, 'task.forced_final', $2, 'warn', $3)`,
 			id, fmt.Sprintf("Watchdog: attempt_no=%d>=%d forced failed_final", attemptNo, maxAttempts), payload)
-		log.Printf("scanner watchdog: task %s %s→failed_final (attempts exhausted)", id, status)
+		slog.Warn("scanner watchdog forced final", "task", id, "prev_status", status)
 	}
 
 	// Warn about long-queued tasks
@@ -753,7 +753,7 @@ func scanStuckTasks(ctx context.Context, pool *pgxpool.Pool) {
 				continue
 			}
 			ageMin := now.Sub(createdAt).Minutes()
-			log.Printf("scanner watchdog: task %s ('%s') queued %.0f min no taker (target=%v)", id, truncate(title, 40), ageMin, targetAgentID)
+			slog.Warn("scanner watchdog queued stale", "task", id, "title", truncate(title, 40), "age_min", ageMin, "target", targetAgentID)
 		}
 	}
 }
