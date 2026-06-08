@@ -7,6 +7,7 @@ import (
 	"log/slog"
 	"net/http"
 	"os"
+	"strconv"
 	"time"
 
 	"github.com/jackc/pgx/v5/pgxpool"
@@ -19,6 +20,17 @@ var pool *pgxpool.Pool
 
 // SetPool must be called once during startup.
 func SetPool(p *pgxpool.Pool) { pool = p }
+
+// defaultLeaseDuration returns the configured task lease duration.
+// Set TASK_LEASE_SECONDS env var to override (default: 600).
+func defaultLeaseDuration() time.Duration {
+	if s := os.Getenv("TASK_LEASE_SECONDS"); s != "" {
+		if n, err := strconv.Atoi(s); err == nil && n > 0 {
+			return time.Duration(n) * time.Second
+		}
+	}
+	return 600 * time.Second
+}
 
 // gatewayURL returns the gateway base URL for HTTP dispatch calls.
 func gatewayURL() string {
@@ -322,6 +334,69 @@ func CompleteTask(w http.ResponseWriter, r *http.Request) {
 	})
 }
 
+// ExtendTaskLease handles POST /tasks/{taskID}/extend-lease
+// Agents running long tasks call this to prevent scanner from killing the lease.
+func ExtendTaskLease(w http.ResponseWriter, r *http.Request) {
+	taskID := r.PathValue("taskID")
+	if taskID == "" {
+		writeError(w, http.StatusBadRequest, "taskID is required")
+		return
+	}
+
+	var req struct {
+		AgentID       string `json:"agent_id"`
+		ExtendSeconds int    `json:"extend_seconds"`
+	}
+	if err := json.NewDecoder(r.Body).Decode(&req); err != nil {
+		writeError(w, http.StatusBadRequest, "invalid body")
+		return
+	}
+	if req.AgentID == "" {
+		writeError(w, http.StatusBadRequest, "agent_id is required")
+		return
+	}
+	if req.ExtendSeconds <= 0 {
+		req.ExtendSeconds = int(defaultLeaseDuration().Seconds())
+	}
+	if req.ExtendSeconds > 3600 {
+		req.ExtendSeconds = 3600 // cap at 1 hour
+	}
+
+	now := time.Now().UTC()
+	newExpiry := now.Add(time.Duration(req.ExtendSeconds) * time.Second)
+
+	ctx, cancel := context.WithTimeout(r.Context(), 5*time.Second)
+	defer cancel()
+
+	tag, err := pool.Exec(ctx, `
+		UPDATE tasks SET lease_expires_at = $1, updated_at = $2
+		WHERE id = $3 AND lease_owner = $4
+		  AND status IN ('leased', 'running')`,
+		newExpiry, now, taskID, req.AgentID)
+	if err != nil {
+		slog.Error("ExtendTaskLease update", "task", taskID, "err", err)
+		writeError(w, http.StatusInternalServerError, "db error")
+		return
+	}
+	if tag.RowsAffected() == 0 {
+		writeError(w, http.StatusConflict, "task not found, not leased by this agent, or already terminal")
+		return
+	}
+
+	pool.Exec(ctx, `
+		UPDATE task_attempts SET heartbeat_at = $1, updated_at = $1
+		WHERE task_id = $2 AND status IN ('leased', 'running')`,
+		now, taskID)
+
+	slog.Info("lease extended", "task", taskID, "agent", req.AgentID, "new_expiry", newExpiry.Format(time.RFC3339))
+	w.Header().Set("Content-Type", "application/json")
+	json.NewEncoder(w).Encode(map[string]interface{}{
+		"task_id":         taskID,
+		"lease_expires_at": newExpiry.Format(time.RFC3339),
+		"extended_seconds": req.ExtendSeconds,
+	})
+}
+
 // PollTask handles POST /tasks/poll — atomic CTE lease.
 func PollTask(w http.ResponseWriter, r *http.Request) {
 	if r.Method != http.MethodPost {
@@ -348,7 +423,7 @@ func PollTask(w http.ResponseWriter, r *http.Request) {
 	// Mark agent poll activity
 	pool.Exec(ctx, `UPDATE agents SET last_poll_at = $1, updated_at = $1 WHERE id = $2`, now, req.AgentID)
 
-	leaseExpires := now.Add(300 * time.Second)
+	leaseExpires := now.Add(defaultLeaseDuration())
 
 	// CTE: pick next queued task, atomically lease it
 	var task struct {
@@ -517,4 +592,10 @@ func TaskStats(w http.ResponseWriter, r *http.Request) {
 	json.NewEncoder(w).Encode(map[string]interface{}{
 		"stats": byStatus,
 	})
+}
+
+func writeError(w http.ResponseWriter, status int, msg string) {
+	w.Header().Set("Content-Type", "application/json")
+	w.WriteHeader(status)
+	json.NewEncoder(w).Encode(map[string]string{"error": msg})
 }
