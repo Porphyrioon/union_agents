@@ -44,7 +44,7 @@ func InitAuth() {
 	authSecret = os.Getenv("AUTH_SECRET")
 
 	if authEnabled && (authPassword == "" || authSecret == "") {
-		slog.Error("AUTH_ENABLED set but AUTH_PASSWORD or AUTH_SECRET missing")
+		slog.Error("AUTH_ENABLED=1 but AUTH_PASSWORD or AUTH_SECRET is not set")
 		os.Exit(1)
 	}
 }
@@ -81,7 +81,7 @@ func VerifyToken(ctx context.Context, pool *pgxpool.Pool, token string) bool {
 		 ON CONFLICT (token) DO UPDATE SET expires_at = $2, updated_at = now()`,
 		token, expiresAt)
 	if err != nil {
-		slog.Error("token db insert", "err", err)
+		slog.Warn("token db insert", "err", err)
 	}
 
 	// Cleanup expired tokens periodically
@@ -173,11 +173,11 @@ func HandleAgentOutput(w http.ResponseWriter, r *http.Request, pool *pgxpool.Poo
 			_, msg, err := conn.ReadMessage()
 			if err != nil {
 				if websocket.IsUnexpectedCloseError(err, websocket.CloseGoingAway, websocket.CloseNormalClosure) {
-					slog.Error("ws read", "agent", agentID, "err", err)
+					slog.Warn("ws read error", "agent", agentID, "err", err)
 				}
 				return
 			}
-			slog.Info("ws msg", "agent", agentID, "msg", string(msg))
+			slog.Info("ws message", "agent", agentID, "msg", string(msg))
 		}
 	}()
 
@@ -202,7 +202,7 @@ func BroadcastToAgent(agentID string, message []byte) {
 	for _, c := range conns.([]*websocket.Conn) {
 		c.SetWriteDeadline(time.Now().Add(10 * time.Second))
 		if err := c.WriteMessage(websocket.TextMessage, message); err != nil {
-			slog.Error("ws write", "agent", agentID, "err", err)
+			slog.Warn("ws write error", "agent", agentID, "err", err)
 		}
 	}
 }
@@ -214,6 +214,8 @@ func DispatchTask(agentID string, taskData map[string]interface{}) error {
 		return fmt.Errorf("agent %s not connected", agentID)
 	}
 
+	// payload, _ := json.Marshal(taskData)
+	// BroadcastToAgent handles the write
 	list := conns.([]*websocket.Conn)
 	if len(list) == 0 {
 		return fmt.Errorf("agent %s has no active connections", agentID)
@@ -222,7 +224,7 @@ func DispatchTask(agentID string, taskData map[string]interface{}) error {
 	for _, c := range list {
 		c.SetWriteDeadline(time.Now().Add(10 * time.Second))
 		if err := c.WriteJSON(taskData); err != nil {
-			slog.Error("ws dispatch", "agent", agentID, "err", err)
+			slog.Warn("ws dispatch error", "agent", agentID, "err", err)
 		}
 	}
 	return nil
