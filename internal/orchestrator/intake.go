@@ -209,6 +209,11 @@ func CompleteTask(w http.ResponseWriter, r *http.Request) {
 		req.Status = "done"
 	}
 
+	// ILS-R014: permanent errors must not be retried — route directly to needs_review (CM-UAS-010/016)
+	if req.ErrorType != nil && *req.ErrorType == "permanent" {
+		req.Status = "needs_review"
+	}
+
 	now := time.Now().UTC()
 	ctx, cancel := context.WithTimeout(r.Context(), 10*time.Second)
 	defer cancel()

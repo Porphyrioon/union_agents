@@ -35,6 +35,26 @@ var (
 	reCompoundConnectors = regexp.MustCompile(
 		`(然后|接着|并且|同时|另外|还有|此外|再加上|顺便|以及|完成.*再)`,
 	)
+
+	// ILS-R013: ops/maintenance keywords — these tasks should not enter the agent queue
+	reOpsMaintenance = regexp.MustCompile(
+		`(?i)(systemctl|journalctl|crontab|logrotate|` +
+			`磁盘清理|日志清理|重启服务|定时任务配置|运维|` +
+			`disk clean|log rotation|service restart|` +
+			`nginx reload|ssl cert|证书续期|firewall rule|防火墙规则)`,
+	)
+
+	// ILS-R008: execution task keywords — warn if targeting reasoning-only agent
+	reExecutionTask = regexp.MustCompile(
+		`(?i)(go build|cargo build|npm (install|build|run)|yarn build|` +
+			`make (all|install|deploy)|编译|构建二进制|打包二进制)`,
+	)
+
+	// ILS-R014: permanent failure indicators — in task text these hint at auth issues
+	rePermanentFailureHint = regexp.MustCompile(
+		`(?i)(403|unauthorized|api key|access token|subscription expired|` +
+			`authentication failed|invalid token|ANTHROPIC_API_KEY)`,
+	)
 )
 
 type noTargetPattern struct {
@@ -132,7 +152,50 @@ func DetectAmbiguity(rawText string) []AmbiguityFlag {
 		})
 	}
 
+	// ILS-R013: ops/maintenance task — should not enter agent queue (CM-UAS-015)
+	if opsMatches := reOpsMaintenance.FindAllString(rawText, -1); len(opsMatches) > 0 {
+		flags = append(flags, AmbiguityFlag{
+			Type: "ops_maintenance",
+			Span: strings.Join(opsMatches[:min(len(opsMatches), 3)], ", "),
+			Suggestion: fmt.Sprintf(
+				"[ILS-R013] 检测到运维/维护关键词 '%s'。此类任务不走 Agent 队列，"+
+					"请改用 SSH 直连 / systemd / Makefile target。"+
+					"Agent 队列仅用于代码和推理任务。", opsMatches[0]),
+		})
+	}
+
+	// ILS-R008: execution task keywords — may need execution agent, not reasoning agent (CM-UAS-008)
+	if execMatches := reExecutionTask.FindAllString(rawText, -1); len(execMatches) > 0 {
+		flags = append(flags, AmbiguityFlag{
+			Type: "execution_task",
+			Span: strings.Join(execMatches[:min(len(execMatches), 3)], ", "),
+			Suggestion: fmt.Sprintf(
+				"[ILS-R008] 任务含编译/构建关键词 '%s'，需要执行型 Agent (SCC/cc_worker)，"+
+					"不能派给推理型 Agent (O4)。确认 target_agent_id 指向有 shell 执行能力的 Agent。",
+				execMatches[0]),
+		})
+	}
+
+	// ILS-R014: auth/API credential hint in task text (CM-UAS-010)
+	if authMatches := rePermanentFailureHint.FindAllString(rawText, -1); len(authMatches) > 0 {
+		flags = append(flags, AmbiguityFlag{
+			Type: "permanent_failure_risk",
+			Span: strings.Join(authMatches[:min(len(authMatches), 2)], ", "),
+			Suggestion: fmt.Sprintf(
+				"[ILS-R014] 任务描述含凭证/鉴权关键词 '%s'。"+
+					"403/鉴权失败属于永久错误，重试无效。执行前确认 API key/subscription 有效。",
+				authMatches[0]),
+		})
+	}
+
 	return flags
+}
+
+func min(a, b int) int {
+	if a < b {
+		return a
+	}
+	return b
 }
 
 func SearchSimilarCases(rawText string, topK int) []SimilarCase {
