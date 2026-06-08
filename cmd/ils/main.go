@@ -8,6 +8,7 @@ import (
 	"net/http"
 	"os"
 	"strings"
+	"time"
 
 	_ "github.com/jackc/pgx/v5/stdlib"
 
@@ -31,8 +32,15 @@ func main() {
 		port = "8003"
 	}
 
+	srv := &http.Server{
+		Addr:         ":" + port,
+		Handler:      mux,
+		ReadTimeout:  10 * time.Second,
+		WriteTimeout: 30 * time.Second,
+		IdleTimeout:  60 * time.Second,
+	}
 	slog.Info("ILS server starting", "port", port)
-	if err := http.ListenAndServe(":"+port, mux); err != nil {
+	if err := srv.ListenAndServe(); err != nil {
 		slog.Error("ILS server failed", "err", err)
 		os.Exit(1)
 	}
@@ -73,15 +81,19 @@ func handleEnrich(w http.ResponseWriter, r *http.Request) {
 	}
 
 	w.Header().Set("Content-Type", "application/json")
-	json.NewEncoder(w).Encode(resp)
+	if err := json.NewEncoder(w).Encode(resp); err != nil {
+		slog.Warn("handleEnrich encode", "err", err)
+	}
 }
 
 func handleHealth(w http.ResponseWriter, r *http.Request) {
 	w.Header().Set("Content-Type", "application/json")
-	json.NewEncoder(w).Encode(map[string]string{
+	if err := json.NewEncoder(w).Encode(map[string]string{
 		"status":  "ok",
 		"service": "iron-law-go",
-	})
+	}); err != nil {
+		slog.Warn("handleHealth encode", "err", err)
+	}
 }
 
 func cliDispatch(args []string) {
@@ -131,7 +143,7 @@ func cliDispatch(args []string) {
 func connectDB() (*sql.DB, error) {
 	dsn := os.Getenv("DATABASE_URL")
 	if dsn == "" {
-		dsn = "postgres://postgres:***@127.0.0.1:5432/unionagents?sslmode=disable"
+		return nil, fmt.Errorf("DATABASE_URL env var is required")
 	}
 	return sql.Open("pgx", dsn)
 }

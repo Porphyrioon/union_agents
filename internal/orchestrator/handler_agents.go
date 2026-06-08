@@ -177,5 +177,5 @@ API Key 失效 → blocked_auth | 网络中断 → 重试3次 | 任务超时 →
 
 	w.Header().Set("Content-Type", "application/json")
 	w.WriteHeader(http.StatusOK)
-	json.NewEncoder(w).Encode(resp)
+	writeJSON(w, resp)
 }
