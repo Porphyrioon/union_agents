@@ -119,6 +119,20 @@ $$ LANGUAGE plpgsql`,
     updated_at timestamptz DEFAULT now() NOT NULL
 )`,
 
+	// Migration: add failure tracking columns + update status constraint (v1.1 — circuit breaker)
+	`DO $$ BEGIN
+		ALTER TABLE agents ADD COLUMN IF NOT EXISTS consecutive_failures integer DEFAULT 0;
+	EXCEPTION WHEN duplicate_column THEN NULL;
+	END $$`,
+	`DO $$ BEGIN
+		ALTER TABLE agents ADD COLUMN IF NOT EXISTS total_failures integer DEFAULT 0;
+	EXCEPTION WHEN duplicate_column THEN NULL;
+	END $$`,
+	`ALTER TABLE agents DROP CONSTRAINT IF EXISTS agents_status_check`,
+	`ALTER TABLE agents ADD CONSTRAINT agents_status_check CHECK (status = ANY (ARRAY[
+		'online','healthy','degraded','offline','unhealthy','dead','draining','***REMOVED***d'
+	]))`,
+
 	// Tasks
 	`CREATE TABLE IF NOT EXISTS tasks (
     id uuid DEFAULT gen_random_uuid() NOT NULL PRIMARY KEY,

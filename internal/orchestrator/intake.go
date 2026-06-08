@@ -332,6 +332,19 @@ func CompleteTask(w http.ResponseWriter, r *http.Request) {
 	}
 
 	slog.Info("task completed", "id", taskID, "status", req.Status)
+
+	// Circuit breaker: record success or failure for the agent
+	// Get the lease owner (agent_id) from the task
+	var leaseOwner string
+	pool.QueryRow(ctx, `SELECT COALESCE(lease_owner,'') FROM tasks WHERE id = $1`, taskID).Scan(&leaseOwner)
+	if leaseOwner != "" {
+		if req.Status == "done" || req.Status == "needs_review" {
+			RecordTaskSuccess(context.Background(), pool, leaseOwner)
+		} else if req.Status == "failed" || req.Status == "failed_final" {
+			RecordTaskFailure(context.Background(), pool, leaseOwner)
+		}
+	}
+
 	writeJSON(w, map[string]interface{}{
 		"status":       req.Status,
 		"task_id":      taskID,
@@ -460,6 +473,13 @@ func PollTask(w http.ResponseWriter, r *http.Request) {
 	now := time.Now().UTC()
 	ctx, cancel := context.WithTimeout(r.Context(), 5*time.Second)
 	defer cancel()
+
+	// Circuit breaker check — don't dispatch to unhealthy/dead agents
+	if ok, reason := ShouldDispatchTask(ctx, pool, req.AgentID); !ok {
+		slog.Warn("poll blocked by circuit breaker", "agent", req.AgentID, "reason", reason)
+		writeJSON(w, map[string]interface{}{"task": nil, "blocked": true, "reason": reason})
+		return
+	}
 
 	// Mark agent poll activity
 	pool.Exec(ctx, `UPDATE agents SET last_poll_at = $1, updated_at = $1 WHERE id = $2`, now, req.AgentID)

@@ -34,6 +34,7 @@ type ScanStep struct {
 
 // ScanSteps is the ordered list of all scanner operations.
 var ScanSteps = []ScanStep{
+	{"agent_health", scanAgentHealth},
 	{"expired_leases", scanExpiredLeases},
 	{"unblock_rate_limited", scanUnblockRateLimited},
 	{"failed_retryable", scanFailedRetryable},
@@ -47,6 +48,11 @@ var ScanSteps = []ScanStep{
 	{"archive_terminal", scanArchiveTerminal},
 	{"auto_accept_review", scanAutoAcceptReview},
 	{"stuck_tasks", scanStuckTasks},
+}
+
+// scanAgentHealth is the new unified health grading step (replaces raw status polling).
+func scanAgentHealth(ctx context.Context, pool *pgxpool.Pool) {
+	UpdateAgentHealth(ctx, pool)
 }
 
 // RunScanLoop runs all scan steps in order every ScanIntervalSeconds.
