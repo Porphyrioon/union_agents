@@ -76,6 +76,18 @@ def heartbeat(base_url: str, task_id: str, agent_id: str) -> None:
         pass
 
 
+def extend_lease(base_url: str, task_id: str, agent_id: str, extend_seconds: int = 300) -> None:
+    """Extend task lease to prevent scanner from killing long-running tasks (UAS-006)."""
+    try:
+        post_json(base_url, f"/tasks/{task_id}/extend-lease", {
+            "agent_id": agent_id,
+            "extend_seconds": extend_seconds,
+        })
+        logger.debug("Lease extended for task %s (+%ds)", task_id, extend_seconds)
+    except Exception as exc:
+        logger.warning("extend_lease failed for task %s: %s", task_id, exc)
+
+
 def complete_task(base_url: str, task_id: str, agent_id: str, summary: str, artifacts: list[str]) -> None:
     post_json(base_url, f"/tasks/{task_id}/complete", {
         "agent_id": agent_id,
@@ -150,12 +162,18 @@ def execute_task(base_url: str, task: dict[str, Any], agent_id: str) -> None:
     else:
         prompt = instruction
 
-    # Background heartbeat
+    # Background heartbeat + lease extension (UAS-006: prevent scanner from killing long tasks)
     _stop_hb = threading.Event()
+    _HEARTBEAT_INTERVAL = 20
+    _LEASE_EXTEND_INTERVAL = 120  # extend lease every 120s
 
     def _hb_loop() -> None:
-        while not _stop_hb.wait(20):
+        ticks = 0
+        while not _stop_hb.wait(_HEARTBEAT_INTERVAL):
             heartbeat(base_url, task_id, agent_id)
+            ticks += 1
+            if ticks % (_LEASE_EXTEND_INTERVAL // _HEARTBEAT_INTERVAL) == 0:
+                extend_lease(base_url, task_id, agent_id, extend_seconds=300)
 
     threading.Thread(target=_hb_loop, daemon=True).start()
 
