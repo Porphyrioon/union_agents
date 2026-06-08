@@ -1,12 +1,15 @@
 package main
 
 import (
+	"database/sql"
 	"encoding/json"
 	"fmt"
 	"log"
 	"net/http"
 	"os"
 	"strings"
+
+	_ "github.com/jackc/pgx/v5/stdlib"
 
 	"github.com/konspace/unionagents-go/internal/ironlaw"
 )
@@ -82,8 +85,8 @@ func cliDispatch(args []string) {
 	if len(args) == 0 {
 		fmt.Println("Usage: ils <command> [args]")
 		fmt.Println("  enrich <text>         run enrichment on text")
-		fmt.Println("  check <task-id>       validate a task (not yet implemented)")
-		fmt.Println("  stats                 show iron law statistics (not yet implemented)")
+		fmt.Println("  check <task-id>       validate a task against ILS rules")
+		fmt.Println("  stats                 show ILS task/risk statistics")
 		fmt.Println("  case add <title> <f>  add a case (not yet implemented)")
 		return
 	}
@@ -104,10 +107,10 @@ func cliDispatch(args []string) {
 			fmt.Println("Usage: ils check <task-id>")
 			return
 		}
-		fmt.Printf("check %s: task validation requires orchestrator DB access (not yet wired)\n", args[1])
+		ilsCheck(args[1])
 
 	case "stats":
-		fmt.Println("stats: iron law statistics not yet wired (requires DB)")
+		ilsStats()
 
 	case "case":
 		if len(args) < 3 || args[1] != "add" {
@@ -121,3 +124,103 @@ func cliDispatch(args []string) {
 		cliDispatch(nil)
 	}
 }
+
+func connectDB() (*sql.DB, error) {
+	dsn := os.Getenv("DATABASE_URL")
+	if dsn == "" {
+		dsn = "postgres://postgres:postgres@127.0.0.1:5432/unionagents?sslmode=disable"
+	}
+	return sql.Open("pgx", dsn)
+}
+
+func ilsCheck(taskID string) {
+	db, err := connectDB()
+	if err != nil {
+		fmt.Println("db connect:", err)
+		return
+	}
+	defer db.Close()
+
+	var id, title, taskStatus, taskType string
+	var payloadRaw []byte
+	err = db.QueryRow(
+		"SELECT id, title, status, task_type, payload FROM tasks WHERE id = $1",
+		taskID,
+	).Scan(&id, &title, &taskStatus, &taskType, &payloadRaw)
+	if err != nil {
+		fmt.Println("task not found:", taskID)
+		return
+	}
+
+	var payloadMap map[string]interface{}
+	if payloadRaw != nil {
+		json.Unmarshal(payloadRaw, &payloadMap)
+	}
+	taskMap := map[string]interface{}{
+		"title":     title,
+		"task_type": taskType,
+		"payload":   payloadMap,
+	}
+
+	warnings, ilsErr := ironlaw.ValidateTaskBeforeDispatch(taskMap)
+
+	fmt.Printf("Task:   %s\nStatus: %s\n", title, taskStatus)
+	if ilsErr != nil {
+		fmt.Println("ILS: BLOCK:", ilsErr)
+	} else if len(warnings) > 0 {
+		for _, w := range warnings {
+			fmt.Println("ILS: WARN:", w)
+		}
+	} else {
+		fmt.Println("ILS: PASS")
+	}
+}
+
+func ilsStats() {
+	db, err := connectDB()
+	if err != nil {
+		fmt.Println("db connect:", err)
+		return
+	}
+	defer db.Close()
+
+	rows, err := db.Query(
+		"SELECT status, count(*) FROM tasks GROUP BY status ORDER BY count(*) DESC",
+	)
+	if err != nil {
+		fmt.Println("query tasks:", err)
+		return
+	}
+	defer rows.Close()
+
+	fmt.Println("=== Task Status ===")
+	for rows.Next() {
+		var status string
+		var count int
+		rows.Scan(&status, &count)
+		fmt.Printf("  %-15s %d\n", status, count)
+	}
+
+	rows2, err := db.Query(
+		"SELECT COALESCE(payload->>'risk_level', 'unknown') AS risk, count(*) FROM events WHERE event_type = 'ils.warning' GROUP BY 1 ORDER BY 2 DESC",
+	)
+	if err != nil {
+		fmt.Println("query events:", err)
+		return
+	}
+	defer rows2.Close()
+
+	fmt.Println("\n=== ILS Risk Distribution ===")
+	hasRows := false
+	for rows2.Next() {
+		hasRows = true
+		var risk string
+		var count int
+		rows2.Scan(&risk, &count)
+		fmt.Printf("  %-10s %d\n", risk, count)
+	}
+	if !hasRows {
+		fmt.Println("  (no ILS events yet)")
+	}
+}
+
