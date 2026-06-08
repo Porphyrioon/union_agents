@@ -108,6 +108,9 @@ func UpdateAgentHealth(ctx context.Context, pool *pgxpool.Pool) {
 
 			slog.Info("agent health change",
 				"agent", name, "from", currentStatus, "to", newState, "reason", reason)
+
+			// ── Feishu alert ─────────────────────────────────
+			AlertAgentStatus(id, name, currentStatus, newState, reason)
 		}
 
 		// ── Circuit breaker logic ────────────────────────────
@@ -130,6 +133,7 @@ func UpdateAgentHealth(ctx context.Context, pool *pgxpool.Pool) {
 					id, consecFails, CircuitPauseMinutes, payload)
 				slog.Warn("circuit breaker open",
 					"agent", name, "consecutive_failures", consecFails)
+				AlertCircuitBreaker(id, name, consecFails, totalFails)
 			}
 		}
 
@@ -151,6 +155,7 @@ func UpdateAgentHealth(ctx context.Context, pool *pgxpool.Pool) {
 					id, totalFails, payload)
 				slog.Error("agent auto-disabled",
 					"agent", name, "total_failures", totalFails)
+				AlertAgentDisabled(id, name, totalFails)
 			}
 		}
 	}

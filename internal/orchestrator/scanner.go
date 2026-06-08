@@ -45,6 +45,7 @@ var ScanSteps = []ScanStep{
 	{"redispatch_queued", scanRedispatchQueued},
 	{"needs_review_timeout", scanNeedsReviewTimeout},
 	{"reassign_offline_agent_tasks", scanReassignOfflineAgentTasks},
+	{"dead_agent_reclaim", scanDeadAgentReclaim},
 	{"archive_terminal", scanArchiveTerminal},
 	{"auto_accept_review", scanAutoAcceptReview},
 	{"stuck_tasks", scanStuckTasks},
@@ -760,6 +761,122 @@ func scanStuckTasks(ctx context.Context, pool *pgxpool.Pool) {
 			}
 			ageMin := now.Sub(createdAt).Minutes()
 			slog.Warn("scanner watchdog queued stale", "task", id, "title", truncate(title, 40), "age_min", ageMin, "target", targetAgentID)
+		}
+	}
+}
+
+// ── step 13: dead agent task reclaim ──────────────────────────────────
+// Reclaims all leased/running tasks from dead agents and re-queues them.
+
+func scanDeadAgentReclaim(ctx context.Context, pool *pgxpool.Pool) {
+	now := time.Now().UTC()
+
+	// Find all dead agents
+	deadRows, err := pool.Query(ctx,
+		`SELECT id, name FROM agents WHERE status = 'dead'`)
+	if err != nil {
+		slog.Error("scanner dead_agent_reclaim query agents", "err", err)
+		return
+	}
+	defer deadRows.Close()
+
+	type deadAgent struct {
+		ID   string
+		Name string
+	}
+	var deadAgents []deadAgent
+	for deadRows.Next() {
+		var a deadAgent
+		if err := deadRows.Scan(&a.ID, &a.Name); err != nil {
+			continue
+		}
+		deadAgents = append(deadAgents, a)
+	}
+	if len(deadAgents) == 0 {
+		return
+	}
+
+	// Collect dead agent IDs for the query
+	deadIDs := make([]string, len(deadAgents))
+	deadNameMap := make(map[string]string, len(deadAgents))
+	for i, a := range deadAgents {
+		deadIDs[i] = a.ID
+		deadNameMap[a.ID] = a.Name
+	}
+
+	// Find all tasks leased by dead agents
+	taskRows, err := pool.Query(ctx,
+		`SELECT id, title, status, lease_owner FROM tasks
+		 WHERE lease_owner = ANY($1)
+		   AND status IN ('leased', 'running')
+		 FOR UPDATE SKIP LOCKED`, deadIDs)
+	if err != nil {
+		slog.Error("scanner dead_agent_reclaim query tasks", "err", err)
+		return
+	}
+	defer taskRows.Close()
+
+	type reclaimedTask struct {
+		ID         string
+		Title      string
+		Status     string
+		LeaseOwner string
+	}
+	var tasks []reclaimedTask
+	for taskRows.Next() {
+		var t reclaimedTask
+		if err := taskRows.Scan(&t.ID, &t.Title, &t.Status, &t.LeaseOwner); err != nil {
+			continue
+		}
+		tasks = append(tasks, t)
+	}
+
+	// Reclaim each task: release lease, re-queue
+	perAgentCount := make(map[string]int)
+	for _, t := range tasks {
+		// Release lease and re-queue
+		if _, err := pool.Exec(ctx,
+			`UPDATE tasks SET
+			 status = 'queued',
+			 lease_owner = NULL,
+			 lease_expires_at = NULL,
+			 updated_at = $1
+			 WHERE id = $2`, now, t.ID); err != nil {
+			slog.Error("scanner dead_agent_reclaim update task", "task", t.ID, "err", err)
+			continue
+		}
+
+		// Mark affected attempts
+		pool.Exec(ctx,
+			`UPDATE task_attempts SET status = 'timeout_silent', finished_at = $1, updated_at = $1
+			 WHERE task_id = $2 AND status IN ('leased', 'running')`,
+			now, t.ID)
+
+		// Event log
+		agentName := deadNameMap[t.LeaseOwner]
+		payload, _ := json.Marshal(map[string]interface{}{
+			"scanned_at":    now.Format(time.RFC3339),
+			"dead_agent_id": t.LeaseOwner,
+			"agent_name":    agentName,
+			"prev_status":   t.Status,
+		})
+		pool.Exec(ctx,
+			`INSERT INTO events (task_id, event_type, message, level, payload)
+			 VALUES ($1, 'task.reclaimed_dead', $2, 'warn', $3)`,
+			t.ID,
+			fmt.Sprintf("Reclaimed from dead agent %s — re-queued.", agentName),
+			payload)
+
+		perAgentCount[t.LeaseOwner]++
+		slog.Info("scanner dead_agent_reclaim",
+			"task", t.ID, "title", truncate(t.Title, 40),
+			"dead_agent", agentName, "prev_status", t.Status)
+	}
+
+	// Alert per agent
+	for agentID, count := range perAgentCount {
+		if name, ok := deadNameMap[agentID]; ok {
+			AlertTaskDeadAgentReclaim(agentID, name, count)
 		}
 	}
 }
