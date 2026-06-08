@@ -3,6 +3,7 @@ package main
 import (
 	"bytes"
 	"context"
+	"crypto/tls"
 	"encoding/json"
 	"fmt"
 	"log/slog"
@@ -60,11 +61,11 @@ func daemonRun() {
 	// 1. Login to gateway → get token
 	token, err := gatewayLogin(cfg)
 	if err != nil {
-		slog.Warn("gateway login failed, continuing without WS push", "err", err)
-	} else {
-		cfg.Token = token
-		slog.Info("gateway login ok")
+		slog.Error("gateway login failed - WebSocket required", "err", err)
+		os.Exit(1)
 	}
+	cfg.Token = token
+	slog.Info("gateway login ok")
 
 	// 2. Register agent if no ID
 	if cfg.AgentID == "" {
@@ -80,20 +81,31 @@ func daemonRun() {
 	ctx, cancel := signal.NotifyContext(context.Background(), syscall.SIGINT, syscall.SIGTERM)
 	defer cancel()
 
-	// 3. Heartbeat goroutine
+	// 3. Task channel — events from wsLoop → main execution loop
+	taskChan := make(chan map[string]interface{}, 10)
+
+	// 4. Heartbeat goroutine
 	go heartbeatLoop(ctx, cfg)
 
-	// 4. Gateway WS — persistent connection for push notifications
-	if cfg.Token != "" {
-		go wsLoop(ctx, cfg)
+	// 5. Gateway WS — event-driven task delivery (no HTTP polling)
+	go wsLoopWithTasks(ctx, cfg, taskChan)
+
+	httpClient := &http.Client{Timeout: 10 * time.Second}
+
+	fmt.Printf("ils daemon ready | agent: %s | name: %s\n",
+		cfg.AgentID, cfg.AgentName)
+	fmt.Println("connected to Gateway WSS, waiting for tasks... (Ctrl-C to quit)")
+
+	// 6. Main event loop — execute tasks as they arrive via WebSocket
+	for {
+		select {
+		case <-ctx.Done():
+			slog.Info("daemon stopping")
+			return
+		case task := <-taskChan:
+			executeTask(ctx, httpClient, cfg, task)
+		}
 	}
-
-	fmt.Printf("ils daemon ready | agent: %s | name: %s | hub: %s\n",
-		cfg.AgentID, cfg.AgentName, cfg.OrchestratorURL)
-	fmt.Println("waiting for tasks... (Ctrl-C to quit)")
-
-	// 5. Main poll loop
-	pollLoop(ctx, cfg)
 }
 
 // ── Gateway auth ──────────────────────────────────────────────
@@ -102,14 +114,15 @@ func gatewayLogin(cfg daemonCfg) (string, error) {
 	if cfg.Password == "" {
 		return "", fmt.Errorf("GATEWAY_PASSWORD not set")
 	}
-	httpBase := strings.Replace(cfg.GatewayURL, "wss://", "https://", 1)
-	httpBase = strings.Replace(httpBase, "ws://", "http://", 1)
+	// Gateway auth is on port 8001, WebSocket is on 3389/ws
+	authURL := "http://111.228.42.18:8001"
 
 	body, _ := json.Marshal(map[string]string{
 		"username": cfg.Username,
 		"password": cfg.Password,
 	})
-	resp, err := http.Post(httpBase+"/auth/login", "application/json", bytes.NewReader(body))
+	client := &http.Client{Timeout: 5 * time.Second}
+	resp, err := client.Post(authURL+"/auth/login", "application/json", bytes.NewReader(body))
 	if err != nil {
 		return "", err
 	}
@@ -120,7 +133,7 @@ func gatewayLogin(cfg daemonCfg) (string, error) {
 	if t, ok := result["token"].(string); ok {
 		return t, nil
 	}
-	return "", fmt.Errorf("login: %v", result)
+	return "", fmt.Errorf("login failed: %v", result)
 }
 
 // ── Agent registration ────────────────────────────────────────
@@ -193,21 +206,28 @@ func heartbeatLoop(ctx context.Context, cfg daemonCfg) {
 	}
 }
 
-// ── Gateway WS — persistent push channel ─────────────────────
+// ── Gateway WS — event-driven task delivery ────────────────────
+// Like lark-cli's event bus: persistent WebSocket connection receives
+// task:dispatch events and delivers them to the task channel.
 
-func wsLoop(ctx context.Context, cfg daemonCfg) {
-	wsURL := cfg.GatewayURL + "/agents/" + cfg.AgentID +
-		"/output?token=" + url.QueryEscape(cfg.Token)
+func wsLoopWithTasks(ctx context.Context, cfg daemonCfg, taskChan chan map[string]interface{}) {
+	wsURL := cfg.GatewayURL + "/ws?token=" + url.QueryEscape(cfg.Token)
+
+	// Custom dialer with insecure TLS (self-signed cert)
+	dialer := &websocket.Dialer{
+		TLSClientConfig: &tls.Config{InsecureSkipVerify: true},
+	}
 
 	backoff := 2 * time.Second
 	for {
 		select {
 		case <-ctx.Done():
+			slog.Info("ws loop stopped")
 			return
 		default:
 		}
 
-		conn, _, err := websocket.DefaultDialer.DialContext(ctx, wsURL, nil)
+		conn, _, err := dialer.DialContext(ctx, wsURL, nil)
 		if err != nil {
 			slog.Warn("ws dial failed", "err", err, "retry_in", backoff)
 			select {
@@ -222,7 +242,7 @@ func wsLoop(ctx context.Context, cfg daemonCfg) {
 		}
 
 		backoff = 2 * time.Second
-		slog.Info("ws connected to gateway")
+		slog.Info("ws connected to gateway", "url", wsURL)
 
 		// Ping keeper
 		pingDone := make(chan struct{})
@@ -249,102 +269,53 @@ func wsLoop(ctx context.Context, cfg daemonCfg) {
 			return nil
 		})
 
+		// Event loop — push tasks to channel
+		connClosed := false
 		for {
 			_, raw, err := conn.ReadMessage()
 			if err != nil {
 				slog.Warn("ws disconnected", "err", err)
+				connClosed = true
 				break
 			}
 			conn.SetReadDeadline(time.Now().Add(70 * time.Second))
 
 			var evt map[string]interface{}
 			if json.Unmarshal(raw, &evt) == nil {
-				handlePush(evt)
+				handleGatewayEvent(evt, taskChan)
 			}
 		}
 
 		conn.Close()
 		<-pingDone
+
+		if connClosed {
+			slog.Info("reconnecting to gateway...")
+		}
 	}
 }
 
-func handlePush(evt map[string]interface{}) {
+func handleGatewayEvent(evt map[string]interface{}, taskChan chan map[string]interface{}) {
 	t, _ := evt["type"].(string)
 	switch t {
 	case "task:dispatch":
-		id, _ := evt["task_id"].(string)
-		slog.Info("ws: task push received", "task_id", id)
+		// Extract full task from event
+		if task, ok := evt["task"].(map[string]interface{}); ok {
+			taskID, _ := task["id"].(string)
+			slog.Info("task received via WebSocket", "id", taskID)
+			select {
+			case taskChan <- task:
+			default:
+				slog.Warn("task channel full, dropping task", "id", taskID)
+			}
+		}
 	case "server:welcome":
-		slog.Info("ws: gateway welcomed")
+		slog.Info("gateway welcomed")
 	default:
-		slog.Debug("ws event", "type", t)
+		slog.Debug("gateway event", "type", t)
 	}
 }
 
-// ── Poll loop ─────────────────────────────────────────────────
-
-func pollLoop(ctx context.Context, cfg daemonCfg) {
-	client := &http.Client{Timeout: 10 * time.Second}
-	errCount := 0
-
-	for {
-		select {
-		case <-ctx.Done():
-			slog.Info("daemon stopped")
-			return
-		default:
-		}
-
-		task, err := pollTask(client, cfg)
-		if err != nil {
-			errCount++
-			wait := time.Duration(errCount) * 3 * time.Second
-			if wait > 60*time.Second {
-				wait = 60 * time.Second
-			}
-			slog.Warn("poll error", "err", err, "backoff", wait)
-			select {
-			case <-ctx.Done():
-				return
-			case <-time.After(wait):
-			}
-			continue
-		}
-		errCount = 0
-
-		if task == nil {
-			select {
-			case <-ctx.Done():
-				return
-			case <-time.After(3 * time.Second):
-			}
-			continue
-		}
-
-		executeTask(ctx, client, cfg, task)
-	}
-}
-
-func pollTask(client *http.Client, cfg daemonCfg) (map[string]interface{}, error) {
-	body, _ := json.Marshal(map[string]string{"agent_id": cfg.AgentID})
-	req, _ := http.NewRequest("POST", cfg.OrchestratorURL+"/tasks/poll", bytes.NewReader(body))
-	req.Header.Set("Content-Type", "application/json")
-	if cfg.Token != "" {
-		req.Header.Set("Authorization", "Bearer "+cfg.Token)
-	}
-	resp, err := client.Do(req)
-	if err != nil {
-		return nil, err
-	}
-	defer resp.Body.Close()
-
-	var result map[string]interface{}
-	if err := json.NewDecoder(resp.Body).Decode(&result); err != nil {
-		return nil, err
-	}
-	task, _ := result["task"].(map[string]interface{})
-	return task, nil
-}
 
 // ── Task execution ────────────────────────────────────────────
 
