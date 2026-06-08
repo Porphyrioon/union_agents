@@ -24,6 +24,8 @@ const (
 	AutoAcceptReviewAfterHours      = 1
 	StuckQueuedAlertMinutes         = 30
 	ExhaustedGraceMinutes           = 5
+	TaskHeartbeatLeaseSeconds       = 60  // task heartbeat must be within 60s to keep lease alive
+	DeadLetterAfterHours            = 1   // move failed_final to dead_letter after 1h
 )
 
 // ScanStep is a named scan function.
@@ -46,6 +48,7 @@ var ScanSteps = []ScanStep{
 	{"needs_review_timeout", scanNeedsReviewTimeout},
 	{"reassign_offline_agent_tasks", scanReassignOfflineAgentTasks},
 	{"dead_agent_reclaim", scanDeadAgentReclaim},
+	{"dead_letter_move", scanDeadLetterMove},
 	{"archive_terminal", scanArchiveTerminal},
 	{"auto_accept_review", scanAutoAcceptReview},
 	{"stuck_tasks", scanStuckTasks},
@@ -88,11 +91,25 @@ func runScanCycle(ctx context.Context, pool *pgxpool.Pool) {
 
 func scanExpiredLeases(ctx context.Context, pool *pgxpool.Pool) {
 	now := time.Now().UTC()
+	heartbeatCutoff := now.Add(-TaskHeartbeatLeaseSeconds * time.Second)
+
+	// Two conditions expire a lease:
+	// 1. lease_expires_at < now (traditional time-based expiry)
+	// 2. task_attempts.heartbeat_at < heartbeatCutoff (task heartbeat stale — agent working but forgot to heartbeat)
 	rows, err := pool.Query(ctx,
-		`SELECT id FROM tasks
-		 WHERE status IN ('leased', 'running')
-		   AND lease_expires_at < $1
-		 FOR UPDATE SKIP LOCKED`, now)
+		`SELECT t.id FROM tasks t
+		 LEFT JOIN LATERAL (
+			 SELECT ta.heartbeat_at FROM task_attempts ta
+			 WHERE ta.task_id = t.id AND ta.status IN ('leased','running')
+			 ORDER BY ta.attempt_no DESC LIMIT 1
+		 ) latest ON true
+		 WHERE t.status IN ('leased', 'running')
+		   AND (
+			 t.lease_expires_at < $1
+			 OR (latest.heartbeat_at IS NOT NULL AND latest.heartbeat_at < $2)
+			 OR (latest.heartbeat_at IS NULL AND t.updated_at < $2)
+		   )
+		 FOR UPDATE OF t SKIP LOCKED`, now, heartbeatCutoff)
 	if err != nil {
 		slog.Error("scanner expired_leases query", "err", err)
 		return
@@ -124,14 +141,15 @@ func scanExpiredLeases(ctx context.Context, pool *pgxpool.Pool) {
 			now, taskID); err != nil {
 			slog.Error("scanner expired_leases update attempt", "task", taskID, "err", err)
 		}
-		payload, _ := json.Marshal(map[string]string{"scanned_at": now.Format(time.RFC3339)})
+		reason := "lease_expired"
+		payload, _ := json.Marshal(map[string]string{"scanned_at": now.Format(time.RFC3339), "reason": reason})
 		if _, err := pool.Exec(ctx,
 			`INSERT INTO events (task_id, event_type, message, level, payload)
-			 VALUES ($1, 'task.timeout_silent', 'Lease expired without heartbeat — marked timeout_silent.', 'warn', $2)`,
+			 VALUES ($1, 'task.timeout_silent', 'Lease expired — marked timeout_silent.', 'warn', $2)`,
 			taskID, payload); err != nil {
 			slog.Error("scanner expired_leases event", "task", taskID, "err", err)
 		}
-		slog.Info("scanner expired_leases", "task", taskID, "action", "→ timeout_silent")
+		slog.Info("scanner expired_leases", "task", taskID, "action", "→ timeout_silent", "reason", reason)
 	}
 }
 
@@ -878,6 +896,138 @@ func scanDeadAgentReclaim(ctx context.Context, pool *pgxpool.Pool) {
 		if name, ok := deadNameMap[agentID]; ok {
 			AlertTaskDeadAgentReclaim(agentID, name, count)
 		}
+	}
+}
+
+// ── step 14: dead letter move ────────────────────────────────────────
+// Moves failed_final tasks older than DeadLetterAfterHours into the dead_letter table,
+// preserving full context. Then marks the original task as 'archived'.
+
+func scanDeadLetterMove(ctx context.Context, pool *pgxpool.Pool) {
+	now := time.Now().UTC()
+	cutoff := now.Add(-DeadLetterAfterHours * time.Hour)
+
+	rows, err := pool.Query(ctx,
+		`SELECT id, title, description, task_type, priority, max_attempts,
+		 payload, required_capabilities, acceptance_check, created_by,
+		 target_agent_id, status, lease_owner, created_at, updated_at
+		 FROM tasks
+		 WHERE status = 'failed_final'
+		   AND finished_at IS NOT NULL
+		   AND finished_at < $1
+		 LIMIT 50
+		 FOR UPDATE SKIP LOCKED`, cutoff)
+	if err != nil {
+		slog.Error("scanner dead_letter_move query", "err", err)
+		return
+	}
+	defer rows.Close()
+
+	type taskRow struct {
+		ID                   string
+		Title                string
+		Description          string
+		TaskType             string
+		Priority             int
+		MaxAttempts          int
+		Payload              []byte
+		RequiredCapabilities []byte
+		AcceptanceCheck      []byte
+		CreatedBy            string
+		TargetAgentID        *string
+		Status               string
+		LeaseOwner           *string
+		CreatedAt            time.Time
+		UpdatedAt            time.Time
+	}
+
+	for rows.Next() {
+		var t taskRow
+		if err := rows.Scan(&t.ID, &t.Title, &t.Description, &t.TaskType,
+			&t.Priority, &t.MaxAttempts, &t.Payload, &t.RequiredCapabilities,
+			&t.AcceptanceCheck, &t.CreatedBy, &t.TargetAgentID, &t.Status,
+			&t.LeaseOwner, &t.CreatedAt, &t.UpdatedAt); err != nil {
+			slog.Error("scanner dead_letter_move scan", "err", err)
+			continue
+		}
+
+		// Count attempts
+		var attemptCount int
+		pool.QueryRow(ctx,
+			`SELECT COUNT(*) FROM task_attempts WHERE task_id = $1`, t.ID).Scan(&attemptCount)
+
+		// Collect events summary (last 5 error/warn events)
+		var eventsSummary []byte
+		eventsSummary = []byte("[]")
+		evtRows, evtErr := pool.Query(ctx,
+			`SELECT event_type, message, level, created_at FROM events
+			 WHERE task_id = $1 AND level IN ('error','warn')
+			 ORDER BY created_at DESC LIMIT 5`, t.ID)
+		if evtErr == nil {
+			type evtSummary struct {
+				Type    string `json:"type"`
+				Message string `json:"message"`
+				Level   string `json:"level"`
+				Time    string `json:"time"`
+			}
+			var evts []evtSummary
+			for evtRows.Next() {
+				var e evtSummary
+				var ts time.Time
+				evtRows.Scan(&e.Type, &e.Message, &e.Level, &ts)
+				e.Time = ts.Format(time.RFC3339)
+				evts = append(evts, e)
+			}
+			evtRows.Close()
+			eventsSummary, _ = json.Marshal(evts)
+		}
+
+		// Get failure summary from last attempt
+		var failureReason, failureSummary *string
+		pool.QueryRow(ctx,
+			`SELECT error_type, error_message FROM task_attempts
+			 WHERE task_id = $1 AND status = 'failed_final'
+			 ORDER BY attempt_no DESC LIMIT 1`, t.ID).Scan(&failureReason, &failureSummary)
+
+		// Insert into dead_letter
+		if _, err := pool.Exec(ctx,
+			`INSERT INTO dead_letter (
+			 original_task_id, title, description, task_type, priority,
+			 max_attempts, payload, required_capabilities, acceptance_check,
+			 created_by, target_agent_id, last_status, last_lease_owner,
+			 failure_reason, failure_summary, attempt_count, events_summary,
+			 original_created_at, original_updated_at, archived_at
+		 ) VALUES ($1,$2,$3,$4,$5,$6,$7,$8,$9,$10,$11,$12,$13,$14,$15,$16,$17,$18,$19,$20)`,
+			t.ID, t.Title, t.Description, t.TaskType, t.Priority,
+			t.MaxAttempts, t.Payload, t.RequiredCapabilities, t.AcceptanceCheck,
+			t.CreatedBy, t.TargetAgentID, t.Status, t.LeaseOwner,
+			failureReason, failureSummary, attemptCount, eventsSummary,
+			t.CreatedAt, t.UpdatedAt, now); err != nil {
+			slog.Error("scanner dead_letter_move insert", "task", t.ID, "err", err)
+			continue
+		}
+
+		// Archive original task
+		pool.Exec(ctx,
+			`UPDATE tasks SET status = 'archived', updated_at = $1 WHERE id = $2`, now, t.ID)
+
+		// Event log
+		dlPayload, _ := json.Marshal(map[string]interface{}{
+			"scanned_at":     now.Format(time.RFC3339),
+			"previous_status": t.Status,
+			"attempt_count":  attemptCount,
+		})
+		pool.Exec(ctx,
+			`INSERT INTO events (task_id, event_type, message, level, payload)
+			 VALUES ($1, 'task.dead_letter', $2, 'info', $3)`,
+			t.ID,
+			fmt.Sprintf("Moved to dead_letter queue — %d attempts, preserved for analysis.", attemptCount),
+			dlPayload)
+
+		slog.Info("scanner dead_letter_move",
+			"task", t.ID,
+			"title", truncate(t.Title, 40),
+			"attempts", attemptCount)
 	}
 }
 
