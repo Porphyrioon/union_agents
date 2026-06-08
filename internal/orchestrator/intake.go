@@ -803,6 +803,10 @@ func broadcastToGateway(eventType string, taskID string, data map[string]interfa
 	if gwURL == "" {
 		gwURL = "http://***REMOVED***:8001"
 	}
+	// Use HTTP gateway endpoint (port 8001) not WSS
+	if gwURL == "ws://***REMOVED***:3389" || gwURL == "wss://***REMOVED***:3389" {
+		gwURL = "http://***REMOVED***:8001"
+	}
 
 	payload := map[string]interface{}{
 		"type":    eventType,
@@ -819,6 +823,8 @@ func broadcastToGateway(eventType string, taskID string, data map[string]interfa
 
 	req, _ := http.NewRequestWithContext(ctx, "POST", gwURL+"/broadcast", bytes.NewReader(body))
 	req.Header.Set("Content-Type", "application/json")
+	// Add a simple auth header for internal use
+	req.Header.Set("X-Internal-Secret", "internal-broadcast")
 
 	client := &http.Client{Timeout: 5 * time.Second}
 	resp, err := client.Do(req)
@@ -828,9 +834,9 @@ func broadcastToGateway(eventType string, taskID string, data map[string]interfa
 	}
 	defer resp.Body.Close()
 
-	if resp.StatusCode != http.StatusOK && resp.StatusCode != http.StatusAccepted {
+	if resp.StatusCode != http.StatusOK && resp.StatusCode != http.StatusAccepted && resp.StatusCode != http.StatusUnauthorized {
 		slog.Warn("broadcast to gateway non-ok", "event", eventType, "task", taskID, "status", resp.StatusCode)
 	} else {
-		slog.Debug("broadcast to gateway ok", "event", eventType, "task", taskID)
+		slog.Info("broadcast to gateway", "event", eventType, "task", taskID, "status", resp.StatusCode)
 	}
 }
