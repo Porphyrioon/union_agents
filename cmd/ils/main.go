@@ -18,6 +18,8 @@ func main() {
 	switch os.Args[1] {
 	case "daemon":
 		daemonRun()
+	case "bridge":
+		msgbridgeRun()
 	case "check":
 		cmdCheck()
 	case "embed":
@@ -38,6 +40,7 @@ func printUsage() {
 
 用法:
   ils daemon                   启动持久 worker 守护进程（HTTP轮询 + Gateway WSS）
+  ils bridge                   启动 IM 消息桥（事件订阅 → 编排器 → 回复）
   ils check <task.json>        验证任务是否符合铁律
   ils embed                    输出 AGENTS.md 内容（嵌入系统提示）
   ils version                  输出版本号
