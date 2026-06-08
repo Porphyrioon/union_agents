@@ -298,6 +298,62 @@ func envDefault(key, fallback string) string {
 	return fallback
 }
 
+// HandleClientWS handles WebSocket connections from OB/Cockpit clients.
+func HandleClientWS(w http.ResponseWriter, r *http.Request) {
+	conn, err := upgrader.Upgrade(w, r, nil)
+	if err != nil {
+		slog.Error("ws upgrade (client)", "err", err)
+		return
+	}
+
+	clientID := "client-" + fmt.Sprintf("%p", conn)
+	conns, _ := activeConnections.LoadOrStore(clientID, []*websocket.Conn{})
+	connList := conns.([]*websocket.Conn)
+	connList = append(connList, conn)
+	activeConnections.Store(clientID, connList)
+
+	slog.Info("client ws connected", "id", clientID)
+
+	// Send welcome message
+	conn.WriteMessage(websocket.TextMessage, []byte(`{"type":"server:welcome"}`))
+
+	// Read loop — keep connection alive
+	go func() {
+		defer func() {
+			conn.Close()
+			removeConnection(clientID, conn)
+			slog.Info("client ws disconnected", "id", clientID)
+		}()
+
+		conn.SetReadDeadline(time.Now().Add(60 * time.Second))
+		conn.SetPongHandler(func(string) error {
+			conn.SetReadDeadline(time.Now().Add(60 * time.Second))
+			return nil
+		})
+
+		for {
+			_, _, err := conn.ReadMessage()
+			if err != nil {
+				if websocket.IsUnexpectedCloseError(err, websocket.CloseGoingAway, websocket.CloseNormalClosure) {
+					slog.Warn("client ws read error", "id", clientID, "err", err)
+				}
+				return
+			}
+		}
+	}()
+
+	// Send ping every 30 seconds
+	go func() {
+		ticker := time.NewTicker(30 * time.Second)
+		defer ticker.Stop()
+		for range ticker.C {
+			if err := conn.WriteMessage(websocket.PingMessage, nil); err != nil {
+				return
+			}
+		}
+	}()
+}
+
 // BroadcastToAllClients sends a message to all connected WebSocket clients.
 func BroadcastToAllClients(message []byte) {
 	activeConnections.Range(func(key, value interface{}) bool {

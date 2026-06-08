@@ -70,6 +70,16 @@ func main() {
 		writeJSON(w, http.StatusOK, map[string]string{"status": "ok"})
 	})
 
+	// Client WebSocket (for OB / Cockpit)
+	mux.HandleFunc("GET /ws", func(w http.ResponseWriter, r *http.Request) {
+		token := gateway.ExtractToken(r)
+		if !gateway.VerifyToken(r.Context(), pool, token) {
+			http.Error(w, "unauthorized", http.StatusUnauthorized)
+			return
+		}
+		gateway.HandleClientWS(w, r)
+	})
+
 	// Agent output WebSocket
 	mux.HandleFunc("GET /agents/{agentID}/output", func(w http.ResponseWriter, r *http.Request) {
 		agentID := r.PathValue("agentID")
