@@ -5,24 +5,15 @@ Wants=ua-orchestrator.service
 
 [Service]
 Type=simple
-User=***REMOVED***
-Group=***REMOVED***
-WorkingDirectory=/opt/***REMOVED***-go
-EnvironmentFile=/opt/***REMOVED***-go/.env
-ExecStart=/opt/***REMOVED***-go/bin/gateway
+User=root
+WorkingDirectory=/root/***REMOVED***-go
+EnvironmentFile=/root/***REMOVED***-go/.env
+ExecStart=/root/***REMOVED***-go/bin/gateway
 Restart=always
 RestartSec=5
 StandardOutput=journal
 StandardError=journal
 SyslogIdentifier=ua-gateway
-
-# Security hardening
-NoNewPrivileges=yes
-PrivateTmp=yes
-ProtectSystem=strict
-ProtectHome=yes
-ReadWritePaths=/opt/***REMOVED***-go
-ReadOnlyPaths=/
 
 [Install]
 WantedBy=multi-user.target
