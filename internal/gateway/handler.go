@@ -296,3 +296,17 @@ func envDefault(key, fallback string) string {
 	}
 	return fallback
 }
+
+// BroadcastToAllClients sends a message to all connected WebSocket clients.
+func BroadcastToAllClients(message []byte) {
+	activeConnections.Range(func(key, value interface{}) bool {
+		conns := value.([]*websocket.Conn)
+		for _, c := range conns {
+			c.SetWriteDeadline(time.Now().Add(10 * time.Second))
+			if err := c.WriteMessage(websocket.TextMessage, message); err != nil {
+				slog.Debug("ws broadcast write error", "err", err)
+			}
+		}
+		return true
+	})
+}
