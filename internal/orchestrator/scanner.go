@@ -197,7 +197,9 @@ func scanFailedRetryable(ctx context.Context, pool *pgxpool.Pool) {
 	rows, err := pool.Query(ctx,
 		`SELECT t.id,
 		        COALESCE((SELECT max(ta.attempt_no) FROM task_attempts ta WHERE ta.task_id = t.id), 0) AS last_attempt_no,
-		        t.updated_at
+		        t.updated_at,
+		        (SELECT ta2.error_type FROM task_attempts ta2
+		         WHERE ta2.task_id = t.id ORDER BY ta2.attempt_no DESC LIMIT 1) AS last_error_type
 		 FROM tasks t
 		 WHERE t.status = 'failed_retryable'
 		 FOR UPDATE SKIP LOCKED`)
@@ -211,12 +213,36 @@ func scanFailedRetryable(ctx context.Context, pool *pgxpool.Pool) {
 		ID            string
 		LastAttemptNo int
 		UpdatedAt     time.Time
+		LastErrorType *string
 	}
 
 	for rows.Next() {
 		var r retryRow
-		if err := rows.Scan(&r.ID, &r.LastAttemptNo, &r.UpdatedAt); err != nil {
+		if err := rows.Scan(&r.ID, &r.LastAttemptNo, &r.UpdatedAt, &r.LastErrorType); err != nil {
 			slog.Error("scanner failed_retryable scan", "err", err)
+			continue
+		}
+
+		// P2-6: permanent errors must not retry → route to needs_review
+		if r.LastErrorType != nil && (*r.LastErrorType == "permanent" || *r.LastErrorType == "auth") {
+			if _, err := pool.Exec(ctx,
+				`UPDATE tasks SET status = 'needs_review', updated_at = $1 WHERE id = $2`,
+				now, r.ID); err != nil {
+				slog.Error("scanner failed_retryable permanent", "task", r.ID, "err", err)
+				continue
+			}
+			payload, _ := json.Marshal(map[string]interface{}{
+				"scanned_at": now.Format(time.RFC3339),
+				"error_type": *r.LastErrorType,
+				"reason":     "permanent error, not retrying",
+			})
+			pool.Exec(ctx,
+				`INSERT INTO events (task_id, event_type, message, level, payload)
+				 VALUES ($1, 'task.permanent_failure', $2, 'error', $3)`,
+				r.ID,
+				fmt.Sprintf("Permanent error (%s) — moved to needs_review without retry.", *r.LastErrorType),
+				payload)
+			slog.Warn("scanner permanent failure", "task", r.ID, "error_type", *r.LastErrorType)
 			continue
 		}
 		backoffSeconds := int(math.Min(math.Pow(2, float64(r.LastAttemptNo)), 3600))

@@ -55,6 +55,8 @@ func main() {
 	mux.HandleFunc("POST /agents/{agentID}/heartbeat", orchestrator.Heartbeat)
 	mux.HandleFunc("GET /agents", orchestrator.AgentList)
 	mux.HandleFunc("GET /agents/{agentID}", orchestrator.AgentGet)
+	mux.HandleFunc("GET /config/feishu-webhook", orchestrator.ConfigFeishuWebhookGet)
+	mux.HandleFunc("PUT /config/feishu-webhook", orchestrator.ConfigFeishuWebhookPut)
 
 	// Middleware chain: recover → log → timeout
 	handler := recoverMiddleware(loggingMiddleware(mux))
