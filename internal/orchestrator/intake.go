@@ -218,6 +218,24 @@ func CompleteTask(w http.ResponseWriter, r *http.Request) {
 	ctx, cancel := context.WithTimeout(r.Context(), 10*time.Second)
 	defer cancel()
 
+	// P2-11: idempotency — skip if already in terminal state
+	var currentStatus string
+	if err := pool.QueryRow(ctx, `SELECT status FROM tasks WHERE id = $1`, taskID).Scan(&currentStatus); err != nil {
+		slog.Error("CompleteTask lookup", "err", err)
+		http.Error(w, `{"error":"task not found"}`, http.StatusNotFound)
+		return
+	}
+	if currentStatus == "done" || currentStatus == "failed_final" || currentStatus == "archived" || currentStatus == "cancelled" {
+		slog.Warn("CompleteTask idempotent skip", "task", taskID, "current", currentStatus)
+		writeJSON(w, map[string]interface{}{
+			"status":   currentStatus,
+			"task_id":  taskID,
+			"skipped":  true,
+			"reason":   "task already in terminal state",
+		})
+		return
+	}
+
 	// Begin transaction for atomicity
 	tx, err := pool.Begin(ctx)
 	if err != nil {
