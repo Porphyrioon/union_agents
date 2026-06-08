@@ -114,7 +114,7 @@ func CreateTask(w http.ResponseWriter, r *http.Request) {
 		}
 		w.Header().Set("Content-Type", "application/json")
 		w.WriteHeader(http.StatusUnprocessableEntity)
-		json.NewEncoder(w).Encode(map[string]interface{}{
+		writeJSON(w, map[string]interface{}{
 			"error": "ILS_GATE", "rule": v.Rule, "message": v.Message, "auto_fixable": v.AutoFixable,
 		})
 		return
@@ -179,7 +179,7 @@ func CreateTask(w http.ResponseWriter, r *http.Request) {
 
 	w.Header().Set("Content-Type", "application/json")
 	w.WriteHeader(http.StatusCreated)
-	json.NewEncoder(w).Encode(CreateTaskResponse{
+	writeJSON(w, CreateTaskResponse{
 		TaskID:   taskID,
 		Status:   "queued",
 		Warnings: warnings,
@@ -332,7 +332,7 @@ func CompleteTask(w http.ResponseWriter, r *http.Request) {
 	}
 
 	slog.Info("task completed", "id", taskID, "status", req.Status)
-	json.NewEncoder(w).Encode(map[string]interface{}{
+	writeJSON(w, map[string]interface{}{
 		"status":       req.Status,
 		"task_id":      taskID,
 		"completed_at": now.Format(time.RFC3339),
@@ -395,7 +395,7 @@ func ExtendTaskLease(w http.ResponseWriter, r *http.Request) {
 
 	slog.Info("lease extended", "task", taskID, "agent", req.AgentID, "new_expiry", newExpiry.Format(time.RFC3339))
 	w.Header().Set("Content-Type", "application/json")
-	json.NewEncoder(w).Encode(map[string]interface{}{
+	writeJSON(w, map[string]interface{}{
 		"task_id":         taskID,
 		"lease_expires_at": newExpiry.Format(time.RFC3339),
 		"extended_seconds": req.ExtendSeconds,
@@ -435,7 +435,7 @@ func TaskHeartbeat(w http.ResponseWriter, r *http.Request) {
 		newExpiry, now, taskID, req.AgentID)
 
 	w.Header().Set("Content-Type", "application/json")
-	json.NewEncoder(w).Encode(map[string]string{"status": "ok"})
+	writeJSON(w, map[string]string{"status": "ok"})
 }
 
 // PollTask handles POST /tasks/poll — atomic CTE lease.
@@ -515,7 +515,7 @@ func PollTask(w http.ResponseWriter, r *http.Request) {
 	)
 	if err != nil {
 		// No task available — normal
-		json.NewEncoder(w).Encode(map[string]interface{}{"task": nil})
+		writeJSON(w, map[string]interface{}{"task": nil})
 		return
 	}
 
@@ -557,7 +557,7 @@ func PollTask(w http.ResponseWriter, r *http.Request) {
 		}
 	}
 
-	json.NewEncoder(w).Encode(map[string]interface{}{"task": resp})
+	writeJSON(w, map[string]interface{}{"task": resp})
 }
 
 // Heartbeat handles POST /agents/{agentID}/heartbeat
@@ -586,7 +586,7 @@ func Heartbeat(w http.ResponseWriter, r *http.Request) {
 		return
 	}
 
-	json.NewEncoder(w).Encode(map[string]string{"status": "online"})
+	writeJSON(w, map[string]string{"status": "online"})
 }
 
 // randomHex generates a pseudorandom hex string (for placeholder IDs).
@@ -630,13 +630,19 @@ func TaskStats(w http.ResponseWriter, r *http.Request) {
 	}
 	byStatus["total"] = total
 
-	json.NewEncoder(w).Encode(map[string]interface{}{
+	writeJSON(w, map[string]interface{}{
 		"stats": byStatus,
 	})
+}
+
+func writeJSON(w http.ResponseWriter, v interface{}) {
+	if err := json.NewEncoder(w).Encode(v); err != nil {
+		slog.Warn("writeJSON encode", "err", err)
+	}
 }
 
 func writeError(w http.ResponseWriter, status int, msg string) {
 	w.Header().Set("Content-Type", "application/json")
 	w.WriteHeader(status)
-	json.NewEncoder(w).Encode(map[string]string{"error": msg})
+	writeJSON(w, map[string]string{"error": msg})
 }
