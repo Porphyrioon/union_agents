@@ -397,6 +397,42 @@ func ExtendTaskLease(w http.ResponseWriter, r *http.Request) {
 	})
 }
 
+// TaskHeartbeat handles POST /tasks/{taskID}/heartbeat.
+// Updates heartbeat_at and silently extends the lease by 120s (backward-compat with Python workers).
+func TaskHeartbeat(w http.ResponseWriter, r *http.Request) {
+	taskID := r.PathValue("taskID")
+	if taskID == "" {
+		writeError(w, http.StatusBadRequest, "taskID is required")
+		return
+	}
+	var req struct {
+		AgentID string `json:"agent_id"`
+	}
+	if err := json.NewDecoder(r.Body).Decode(&req); err != nil || req.AgentID == "" {
+		writeError(w, http.StatusBadRequest, "agent_id is required")
+		return
+	}
+
+	now := time.Now().UTC()
+	newExpiry := now.Add(120 * time.Second)
+	ctx, cancel := context.WithTimeout(r.Context(), 5*time.Second)
+	defer cancel()
+
+	pool.Exec(ctx, `
+		UPDATE task_attempts SET heartbeat_at = $1, updated_at = $1
+		WHERE task_id = $2 AND status IN ('leased', 'running')`,
+		now, taskID)
+
+	pool.Exec(ctx, `
+		UPDATE tasks SET lease_expires_at = GREATEST(lease_expires_at, $1), updated_at = $2
+		WHERE id = $3 AND lease_owner = $4
+		  AND status IN ('leased', 'running')`,
+		newExpiry, now, taskID, req.AgentID)
+
+	w.Header().Set("Content-Type", "application/json")
+	json.NewEncoder(w).Encode(map[string]string{"status": "ok"})
+}
+
 // PollTask handles POST /tasks/poll — atomic CTE lease.
 func PollTask(w http.ResponseWriter, r *http.Request) {
 	if r.Method != http.MethodPost {
