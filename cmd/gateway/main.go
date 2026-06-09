@@ -70,14 +70,80 @@ func main() {
 		writeJSON(w, http.StatusOK, map[string]string{"status": "ok"})
 	})
 
-	// Client WebSocket (for OB / Cockpit)
-	mux.HandleFunc("GET /ws", func(w http.ResponseWriter, r *http.Request) {
-		token := gateway.ExtractToken(r)
-		if !gateway.VerifyToken(r.Context(), pool, token) {
-			http.Error(w, "unauthorized", http.StatusUnauthorized)
+	// Register client (for OB/Cockpit)
+	mux.HandleFunc("POST /register/client", func(w http.ResponseWriter, r *http.Request) {
+		var req struct {
+			Type    string `json:"type"`
+			Name    string `json:"name"`
+			Version string `json:"version"`
+		}
+		if err := json.NewDecoder(r.Body).Decode(&req); err != nil {
+			writeJSON(w, http.StatusBadRequest, map[string]string{"error": "invalid body"})
 			return
 		}
-		gateway.HandleClientWS(w, r)
+
+		identity, token, err := gateway.RegisterClient(req.Name)
+		if err != nil {
+			writeJSON(w, http.StatusInternalServerError, map[string]string{"error": err.Error()})
+			return
+		}
+
+		writeJSON(w, http.StatusOK, map[string]interface{}{
+			"app_id":     identity.AppID,
+			"secret":     identity.Secret,
+			"expires_at": identity.ExpiresAt.Format(time.RFC3339),
+			"token":      token,
+		})
+	})
+
+	// Register agent (for UAS-CLI)
+	mux.HandleFunc("POST /register/agent", func(w http.ResponseWriter, r *http.Request) {
+		var req struct {
+			Type      string `json:"type"`
+			AgentID   string `json:"agent_id"`
+			AgentName string `json:"agent_name"`
+			Version   string `json:"version"`
+		}
+		if err := json.NewDecoder(r.Body).Decode(&req); err != nil {
+			writeJSON(w, http.StatusBadRequest, map[string]string{"error": "invalid body"})
+			return
+		}
+
+		identity, token, err := gateway.RegisterAgent(req.AgentID, req.AgentName)
+		if err != nil {
+			writeJSON(w, http.StatusInternalServerError, map[string]string{"error": err.Error()})
+			return
+		}
+
+		writeJSON(w, http.StatusOK, map[string]interface{}{
+			"app_id":     identity.AppID,
+			"secret":     identity.Secret,
+			"expires_at": identity.ExpiresAt.Format(time.RFC3339),
+			"token":      token,
+		})
+	})
+
+	// Client WebSocket (for OB / Cockpit) — authenticates with app_id + token
+	mux.HandleFunc("GET /ws", func(w http.ResponseWriter, r *http.Request) {
+		appID := r.URL.Query().Get("app_id")
+		token := r.URL.Query().Get("token")
+
+		// Fallback to old authentication for backward compatibility
+		if appID == "" && token == "" {
+			token = gateway.ExtractToken(r)
+			if !gateway.VerifyToken(r.Context(), pool, token) {
+				http.Error(w, "unauthorized", http.StatusUnauthorized)
+				return
+			}
+		} else {
+			// New app_id-based authentication
+			if !gateway.VerifyAppIDToken(appID, token) {
+				http.Error(w, "unauthorized", http.StatusUnauthorized)
+				return
+			}
+		}
+
+		gateway.HandleClientWS(w, r, appID)
 	})
 
 	// Agent output WebSocket
@@ -114,7 +180,7 @@ func main() {
 		writeJSON(w, http.StatusOK, map[string]string{"status": "dispatched"})
 	})
 
-	// Broadcast endpoint — receives events from orchestrator, broadcasts to clients
+	// Broadcast endpoint — receives events from orchestrator, routes by event type
 	mux.HandleFunc("POST /broadcast", func(w http.ResponseWriter, r *http.Request) {
 		var evt map[string]interface{}
 		if err := json.NewDecoder(r.Body).Decode(&evt); err != nil {
@@ -130,12 +196,32 @@ func main() {
 			return
 		}
 
-		// Convert to JSON and broadcast to all connected clients
-		// Clients listening via WebSocket will receive events based on task_id subscription
 		payload, _ := json.Marshal(evt)
-		gateway.BroadcastToAllClients(payload)
 
-		slog.Info("broadcast event", "type", eventType, "task", taskID)
+		// Route by event type
+		if eventType == "task:dispatch" {
+			// Send to target Agent via app_id mapping
+			agentID, _ := evt["agent_id"].(string)
+			if agentID == "" {
+				agentID, _ = evt["target_agent_id"].(string)
+			}
+			if agentID != "" {
+				// Try new identity-based routing first
+				appID := gateway.GetAgentAppID(agentID)
+				if appID != "" {
+					gateway.BroadcastToApp(appID, payload)
+					slog.Info("broadcast task:dispatch to agent (via app_id)", "agent", agentID, "app_id", appID, "task", taskID)
+				} else {
+					// Fallback to old connection-based routing for backward compatibility
+					gateway.BroadcastToAgent(agentID, payload)
+					slog.Info("broadcast task:dispatch to agent (legacy)", "agent", agentID, "task", taskID)
+				}
+			}
+		} else {
+			// task:complete, task:failed, etc. — send to all OB clients
+			gateway.BroadcastToAllClients(payload)
+			slog.Info("broadcast event to clients", "type", eventType, "task", taskID)
+		}
 		writeJSON(w, http.StatusOK, map[string]string{"status": "ok"})
 	})
 
