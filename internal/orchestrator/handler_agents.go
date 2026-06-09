@@ -23,6 +23,7 @@ type AgentRegisterRequest struct {
 // AgentRegisterResponse is returned after successful registration.
 type AgentRegisterResponse struct {
 	ID             string `json:"id"`
+	AgentID        string `json:"agent_id"` // compatibility with Node.js agents
 	Name           string `json:"name"`
 	HostID         string `json:"host_id"`
 	Status         string `json:"status"`
@@ -109,11 +110,12 @@ func AgentRegister(w http.ResponseWriter, r *http.Request) {
 	slog.Info("agent register", "id", agentID, "name", req.Name, "host", req.HostID, "is_new", isNew)
 
 	resp := AgentRegisterResponse{
-		ID:     agentID,
-		Name:   req.Name,
-		HostID: req.HostID,
-		Status: "online",
-		IsNew:  isNew,
+		ID:      agentID,
+		AgentID: agentID,
+		Name:    req.Name,
+		HostID:  req.HostID,
+		Status:  "online",
+		IsNew:   isNew,
 	}
 
 	// ── 暗线-3：新 agent 创建入职任务 ─────────────────────────────
