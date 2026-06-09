@@ -10,6 +10,7 @@ import (
 	"net/http"
 	"os"
 	"strconv"
+	"strings"
 	"sync"
 	"time"
 
@@ -248,24 +249,25 @@ func DispatchTask(agentID string, taskData map[string]interface{}) error {
 	return nil
 }
 
-func removeConnection(agentID string, conn *websocket.Conn) {
-	conns, ok := activeConnections.Load(agentID)
+func removeConnection(id string, conn *websocket.Conn) {
+	conns, ok := activeConnections.Load(id)
 	if !ok {
 		return
 	}
 	list := conns.([]*websocket.Conn)
-	for i, c := range list {
-		if c == conn {
-			list = append(list[:i], list[i+1:]...)
-			break
+	newList := make([]*websocket.Conn, 0, len(list)-1)
+	for _, c := range list {
+		if c != conn {
+			newList = append(newList, c)
 		}
 	}
-	if len(list) == 0 {
-		activeConnections.Delete(agentID)
+	if len(newList) == 0 {
+		activeConnections.Delete(id)
+		slog.Info("ws disconnected", "id", id, "remaining", 0)
 	} else {
-		activeConnections.Store(agentID, list)
+		activeConnections.Store(id, newList)
+		slog.Info("ws disconnected", "id", id, "remaining", len(newList))
 	}
-	slog.Info("ws disconnected", "agent", agentID, "remaining", len(list))
 }
 
 // ── Identity registration ──────────────────────────────────────────────────
@@ -403,10 +405,12 @@ func envDefault(key, fallback string) string {
 
 // randString generates a random alphanumeric string of given length
 func randString(length int) string {
-	const charset = "abcdefghijklmnopqrstuvwxyz0123456789"
+	const charset = "abcdefghijklmnopqrstuvwxyzABCDEFGHIJKLMNOPQRSTUVWXYZ0123456789"
 	b := make([]byte, length)
-	for i := range b {
-		b[i] = charset[time.Now().UnixNano()%int64(len(charset))]
+	seed := time.Now().UnixNano()
+	for i := 0; i < length; i++ {
+		seed = (seed*1103515245 + 12345) & 0x7fffffff // Simple LCG, not crypto-grade
+		b[i] = charset[seed%int64(len(charset))]
 	}
 	return string(b)
 }
@@ -473,9 +477,15 @@ func HandleClientWS(w http.ResponseWriter, r *http.Request, appID string) {
 	}()
 }
 
-// BroadcastToAllClients sends a message to all connected WebSocket clients.
+// BroadcastToAllClients sends a message to all connected OB clients (not agents).
+// Only broadcasts to keys starting with "cli_" (client app_ids).
 func BroadcastToAllClients(message []byte) {
 	activeConnections.Range(func(key, value interface{}) bool {
+		keyStr := key.(string)
+		// Only broadcast to client connections (app_id starts with "cli_" or legacy "client-")
+		if !strings.HasPrefix(keyStr, "cli_") && !strings.HasPrefix(keyStr, "client-") {
+			return true // Skip agent connections
+		}
 		conns := value.([]*websocket.Conn)
 		for _, c := range conns {
 			c.SetWriteDeadline(time.Now().Add(10 * time.Second))
