@@ -120,6 +120,9 @@ func main() {
 			return
 		}
 		payload, _ := json.Marshal(evt)
+		// Broadcast to agents (task dispatch, completion)
+		gateway.BroadcastToAllAgents(payload)
+		// Also broadcast to OB/Cockpit clients (chat:reply, task events)
 		gateway.BroadcastToAllClients(payload)
 		slog.Info("broadcast event", "type", eventType, "task", taskID)
 		writeJSON(w, http.StatusOK, map[string]string{"status": "ok"})
