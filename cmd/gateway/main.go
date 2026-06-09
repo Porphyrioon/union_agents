@@ -7,6 +7,7 @@ import (
 	"net/http"
 	"os"
 	"os/signal"
+	"strings"
 	"syscall"
 	"time"
 
@@ -19,12 +20,11 @@ func main() {
 	slog.SetDefault(slog.New(slog.NewTextHandler(os.Stderr, &slog.HandlerOptions{Level: slog.LevelInfo})))
 	slog.Info("UnionAgents Go — Gateway starting...")
 
-	// ── Auth init ────────────────────────────────────────────────
+	// Auth init
 	gateway.InitAuth()
 
-	// ── Database (optional — gateway can work without) ──────────
+	// Database (optional)
 	var pool *pgxpool.Pool
-
 	p, err := db.Connect(context.Background())
 	if err != nil {
 		slog.Warn("db connect failed (gateway will run without token persistence)", "err", err)
@@ -34,10 +34,8 @@ func main() {
 		db.RunMigrations(context.Background())
 	}
 
-	// ── HTTP Router (stdlib) ─────────────────────────────────────
 	mux := http.NewServeMux()
 
-	// health
 	mux.HandleFunc("GET /health", func(w http.ResponseWriter, r *http.Request) {
 		writeJSON(w, http.StatusOK, map[string]string{
 			"status":  "ok",
@@ -46,7 +44,6 @@ func main() {
 		})
 	})
 
-	// Auth
 	mux.HandleFunc("POST /auth/login", func(w http.ResponseWriter, r *http.Request) {
 		var req struct {
 			Username string `json:"username"`
@@ -70,7 +67,7 @@ func main() {
 		writeJSON(w, http.StatusOK, map[string]string{"status": "ok"})
 	})
 
-	// Client WebSocket (for OB / Cockpit)
+	// Client WebSocket (for OB / Cockpit / Launchers)
 	mux.HandleFunc("GET /ws", func(w http.ResponseWriter, r *http.Request) {
 		token := gateway.ExtractToken(r)
 		if !gateway.VerifyToken(r.Context(), pool, token) {
@@ -80,13 +77,11 @@ func main() {
 		gateway.HandleClientWS(w, r)
 	})
 
-	// Agent output WebSocket
 	mux.HandleFunc("GET /agents/{agentID}/output", func(w http.ResponseWriter, r *http.Request) {
 		agentID := r.PathValue("agentID")
 		gateway.HandleAgentOutput(w, r, pool, agentID)
 	})
 
-	// Dispatch endpoint (internal)
 	mux.HandleFunc("POST /tasks/dispatch", func(w http.ResponseWriter, r *http.Request) {
 		var req struct {
 			TaskID        string                 `json:"task_id"`
@@ -97,12 +92,10 @@ func main() {
 			writeJSON(w, http.StatusBadRequest, map[string]string{"error": "invalid body"})
 			return
 		}
-
 		if req.TargetAgentID == nil || *req.TargetAgentID == "" {
 			writeJSON(w, http.StatusBadRequest, map[string]string{"error": "target_agent_id is required"})
 			return
 		}
-
 		if err := gateway.DispatchTask(*req.TargetAgentID, req.Task); err != nil {
 			writeJSON(w, http.StatusOK, map[string]string{
 				"status":  "queued",
@@ -110,44 +103,39 @@ func main() {
 			})
 			return
 		}
-
 		writeJSON(w, http.StatusOK, map[string]string{"status": "dispatched"})
 	})
 
-	// Broadcast endpoint — receives events from orchestrator, broadcasts to clients
+	// Broadcast endpoint
 	mux.HandleFunc("POST /broadcast", func(w http.ResponseWriter, r *http.Request) {
 		var evt map[string]interface{}
 		if err := json.NewDecoder(r.Body).Decode(&evt); err != nil {
 			writeJSON(w, http.StatusBadRequest, map[string]string{"error": "invalid body"})
 			return
 		}
-
 		taskID, _ := evt["task_id"].(string)
 		eventType, _ := evt["type"].(string)
-
 		if taskID == "" {
 			writeJSON(w, http.StatusBadRequest, map[string]string{"error": "task_id required"})
 			return
 		}
-
-		// Convert to JSON and broadcast to all connected clients
-		// Clients listening via WebSocket will receive events based on task_id subscription
 		payload, _ := json.Marshal(evt)
 		gateway.BroadcastToAllClients(payload)
-
 		slog.Info("broadcast event", "type", eventType, "task", taskID)
 		writeJSON(w, http.StatusOK, map[string]string{"status": "ok"})
 	})
 
-	// Middleware chain: CORS → auth → recover → log → timeout
+	// Start agent name → UUID cache (for chat routing by name)
+	go gateway.SyncAgentNameCache(context.Background(), "http://127.0.0.1:8000")
+
+	// Middleware chain
 	var handler http.Handler = mux
 	handler = gateway.AuthMiddleware(pool)(handler)
 	handler = corsMiddleware(handler)
 	handler = recoverMiddleware(handler)
 	handler = loggingMiddleware(handler)
-	handler = http.TimeoutHandler(handler, 60*time.Second, "")
+	handler = wsTimeoutMiddleware(handler)
 
-	// ── Start HTTP server ────────────────────────────────────────
 	port := os.Getenv("GATEWAY_PORT")
 	if port == "" {
 		port = "8001"
@@ -187,7 +175,6 @@ func writeJSON(w http.ResponseWriter, status int, data interface{}) {
 	}
 }
 
-// corsMiddleware adds permissive CORS headers (replaces chi/cors).
 func corsMiddleware(next http.Handler) http.Handler {
 	return http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
 		w.Header().Set("Access-Control-Allow-Origin", "*")
@@ -195,7 +182,6 @@ func corsMiddleware(next http.Handler) http.Handler {
 		w.Header().Set("Access-Control-Allow-Headers", "Accept, Authorization, Content-Type")
 		w.Header().Set("Access-Control-Allow-Credentials", "true")
 		w.Header().Set("Access-Control-Max-Age", "300")
-
 		if r.Method == "OPTIONS" {
 			w.WriteHeader(http.StatusNoContent)
 			return
@@ -204,7 +190,6 @@ func corsMiddleware(next http.Handler) http.Handler {
 	})
 }
 
-// loggingMiddleware logs every request.
 func loggingMiddleware(next http.Handler) http.Handler {
 	return http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
 		start := time.Now()
@@ -217,7 +202,6 @@ func loggingMiddleware(next http.Handler) http.Handler {
 	})
 }
 
-// recoverMiddleware recovers from panics in handlers.
 func recoverMiddleware(next http.Handler) http.Handler {
 	return http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
 		defer func() {
@@ -227,5 +211,18 @@ func recoverMiddleware(next http.Handler) http.Handler {
 			}
 		}()
 		next.ServeHTTP(w, r)
+	})
+}
+
+// wsTimeoutMiddleware applies http.TimeoutHandler only to non-WebSocket requests.
+// This preserves http.Hijacker for WebSocket upgrades (broken by TimeoutHandler).
+func wsTimeoutMiddleware(next http.Handler) http.Handler {
+	timeout := http.TimeoutHandler(next, 60*time.Second, "")
+	return http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+		if strings.EqualFold(r.Header.Get("Upgrade"), "websocket") {
+			next.ServeHTTP(w, r)
+			return
+		}
+		timeout.ServeHTTP(w, r)
 	})
 }

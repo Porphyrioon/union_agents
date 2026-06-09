@@ -37,7 +37,7 @@ func loadDaemonConfig() daemonCfg {
 	hostname, _ := os.Hostname()
 	return daemonCfg{
 		OrchestratorURL: envOr("ORCHESTRATOR_URL", envOr("UAS_ORCHESTRATOR_URL", "http://111.228.42.18:8000")),
-		GatewayURL:      envOr("GATEWAY_URL", "ws://111.228.42.18:3389"),
+		GatewayURL:      envOr("GATEWAY_URL", "wss://111.228.42.18:3389"),
 		AgentID:         os.Getenv("AGENT_ID"),
 		AgentName:       envOr("AGENT_NAME", hostname+"-ils"),
 		AgentType:       envOr("AGENT_TYPE", "claude_code"),
@@ -84,19 +84,25 @@ func daemonRun() {
 	// 3. Task channel — events from wsLoop → main execution loop
 	taskChan := make(chan map[string]interface{}, 10)
 
-	// 4. Heartbeat goroutine
+	// 4. Chat send channel — outbox watcher → wsLoop (chat:reply)
+	chatSendChan := make(chan []byte, 10)
+
+	// 5. Heartbeat goroutine
 	go heartbeatLoop(ctx, cfg)
 
-	// 5. Gateway WS — event-driven task delivery (no HTTP polling)
-	go wsLoopWithTasks(ctx, cfg, taskChan)
+	// 6. Gateway WS — event-driven task/chat delivery
+	go wsLoopWithTasks(ctx, cfg, taskChan, chatSendChan)
+
+	// 7. Outbox watcher — polls outbox file, sends chat:reply via WSS
+	go outboxWatcher(ctx, cfg, chatSendChan)
 
 	httpClient := &http.Client{Timeout: 10 * time.Second}
 
 	fmt.Printf("ils daemon ready | agent: %s | name: %s\n",
 		cfg.AgentID, cfg.AgentName)
-	fmt.Println("connected to Gateway WSS, waiting for tasks... (Ctrl-C to quit)")
+	fmt.Println("connected to Gateway WSS, waiting for tasks/chat... (Ctrl-C to quit)")
 
-	// 6. Main event loop — execute tasks as they arrive via WebSocket
+	// 8. Main event loop — execute tasks as they arrive via WebSocket
 	for {
 		select {
 		case <-ctx.Done():
@@ -210,8 +216,8 @@ func heartbeatLoop(ctx context.Context, cfg daemonCfg) {
 // Like lark-cli's event bus: persistent WebSocket connection receives
 // task:dispatch events and delivers them to the task channel.
 
-func wsLoopWithTasks(ctx context.Context, cfg daemonCfg, taskChan chan map[string]interface{}) {
-	wsURL := cfg.GatewayURL + "/ws?token=" + url.QueryEscape(cfg.Token)
+func wsLoopWithTasks(ctx context.Context, cfg daemonCfg, taskChan chan map[string]interface{}, chatSendChan chan []byte) {
+	wsURL := cfg.GatewayURL + "/agents/" + url.QueryEscape(cfg.AgentID) + "/output?token=" + url.QueryEscape(cfg.Token) + "&name=" + url.QueryEscape(cfg.AgentName)
 
 	// Custom dialer with insecure TLS (self-signed cert)
 	dialer := &websocket.Dialer{
@@ -244,10 +250,18 @@ func wsLoopWithTasks(ctx context.Context, cfg daemonCfg, taskChan chan map[strin
 		backoff = 2 * time.Second
 		slog.Info("ws connected to gateway", "url", wsURL)
 
-		// Ping keeper
-		pingDone := make(chan struct{})
+		// Send name registration message immediately after connect
+		regMsg, _ := json.Marshal(map[string]string{
+			"type": "agent:register",
+			"name": cfg.AgentName,
+		})
+		conn.SetWriteDeadline(time.Now().Add(5 * time.Second))
+		conn.WriteMessage(websocket.TextMessage, regMsg)
+
+		// Write goroutine — handles ping + chat:reply sends
+		writeDone := make(chan struct{})
 		go func() {
-			defer close(pingDone)
+			defer close(writeDone)
 			tk := time.NewTicker(30 * time.Second)
 			defer tk.Stop()
 			for {
@@ -259,6 +273,13 @@ func wsLoopWithTasks(ctx context.Context, cfg daemonCfg, taskChan chan map[strin
 					if err := conn.WriteMessage(websocket.PingMessage, nil); err != nil {
 						return
 					}
+				case msg := <-chatSendChan:
+					conn.SetWriteDeadline(time.Now().Add(10 * time.Second))
+					if err := conn.WriteMessage(websocket.TextMessage, msg); err != nil {
+						slog.Warn("chat reply send failed", "err", err)
+						return
+					}
+					slog.Info("chat reply sent")
 				}
 			}
 		}()
@@ -269,7 +290,7 @@ func wsLoopWithTasks(ctx context.Context, cfg daemonCfg, taskChan chan map[strin
 			return nil
 		})
 
-		// Event loop — push tasks to channel
+		// Event loop — push tasks/chat to channel
 		connClosed := false
 		for {
 			_, raw, err := conn.ReadMessage()
@@ -282,12 +303,12 @@ func wsLoopWithTasks(ctx context.Context, cfg daemonCfg, taskChan chan map[strin
 
 			var evt map[string]interface{}
 			if json.Unmarshal(raw, &evt) == nil {
-				handleGatewayEvent(evt, taskChan)
+				handleGatewayEvent(evt, taskChan, cfg)
 			}
 		}
 
 		conn.Close()
-		<-pingDone
+		<-writeDone
 
 		if connClosed {
 			slog.Info("reconnecting to gateway...")
@@ -295,11 +316,10 @@ func wsLoopWithTasks(ctx context.Context, cfg daemonCfg, taskChan chan map[strin
 	}
 }
 
-func handleGatewayEvent(evt map[string]interface{}, taskChan chan map[string]interface{}) {
+func handleGatewayEvent(evt map[string]interface{}, taskChan chan map[string]interface{}, cfg daemonCfg) {
 	t, _ := evt["type"].(string)
 	switch t {
 	case "task:dispatch":
-		// Extract full task from event
 		if task, ok := evt["task"].(map[string]interface{}); ok {
 			taskID, _ := task["id"].(string)
 			slog.Info("task received via WebSocket", "id", taskID)
@@ -309,10 +329,89 @@ func handleGatewayEvent(evt map[string]interface{}, taskChan chan map[string]int
 				slog.Warn("task channel full, dropping task", "id", taskID)
 			}
 		}
+	case "chat:receive":
+		from, _ := evt["from"].(string)
+		if from == "" {
+			from, _ = evt["from_agent"].(string) // fallback
+		}
+		content, _ := evt["content"].(string)
+		replyTo, _ := evt["reply_to"].(string)
+		slog.Info("chat received", "from", from, "content_len", len(content))
+
+		// Write to inbox file for agent to read
+		inboxPath := fmt.Sprintf("/tmp/uascli_%s_in.json", cfg.AgentName)
+		inbox, _ := json.Marshal(map[string]interface{}{
+			"from":      from,
+			"content":   content,
+			"reply_to":  replyTo,
+			"timestamp": time.Now().Format(time.RFC3339),
+		})
+		if err := os.WriteFile(inboxPath, inbox, 0644); err != nil {
+			slog.Warn("failed to write inbox", "err", err)
+		} else {
+			fmt.Printf("\n[CHAT] from %s: %s\n", from, content)
+		}
 	case "server:welcome":
 		slog.Info("gateway welcomed")
 	default:
 		slog.Debug("gateway event", "type", t)
+	}
+}
+
+// ── Outbox Watcher — polls outbox file, sends chat:reply ─────
+
+func outboxWatcher(ctx context.Context, cfg daemonCfg, chatSendChan chan []byte) {
+	outboxPath := fmt.Sprintf("/tmp/uascli_%s_out.json", cfg.AgentName)
+	// Remove stale outbox on start
+	os.Remove(outboxPath)
+
+	var lastMod time.Time
+	tick := time.NewTicker(2 * time.Second)
+	defer tick.Stop()
+
+	for {
+		select {
+		case <-ctx.Done():
+			return
+		case <-tick.C:
+			info, err := os.Stat(outboxPath)
+			if err != nil {
+				continue
+			}
+			if info.ModTime().After(lastMod) {
+				lastMod = info.ModTime()
+				data, err := os.ReadFile(outboxPath)
+				if err != nil || len(data) == 0 {
+					continue
+				}
+
+				var outbox map[string]interface{}
+				if json.Unmarshal(data, &outbox) != nil {
+					continue
+				}
+
+				content, _ := outbox["content"].(string)
+				replyTo, _ := outbox["reply_to"].(string)
+				if content == "" {
+					continue
+				}
+
+				msg, _ := json.Marshal(map[string]interface{}{
+					"type":      "chat:reply",
+					"content":   content,
+					"reply_to":  replyTo,
+					"from_agent": cfg.AgentName,
+				})
+
+				select {
+				case chatSendChan <- msg:
+					os.Remove(outboxPath) // consume
+					slog.Info("outbox reply sent", "len", len(content))
+				default:
+					slog.Warn("chat send channel full, dropping reply")
+				}
+			}
+		}
 	}
 }
 
