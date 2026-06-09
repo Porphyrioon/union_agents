@@ -17,6 +17,17 @@ import (
 	"github.com/jackc/pgx/v5/pgxpool"
 )
 
+// AppIdentity represents a registered client or agent identity
+type AppIdentity struct {
+	AppID      string    // unique app identifier (cli_xxxx or agent_xxxx)
+	Secret     string    // signing secret for JWT generation
+	Type       string    // "client" or "agent"
+	AgentID    string    // if type == "agent", the UUID of the agent
+	Name       string    // display name
+	RegisteredAt time.Time
+	ExpiresAt  time.Time
+}
+
 var (
 	upgrader = websocket.Upgrader{
 		ReadBufferSize:  1024,
@@ -32,8 +43,14 @@ var (
 	authPassword string
 	authSecret   string
 
-	// activeConnections tracks open WebSocket connections by agent ID.
-	activeConnections sync.Map // agentID -> []*websocket.Conn
+	// Identity registry: app_id → AppIdentity
+	identityDB = &sync.Map{}
+
+	// WebSocket registry: app_id → []*websocket.Conn
+	activeConnections = &sync.Map{}
+
+	// Agent routing: agent_id → app_id
+	agentIDToAppID = &sync.Map{}
 )
 
 // InitAuth reads auth configuration from environment variables.
@@ -251,12 +268,98 @@ func removeConnection(agentID string, conn *websocket.Conn) {
 	slog.Info("ws disconnected", "agent", agentID, "remaining", len(list))
 }
 
+// ── Identity registration ──────────────────────────────────────────────────
+
+// RegisterClient creates a new client identity and returns app_id + secret + token
+func RegisterClient(name string) (*AppIdentity, string, error) {
+	appID := "cli_" + randString(16)
+	secret := randString(32)
+
+	identity := &AppIdentity{
+		AppID:        appID,
+		Secret:       secret,
+		Type:         "client",
+		Name:         name,
+		RegisteredAt: time.Now().UTC(),
+		ExpiresAt:    time.Now().UTC().Add(time.Duration(TokenTTL) * time.Second),
+	}
+
+	identityDB.Store(appID, identity)
+
+	token := generateTokenForAppID(appID, secret)
+	return identity, token, nil
+}
+
+// RegisterAgent creates a new agent identity and returns app_id + secret + token
+func RegisterAgent(agentID, agentName string) (*AppIdentity, string, error) {
+	appID := "agent_" + randString(16)
+	secret := randString(32)
+
+	identity := &AppIdentity{
+		AppID:        appID,
+		Secret:       secret,
+		Type:         "agent",
+		AgentID:      agentID,
+		Name:         agentName,
+		RegisteredAt: time.Now().UTC(),
+		ExpiresAt:    time.Now().UTC().Add(time.Duration(TokenTTL) * time.Second),
+	}
+
+	identityDB.Store(appID, identity)
+
+	// Record agent_id → app_id mapping for broadcast routing
+	agentIDToAppID.Store(agentID, appID)
+
+	token := generateTokenForAppID(appID, secret)
+	return identity, token, nil
+}
+
+// VerifyAppIDToken verifies that a token is valid for the given app_id
+func VerifyAppIDToken(appID, token string) bool {
+	if appID == "" || token == "" {
+		return false
+	}
+
+	idVal, ok := identityDB.Load(appID)
+	if !ok {
+		return false
+	}
+
+	identity := idVal.(*AppIdentity)
+	return verifyTokenForAppID(appID, token, identity.Secret)
+}
+
 // ── Token utilities ────────────────────────────────────────────────────
 
 func generateToken() string {
 	ts := strconv.FormatInt(time.Now().Unix(), 10)
 	sig := hmacSHA256(authSecret, ts)[:16]
 	return fmt.Sprintf("%s:%s", ts, sig)
+}
+
+// generateTokenForAppID creates a token signed with the app's secret
+func generateTokenForAppID(appID, secret string) string {
+	ts := strconv.FormatInt(time.Now().Unix(), 10)
+	sig := hmacSHA256(secret, appID+":"+ts)[:16]
+	return fmt.Sprintf("%s:%s", ts, sig)
+}
+
+// verifyTokenForAppID verifies a token using the app's secret
+func verifyTokenForAppID(appID, token, secret string) bool {
+	parts := splitToken(token)
+	if len(parts) != 2 {
+		return false
+	}
+	tsStr, sig := parts[0], parts[1]
+	ts, err := strconv.ParseInt(tsStr, 10, 64)
+	if err != nil {
+		return false
+	}
+	if time.Now().Unix()-ts > int64(TokenTTL) {
+		return false
+	}
+	expected := hmacSHA256(secret, appID+":"+tsStr)[:16]
+	return hmac.Equal([]byte(sig), []byte(expected))
 }
 
 func verifyHMAC(token string) bool {
@@ -298,15 +401,31 @@ func envDefault(key, fallback string) string {
 	return fallback
 }
 
+// randString generates a random alphanumeric string of given length
+func randString(length int) string {
+	const charset = "abcdefghijklmnopqrstuvwxyz0123456789"
+	b := make([]byte, length)
+	for i := range b {
+		b[i] = charset[time.Now().UnixNano()%int64(len(charset))]
+	}
+	return string(b)
+}
+
 // HandleClientWS handles WebSocket connections from OB/Cockpit clients.
-func HandleClientWS(w http.ResponseWriter, r *http.Request) {
+// appID is optional (for new identity-based auth), falls back to connection-based ID.
+func HandleClientWS(w http.ResponseWriter, r *http.Request, appID string) {
 	conn, err := upgrader.Upgrade(w, r, nil)
 	if err != nil {
 		slog.Error("ws upgrade (client)", "err", err)
 		return
 	}
 
-	clientID := "client-" + fmt.Sprintf("%p", conn)
+	// Use app_id if provided, otherwise fall back to connection-based ID
+	clientID := appID
+	if clientID == "" {
+		clientID = "client-" + fmt.Sprintf("%p", conn)
+	}
+
 	conns, _ := activeConnections.LoadOrStore(clientID, []*websocket.Conn{})
 	connList := conns.([]*websocket.Conn)
 	connList = append(connList, conn)
@@ -366,4 +485,27 @@ func BroadcastToAllClients(message []byte) {
 		}
 		return true
 	})
+}
+
+// GetAgentAppID retrieves the app_id for a given agent_id
+func GetAgentAppID(agentID string) string {
+	val, ok := agentIDToAppID.Load(agentID)
+	if !ok {
+		return ""
+	}
+	return val.(string)
+}
+
+// BroadcastToApp sends a message to all WebSocket connections for a given app_id
+func BroadcastToApp(appID string, message []byte) {
+	conns, ok := activeConnections.Load(appID)
+	if !ok {
+		return
+	}
+	for _, c := range conns.([]*websocket.Conn) {
+		c.SetWriteDeadline(time.Now().Add(10 * time.Second))
+		if err := c.WriteMessage(websocket.TextMessage, message); err != nil {
+			slog.Warn("ws write error", "app_id", appID, "err", err)
+		}
+	}
 }
