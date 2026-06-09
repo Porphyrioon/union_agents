@@ -1,214 +1,154 @@
-# UnionAgents 运行手册
+# UnionAgents Runbook — 故障应急手册
 
-> MVP v0.1.0 — 环境搭建、启动、创建任务、查看状态的完整操作手册。
-
----
-
-## 1. 环境要求
-
-| 组件 | 版本/说明 |
-|------|----------|
-| Python | 3.11+ |
-| PostgreSQL | 15+（需 `pgcrypto` 扩展） |
-| pip | 最新版 |
+> 最后更新: 2026-06-10  
+> 维护者: Hermes Agent  
+> 服务器: JD-ECS (111.228.42.18)
 
 ---
 
-## 2. 数据库初始化
+## 1. 服务清单
 
-### 2.1 创建数据库
+| 服务 | systemd unit | 端口 | 健康检查 |
+|------|-------------|------|---------|
+| Orchestrator | `***REMOVED***-orchestrator` | 8000 | `curl http://***REMOVED***:8000/health` |
+| Gateway | `***REMOVED***-gateway-go` | 8001 | `curl http://***REMOVED***:8001/health` |
+| OB (Operation Bridge) | `ua-ob` | 19800 | `curl http://***REMOVED***:19800/health` |
+| PostgreSQL | Docker `agent-memory-postgres` | 5432 | `docker exec agent-memory-postgres pg_isready` |
+| ILS Daemon | `ils daemon` 进程 | — | `ps aux | grep "ils daemon"` |
+| Git Daemon | `git-daemon` | 9418 | `git ls-remote git://***REMOVED***:9418/ua-workspaces.git` |
+| Prometheus | Docker `agent-memory-prometheus` | 9090 | `curl http://***REMOVED***:9090/-/healthy` |
+| Nginx | `nginx` | 80, 3389 | `curl http://***REMOVED***/` |
 
+## 2. 常用命令
+
+### 全部重启
 ```bash
-createdb ***REMOVED***
+systemctl restart ***REMOVED***-orchestrator ***REMOVED***-gateway-go ua-ob nginx
 ```
 
-或通过 `psql`：
-
-```sql
-CREATE DATABASE ***REMOVED***;
-```
-
-### 2.2 执行 Migration
-
+### 看日志
 ```bash
-cd UnionAgents
-python migrations/apply_migrations.py
+# orchestrator
+journalctl -u ***REMOVED***-orchestrator -f
+
+# gateway
+journalctl -u ***REMOVED***-gateway-go -f
+
+# OB
+journalctl -u ua-ob -f
 ```
 
-这会执行 `migrations/001_initial_schema.sql`，创建 5 张表：
-
-- `agents` — Worker 注册信息
-- `tasks` — 任务定义与状态
-- `task_attempts` — 每次执行尝试记录
-- `artifacts` — 产物元数据
-- `events` — 事件日志
-
-### 2.3 设置环境变量
-
+### 数据库直连
 ```bash
-# Linux / macOS
-export DATABASE_URL="postgresql://user:password@localhost:5432/***REMOVED***"
-
-# Windows PowerShell
-$env:DATABASE_URL="postgresql://user:password@localhost:5432/***REMOVED***"
+docker exec agent-memory-postgres psql -U ***REMOVED*** -d ***REMOVED***
 ```
 
----
+## 3. 故障场景
 
-## 3. 启动 Orchestrator
-
+### 3.1 OB 页面打不开 (19800)
 ```bash
-cd UnionAgents
-python -m uvicorn orchestrator.main:app --host 0.0.0.0 --port 8000
+systemctl status ua-ob
+curl http://***REMOVED***:19800/health
+# 如果挂了: systemctl restart ua-ob
 ```
 
-验证健康检查：
-
+### 3.2 Agent 不上线
 ```bash
-curl http://***REMOVED***:8000/health
-# {"status":"ok","service":"orchestrator","time":"..."}
-```
-
-Orchestrator 启动后会自动运行后台 Scanner（每 60s 扫描一次过期租约/限流解除/重试排队）。
-
----
-
-## 4. 启动 Worker
-
-### 4.1 注册 Worker（获取 agent_id）
-
-```bash
-python -m worker.worker_cli register \
-  --orchestrator-url http://***REMOVED***:8000 \
-  --name worker-01 \
-  --agent-type generic
-```
-
-输出示例：
-
-```json
-{
-  "agent_id": "a1b2c3d4-..."
-}
-```
-
-### 4.2 启动 Poll 循环
-
-```bash
-python -m worker.worker_cli run \
-  --orchestrator-url http://***REMOVED***:8000 \
-  --name worker-01 \
-  --agent-type generic \
-  --max-concurrency 1 \
-  --poll-interval 5
-```
-
-Worker 会持续轮询 `/tasks/poll`，领取任务后自动启动心跳守护线程，执行结束后报告验收结果。
-
----
-
-## 5. 创建任务
-
-```bash
-curl -X POST http://***REMOVED***:8000/tasks \
-  -H "Content-Type: application/json" \
-  -d '{
-    "title": "运行单元测试",
-    "description": "对项目运行 pytest 并检查结果",
-    "task_type": "test",
-    "priority": 100,
-    "max_attempts": 3,
-    "acceptance_check": {
-      "type": "command",
-      "command": ["python", "-m", "pytest", "-q"],
-      "expected_exit_code": 0,
-      "timeout_seconds": 120
-    }
-  }'
-```
-
-返回完整的 task 对象（含 `id` 和 `status: "queued"`）。
-
-### 5.1 Acceptance Check 类型
-
-| type | 说明 | 配置 |
-|------|------|------|
-| `command` | 执行命令，检查 exit code | `command: [list]`, `expected_exit_code`, `cwd`, `timeout_seconds` |
-| `file_exists` | 检查文件/glob 存在 | `paths: [list]`, `mode: "all"\|"any"` |
-| `manual` | 人工验收 | 无需额外配置，直接进入 `needs_review` |
-
----
-
-## 6. 查看任务状态
-
-### 6.1 单个任务
-
-```bash
-curl http://***REMOVED***:8000/tasks/{task_id}
-```
-
-### 6.2 任务列表（按状态过滤）
-
-```bash
-# 所有排队中的任务
-curl "http://***REMOVED***:8000/tasks?status=queued"
-
-# 所有已完成的任务
-curl "http://***REMOVED***:8000/tasks?status=done"
-```
-
-### 6.3 查看注册的 Worker
-
-```bash
+# 查看 agent 列表
 curl http://***REMOVED***:8000/agents
+
+# 看 orchestrator 日志里的 heartbeat
+journalctl -u ***REMOVED***-orchestrator | grep heartbeat | tail -20
+
+# 如果 agent 状态是 offline 且有 circuit breaker 警告:
+# agent 需要重启 ils daemon 或 node agent
 ```
 
----
-
-## 7. 取消任务
-
+### 3.3 OB 发消息无回复
 ```bash
-curl -X POST http://***REMOVED***:8000/tasks/{task_id}/cancel
+# 1. 检查 gateway 是否连接
+journalctl -u ***REMOVED***-gateway-go | grep "ws disconnected\|ws connected" | tail -10
+
+# 2. 检查任务是否创建
+curl http://***REMOVED***:8000/tasks/stats
+# 如果 queued 堆积 → agent 没拉取
+
+# 3. 检查 chat:reply 是否触发
+journalctl -u ***REMOVED***-orchestrator | grep "chat:reply"
+
+# 4. 重启服务
+systemctl restart ***REMOVED***-orchestrator ***REMOVED***-gateway-go ua-ob
 ```
 
-终态（`done` / `failed_final` / `cancelled`）的任务不可取消，会返回 409。
-
----
-
-## 8. 端到端 Demo
-
+### 3.4 Gateway 返回 401
 ```bash
-python examples/run_demo.py
+# 密码在 OB systemd 环境变量里
+systemctl cat ua-ob | grep UA_AUTH_PASSWORD
 ```
 
-脚本自动完成：启动 Orchestrator → 注册 Worker → 创建 Demo 任务 → Worker 领取执行 → 验收通过 → 确认 `done`。
-
----
-
-## 9. 运行测试
-
+### 3.5 磁盘满了
 ```bash
-# 单元测试（无需数据库）
-pytest tests/test_failure_modes.py -v -k "not (blocked_auth or blocked_rate_limit or timeout_silent)"
-
-# 集成测试（需要 DATABASE_URL + 运行中的 Orchestrator）
-pytest tests/test_failure_modes.py -v
+df -h /
+# 清理 docker 垃圾: docker system prune -a
+# 清理 journal: journalctl --vacuum-size=500M
 ```
 
----
+## 4. 编译部署
 
-## 10. 状态速查
+### 编译
+```bash
+cd /root/***REMOVED***-go
+go build -o bin/orchestrator ./cmd/orchestrator/
+go build -o bin/gateway ./cmd/gateway/
+go build -o bin/ils ./cmd/ils/
+```
 
-| 状态 | 含义 | 下一步 |
-|------|------|--------|
-| `queued` | 等待 Worker 领取 | Worker poll → `leased` |
-| `leased` | Worker 已领取 | heartbeat → `running` |
-| `running` | 执行中 | complete → `done` 或 fail → 各种 blocked |
-| `blocked_auth` | 认证失败 | 更新密钥后 Scanner → `queued` |
-| `blocked_rate_limit` | 限流 | `blocked_until` 到达后 Scanner → `queued` |
-| `timeout_silent` | Worker 掉线 | Scanner 确认后 → `queued` |
-| `failed_retryable` | 可重试失败 | Scanner 退避后 → `queued` |
-| `needs_review` | 需人工判定 | 人工 → `queued` 或 `cancelled` |
-| `done` | ✅ 终态 | — |
-| `failed_final` | ❌ 终态 | — |
-| `cancelled` | ❌ 终态 | — |
+### 部署
+```bash
+systemctl stop ***REMOVED***-orchestrator ***REMOVED***-gateway-go
+cp bin/orchestrator /root/***REMOVED***-go/bin/orchestrator
+cp bin/gateway /usr/local/bin/***REMOVED***-gateway-go
+systemctl start ***REMOVED***-orchestrator ***REMOVED***-gateway-go
+```
+
+## 5. 监控
+
+- Prometheus: `http://111.228.42.18:9090`
+- Metrics: `http://***REMOVED***:8000/metrics` (orchestrator)
+
+### 手动检查指标
+```bash
+curl http://***REMOVED***:8000/metrics
+# ua_tasks_total — 各状态任务数
+# ua_agents_total / ua_agents_online — agent 数量
+```
+
+### 添加 Prometheus scrape target
+编辑 Prometheus 配置（需要在容器内）：
+```yaml
+- job_name: "***REMOVED***_orchestrator"
+  metrics_path: "/metrics"
+  static_configs:
+    - targets: ["host.docker.internal:8000"]
+```
+
+## 6. 关键路径
+
+```
+OB (19800) → Gateway WS (8001/3389) → HTTP fallback → Orchestrator (8000)
+                                                              ↓
+Agent ← poll ← Orchestrator DB ← task created
+   ↓
+Agent 执行 → complete task → Orchestrator
+   ↓
+chat:reply broadcast → Gateway → OB WS → OB 页面显示
+```
+
+## 7. 告警阈值
+
+| 指标 | 正常 | 警告 | 严重 |
+|------|------|------|------|
+| queued tasks | 0-5 | >10 | >50 |
+| agents online | 3+ | 1-2 | 0 |
+| task completion time | <2min | 2-5min | >10min |
+| 磁盘使用 | <80% | >85% | >95% |

@@ -450,6 +450,38 @@ func CompleteTask(w http.ResponseWriter, r *http.Request) {
 		"exit_code": req.ExitCode,
 	})
 
+	// If chat task, also broadcast chat:reply so OB/Cockpit shows the response
+	go func() {
+		var taskType, leaseOwnerStr string
+		var leaseOwnerNull *string
+		err := pool.QueryRow(context.Background(),
+			`SELECT COALESCE(task_type,''), lease_owner FROM tasks WHERE id = $1`, taskID,
+		).Scan(&taskType, &leaseOwnerNull)
+		if err != nil {
+			slog.Warn("chat:reply lookup failed", "task", taskID, "err", err)
+			return
+		}
+		if leaseOwnerNull != nil {
+			leaseOwnerStr = *leaseOwnerNull
+		}
+		slog.Info("chat:reply check", "task", taskID, "taskType", taskType, "hasSummary", req.Summary != nil, "leaseOwner", leaseOwnerStr)
+		if taskType == "chat" && req.Summary != nil && *req.Summary != "" && leaseOwnerStr != "" {
+			var agentName string
+			pool.QueryRow(context.Background(),
+				`SELECT COALESCE(name,'') FROM agents WHERE id = $1`, leaseOwnerStr,
+			).Scan(&agentName)
+			if agentName == "" {
+				agentName = leaseOwnerStr
+			}
+			slog.Info("chat:reply broadcasting", "from", agentName, "contentLen", len(*req.Summary))
+			go broadcastToGateway("chat:reply", taskID, map[string]interface{}{
+				"from_agent": agentName,
+				"content":    *req.Summary,
+				"subtype":    "task_summary",
+			})
+		}
+	}()
+
 	// Circuit breaker: record success or failure for the agent
 	// Get the lease owner (agent_id) from the task
 	var leaseOwner string

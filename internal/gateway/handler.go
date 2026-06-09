@@ -503,17 +503,34 @@ func HandleClientWS(w http.ResponseWriter, r *http.Request) {
 }
 
 // BroadcastToAllClients sends a message to all connected WebSocket clients.
-func BroadcastToAllClients(message []byte) {
+func BroadcastToAllAgents(message []byte) {
 	activeConnections.Range(func(key, value interface{}) bool {
 		conns := value.([]*websocket.Conn)
 		for _, c := range conns {
 			c.SetWriteDeadline(time.Now().Add(10 * time.Second))
 			if err := c.WriteMessage(websocket.TextMessage, message); err != nil {
-				slog.Debug("ws broadcast write error", "err", err)
+				slog.Debug("ws agent broadcast write error", "err", err)
 			}
 		}
 		return true
 	})
+}
+
+// BroadcastToAllClients sends a message to all connected OB/Cockpit clients.
+func BroadcastToAllClients(message []byte) {
+	count := 0
+	clientConns.Range(func(key, value interface{}) bool {
+		conn := value.(*websocket.Conn)
+		conn.SetWriteDeadline(time.Now().Add(10 * time.Second))
+		if err := conn.WriteMessage(websocket.TextMessage, message); err != nil {
+			slog.Warn("ws client broadcast write error", "client", key, "err", err)
+		}
+		count++
+		return true
+	})
+	if count == 0 {
+		slog.Warn("ws client broadcast: no clients connected")
+	}
 }
 
 // SyncAgentNameCache fetches agent names from Orchestrator and populates name→ID map.

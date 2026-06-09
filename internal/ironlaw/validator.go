@@ -15,6 +15,7 @@ var gateExemptTaskTypes = map[string]bool{
 	"planning":   true,
 	"discussion": true,
 	"deployment": true,
+	"chat":       true, // OB chat:send → orchestrator HTTP fallback
 }
 
 func checkRule1ContextRequired(task map[string]interface{}) *RuleViolation {
