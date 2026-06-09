@@ -1,10 +1,12 @@
 package gateway
 
 import (
+	"bytes"
 	"context"
 	"crypto/hmac"
 	"crypto/sha256"
 	"encoding/hex"
+	"encoding/json"
 	"fmt"
 	"log/slog"
 	"net/http"
@@ -34,6 +36,15 @@ var (
 
 	// activeConnections tracks open WebSocket connections by agent ID.
 	activeConnections sync.Map // agentID -> []*websocket.Conn
+
+	// agentNameToID maps agent name → UUID for chat routing
+	agentNameToID sync.Map // string -> string
+
+	// clientConns tracks Cockpit client connections by stable client ID.
+	clientConns sync.Map // clientID -> *websocket.Conn
+
+	// clientIDByConn maps connection pointer to stable client ID for cleanup.
+	clientIDByConn sync.Map // *websocket.Conn -> clientID
 )
 
 // InitAuth reads auth configuration from environment variables.
@@ -155,6 +166,12 @@ func HandleAgentOutput(w http.ResponseWriter, r *http.Request, pool *pgxpool.Poo
 	connList = append(connList, conn)
 	activeConnections.Store(agentID, connList)
 
+	// Register name → UUID mapping for chat routing by name
+	if name := r.URL.Query().Get("name"); name != "" {
+		agentNameToID.Store(name, agentID)
+		slog.Info("ws name mapping stored", "name", name, "id", agentID)
+	}
+
 	slog.Info("ws connected", "agent", agentID, "total", len(connList))
 
 	// Read loop — keep connection alive and handle incoming messages
@@ -178,7 +195,44 @@ func HandleAgentOutput(w http.ResponseWriter, r *http.Request, pool *pgxpool.Poo
 				}
 				return
 			}
-			slog.Info("ws message", "agent", agentID, "msg", string(msg))
+
+			// Parse message — if it's a chat:reply, route to Cockpit client
+			var parsed map[string]interface{}
+			if json.Unmarshal(msg, &parsed) == nil {
+				msgType, _ := parsed["type"].(string)
+				if msgType == "chat:reply" {
+					replyTo, _ := parsed["reply_to"].(string)
+					if replyTo != "" {
+						if clientConn, ok := clientConns.Load(replyTo); ok {
+							c := clientConn.(*websocket.Conn)
+							// Send reply to Cockpit client, pass through subtype
+							replyMsg := map[string]interface{}{
+								"type":       "chat:reply",
+								"from_agent": agentID,
+								"content":    parsed["content"],
+							}
+							if st, ok := parsed["subtype"].(string); ok && st != "" {
+								replyMsg["subtype"] = st
+							}
+							replyJSON, _ := json.Marshal(replyMsg)
+							c.SetWriteDeadline(time.Now().Add(10 * time.Second))
+							if err := c.WriteMessage(websocket.TextMessage, replyJSON); err != nil {
+								slog.Warn("reply write error", "to", replyTo, "err", err)
+							}
+							slog.Info("chat reply routed", "from", agentID, "to", replyTo)
+						} else {
+							slog.Warn("chat:reply target client not found", "reply_to", replyTo)
+						}
+					}
+				} else if msgType == "agent:register" {
+					if name, ok := parsed["name"].(string); ok && name != "" {
+						agentNameToID.Store(name, agentID)
+						slog.Info("agent name registered", "name", name, "id", agentID)
+					}
+				} else {
+					slog.Debug("ws message", "agent", agentID, "type", msgType)
+				}
+			}
 		}
 	}()
 
@@ -195,17 +249,54 @@ func HandleAgentOutput(w http.ResponseWriter, r *http.Request, pool *pgxpool.Poo
 }
 
 // BroadcastToAgent sends a message to all WebSocket connections for an agent.
-func BroadcastToAgent(agentID string, message []byte) {
+// Returns true if delivered via WS, false if agent not connected.
+func BroadcastToAgent(agentID string, message []byte) bool {
 	conns, ok := activeConnections.Load(agentID)
 	if !ok {
-		return
+		return false
 	}
+	delivered := false
 	for _, c := range conns.([]*websocket.Conn) {
 		c.SetWriteDeadline(time.Now().Add(10 * time.Second))
 		if err := c.WriteMessage(websocket.TextMessage, message); err != nil {
 			slog.Warn("ws write error", "agent", agentID, "err", err)
+		} else {
+			delivered = true
 		}
 	}
+	return delivered
+}
+
+// httpForwardChat forwards a chat message to the orchestrator as a task
+// when the target agent is not WS-connected.
+func httpForwardChat(agentID string, content string, fromClient string) {
+	orchURL := "http://***REMOVED***:8000"
+	body, _ := json.Marshal(map[string]interface{}{
+		"title":            "Chat from OB",
+		"description":      content,
+		"task_type":        "chat",
+		"priority":         0,
+		"target_agent_id":  agentID,
+		"created_by":       "ob",
+		"max_attempts":     1,
+		"payload": map[string]interface{}{
+			"context": map[string]interface{}{
+				"goal": content,
+			},
+			"chat_meta": map[string]interface{}{
+				"from":    fromClient,
+				"type":    "chat:receive",
+			},
+		},
+	})
+	client := &http.Client{Timeout: 5 * time.Second}
+	resp, err := client.Post(orchURL+"/tasks", "application/json", bytes.NewReader(body))
+	if err != nil {
+		slog.Warn("http chat forward failed", "agent", agentID, "err", err)
+		return
+	}
+	defer resp.Body.Close()
+	slog.Info("chat forwarded via HTTP", "agent", agentID, "status", resp.StatusCode)
 }
 
 // DispatchTask notifies an agent about a new task via WebSocket.
@@ -248,6 +339,14 @@ func removeConnection(agentID string, conn *websocket.Conn) {
 	} else {
 		activeConnections.Store(agentID, list)
 	}
+
+	// Also clean up client routing maps
+	if clientID, ok := clientIDByConn.Load(conn); ok {
+		cid := clientID.(string)
+		clientConns.Delete(cid)
+		clientIDByConn.Delete(conn)
+	}
+
 	slog.Info("ws disconnected", "agent", agentID, "remaining", len(list))
 }
 
@@ -306,22 +405,25 @@ func HandleClientWS(w http.ResponseWriter, r *http.Request) {
 		return
 	}
 
-	clientID := "client-" + fmt.Sprintf("%p", conn)
-	conns, _ := activeConnections.LoadOrStore(clientID, []*websocket.Conn{})
-	connList := conns.([]*websocket.Conn)
-	connList = append(connList, conn)
-	activeConnections.Store(clientID, connList)
+	clientID := "cockpit-" + fmt.Sprintf("%x", time.Now().UnixNano()%1000000)
+	clientConns.Store(clientID, conn)
+	clientIDByConn.Store(conn, clientID)
 
 	slog.Info("client ws connected", "id", clientID)
 
-	// Send welcome message
-	conn.WriteMessage(websocket.TextMessage, []byte(`{"type":"server:welcome"}`))
+	// Send welcome message with client ID so Cockpit knows its identity
+	welcome, _ := json.Marshal(map[string]string{
+		"type":      "server:welcome",
+		"client_id": clientID,
+	})
+	conn.WriteMessage(websocket.TextMessage, welcome)
 
-	// Read loop — keep connection alive
+	// Read loop — parse messages and route to target agents
 	go func() {
 		defer func() {
 			conn.Close()
-			removeConnection(clientID, conn)
+			clientConns.Delete(clientID)
+			clientIDByConn.Delete(conn)
 			slog.Info("client ws disconnected", "id", clientID)
 		}()
 
@@ -332,12 +434,58 @@ func HandleClientWS(w http.ResponseWriter, r *http.Request) {
 		})
 
 		for {
-			_, _, err := conn.ReadMessage()
+			_, raw, err := conn.ReadMessage()
 			if err != nil {
 				if websocket.IsUnexpectedCloseError(err, websocket.CloseGoingAway, websocket.CloseNormalClosure) {
 					slog.Warn("client ws read error", "id", clientID, "err", err)
 				}
 				return
+			}
+
+			// Parse message and route to target agent
+			var msg map[string]interface{}
+			if json.Unmarshal(raw, &msg) != nil {
+				continue
+			}
+
+			msgType, _ := msg["type"].(string)
+			if msgType == "chat:send" {
+				toAgent, _ := msg["to_agent"].(string)
+				if toAgent == "" {
+					slog.Warn("chat:send missing to_agent", "client", clientID)
+					continue
+				}
+				// Resolve name → UUID if needed
+				if resolved, ok := agentNameToID.Load(toAgent); ok {
+					toAgent = resolved.(string)
+				} else {
+					// Try to resolve from Orchestrator in real time
+					if id := resolveAgentName(toAgent); id != "" {
+						agentNameToID.Store(toAgent, id)
+						toAgent = id
+					}
+				}
+				// Forward to target agent, including sender client ID
+				forward := map[string]interface{}{
+					"type":    "chat:receive",
+					"from":    clientID,
+					"content": msg["content"],
+				}
+				fwdJSON, _ := json.Marshal(forward)
+				if BroadcastToAgent(toAgent, fwdJSON) {
+					slog.Info("chat routed via WS", "from", clientID, "to", toAgent)
+				} else {
+					// Agent not WS-connected — fall back to orchestrator HTTP
+					content, _ := msg["content"].(string)
+					go httpForwardChat(toAgent, content, clientID)
+					slog.Info("chat routed via HTTP fallback", "from", clientID, "to", toAgent)
+				}
+			} else if msgType == "task:dispatch" {
+				toAgent, _ := msg["to_agent"].(string)
+				if toAgent != "" {
+					BroadcastToAgent(toAgent, raw)
+					slog.Info("task dispatched via WS", "from", clientID, "to", toAgent)
+				}
 			}
 		}
 	}()
@@ -366,4 +514,68 @@ func BroadcastToAllClients(message []byte) {
 		}
 		return true
 	})
+}
+
+// SyncAgentNameCache fetches agent names from Orchestrator and populates name→ID map.
+// SyncAgentNameCache fetches agent names from Orchestrator and populates name→ID map.
+
+// resolveAgentName queries Orchestrator API to resolve agent name → UUID in real time.
+func resolveAgentName(name string) string {
+	client := &http.Client{Timeout: 3 * time.Second}
+	resp, err := client.Get("http://***REMOVED***:8000/agents")
+	if err != nil {
+		return ""
+	}
+	defer resp.Body.Close()
+	var result struct {
+		Agents []struct {
+			ID   string `json:"id"`
+			Name string `json:"name"`
+		} `json:"agents"`
+	}
+	if json.NewDecoder(resp.Body).Decode(&result) != nil {
+		return ""
+	}
+	for _, a := range result.Agents {
+		if a.Name == name {
+			return a.ID
+		}
+	}
+	return ""
+}
+
+func SyncAgentNameCache(ctx context.Context, orchestratorURL string) {
+	tick := time.NewTicker(60 * time.Second)
+	defer tick.Stop()
+
+	client := &http.Client{Timeout: 5 * time.Second}
+	fetch := func() {
+		resp, err := client.Get(orchestratorURL + "/agents")
+		if err != nil {
+			return
+		}
+		defer resp.Body.Close()
+		var result struct {
+			Agents []struct {
+				ID   string `json:"id"`
+				Name string `json:"name"`
+			} `json:"agents"`
+		}
+		if json.NewDecoder(resp.Body).Decode(&result) != nil {
+			return
+		}
+		for _, a := range result.Agents {
+			agentNameToID.Store(a.Name, a.ID)
+		}
+	}
+
+	fetch() // initial load
+	for {
+		select {
+		case <-ctx.Done():
+			return
+		case <-tick.C:
+			fetch()
+		}
+	}
 }
