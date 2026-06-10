@@ -225,6 +225,56 @@ func main() {
 		writeJSON(w, http.StatusOK, map[string]string{"status": "ok"})
 	})
 
+	// Chat endpoint — real-time conversation relay (event-stream model, like lark event bus).
+	// Bypasses the Orchestrator task table entirely: a message in → routed straight to the
+	// target consumer's live WebSocket. target_agent_id set → push to that agent;
+	// empty (an agent's reply) → broadcast to all OB clients.
+	mux.HandleFunc("POST /chat", func(w http.ResponseWriter, r *http.Request) {
+		var req struct {
+			From          string `json:"from"`            // sender display name (user, or agent codename)
+			FromAgentID   string `json:"from_agent_id"`   // set by an agent when replying
+			TargetAgentID string `json:"target_agent_id"` // set by OB when addressing an agent
+			Text          string `json:"text"`
+			ConvID        string `json:"conv_id"` // optional conversation id for multi-session routing
+		}
+		if err := json.NewDecoder(r.Body).Decode(&req); err != nil {
+			writeJSON(w, http.StatusBadRequest, map[string]string{"error": "invalid body"})
+			return
+		}
+		if req.Text == "" {
+			writeJSON(w, http.StatusBadRequest, map[string]string{"error": "text is required"})
+			return
+		}
+
+		msg := map[string]interface{}{
+			"type":            "chat",
+			"from":            req.From,
+			"from_agent_id":   req.FromAgentID,
+			"target_agent_id": req.TargetAgentID,
+			"text":            req.Text,
+			"conv_id":         req.ConvID,
+			"ts":              time.Now().UTC().Format(time.RFC3339),
+		}
+		payload, _ := json.Marshal(msg)
+
+		if req.TargetAgentID != "" {
+			// OB → Agent: stream straight to the target agent's live connection.
+			appID := gateway.GetAgentAppID(req.TargetAgentID)
+			if appID != "" {
+				gateway.BroadcastToApp(appID, payload)
+				slog.Info("chat → agent (via app_id)", "agent", req.TargetAgentID, "app_id", appID)
+			} else {
+				gateway.BroadcastToAgent(req.TargetAgentID, payload)
+				slog.Info("chat → agent (legacy)", "agent", req.TargetAgentID)
+			}
+		} else {
+			// Agent → OB: broadcast the reply to all connected OB clients.
+			gateway.BroadcastToAllClients(payload)
+			slog.Info("chat → clients", "from_agent", req.FromAgentID)
+		}
+		writeJSON(w, http.StatusOK, map[string]string{"status": "sent"})
+	})
+
 	// Middleware chain: CORS → auth → recover → log → timeout
 	var handler http.Handler = mux
 	handler = gateway.AuthMiddleware(pool)(handler)
