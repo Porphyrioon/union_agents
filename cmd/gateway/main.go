@@ -232,7 +232,7 @@ func main() {
 	// Bypasses the Orchestrator task table entirely: a message in → routed straight to the
 	// target consumer's live WebSocket. target_agent_id set → push to that agent;
 	// empty (an agent's reply) → broadcast to all OB clients.
-	mux.HandleFunc("POST /chat", func(w http.ResponseWriter, r *http.Request) {
+	chatHandler := func(w http.ResponseWriter, r *http.Request) {
 		var req struct {
 			From          string `json:"from"`            // sender display name (user, or agent codename)
 			FromAgentID   string `json:"from_agent_id"`   // set by an agent when replying
@@ -276,7 +276,9 @@ func main() {
 			slog.Info("chat → clients", "from_agent", req.FromAgentID)
 		}
 		writeJSON(w, http.StatusOK, map[string]string{"status": "sent"})
-	})
+	}
+	mux.HandleFunc("POST /chat", chatHandler)
+	mux.HandleFunc("POST /api/gateway/chat", chatHandler) // alias for legacy clients
 
 	// Middleware chain: CORS → auth → recover → log → timeout
 	// WebSocket paths MUST bypass TimeoutHandler — http.TimeoutHandler wraps ResponseWriter
