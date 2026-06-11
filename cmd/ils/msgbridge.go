@@ -92,6 +92,7 @@ func pollOrchestratorResult(orchURL, token, taskID string, timeout time.Duration
 		respBody, _ := io.ReadAll(resp.Body)
 		resp.Body.Close()
 
+		logLen := len(respBody); if logLen > 200 { logLen = 200 }
 		var task map[string]interface{}
 		if json.Unmarshal(respBody, &task) != nil {
 			time.Sleep(pollInterval)
