@@ -237,6 +237,18 @@ func main() {
 		writeJSON(w, http.StatusOK, gateway.EventStatusSnapshot())
 	})
 
+	mux.HandleFunc("GET /events/replay", func(w http.ResponseWriter, r *http.Request) {
+		eventKey := r.URL.Query().Get("event_key")
+		sinceEventID := r.URL.Query().Get("since_event_id")
+		events := gateway.ReplayEventsSince(eventKey, sinceEventID)
+		writeJSON(w, http.StatusOK, map[string]interface{}{
+			"status":         "ok",
+			"event_key":      eventKey,
+			"since_event_id": sinceEventID,
+			"events":         events,
+		})
+	})
+
 	// Chat endpoint — real-time conversation relay (event-stream model, like lark event bus).
 	// Bypasses the Orchestrator task table entirely: a message in → routed straight to the
 	// target consumer's live WebSocket. target_agent_id set → push to that agent;
@@ -313,6 +325,7 @@ func main() {
 			delivery = gateway.BroadcastToAllClients(payload)
 			slog.Info("chat → clients", "from_agent", req.FromAgentID, "event_id", eventID, "delivered", delivery.DeliveredToConnections)
 		}
+		gateway.StoreEventForReplay(eventID, "chat", payload)
 		gateway.RecordEventDelivery(eventID, "chat", delivery.DeliveredToConnections)
 		writeJSON(w, http.StatusOK, map[string]interface{}{
 			"status":                   "accepted",
