@@ -86,7 +86,7 @@ func cmdEventConsume(args []string) {
 	}
 
 	if cfg.SinceEventID != "" {
-		fmt.Fprintf(os.Stderr, "[event] since_event_id=%s accepted (replay enabled in P4)\n", cfg.SinceEventID)
+		fmt.Fprintf(os.Stderr, "[event] since_event_id=%s accepted\n", cfg.SinceEventID)
 	}
 
 	if err := consumeGatewayEvents(cfg); err != nil {
@@ -122,6 +122,13 @@ func consumeGatewayEvents(cfg eventConsumerCfg) error {
 	fmt.Fprintf(os.Stderr, "[event] ready event_key=%s app_id=%s\n", cfg.EventKey, identity.AppID)
 
 	count := 0
+	if cfg.SinceEventID != "" {
+		replayed, err := replayGatewayEvents(conn, cfg)
+		if err != nil {
+			fmt.Fprintf(os.Stderr, "[event] replay_failed event_key=%s err=%v\n", cfg.EventKey, err)
+		}
+		count += replayed
+	}
 	for {
 		if cfg.MaxEvents > 0 && count >= cfg.MaxEvents {
 			reason = "limit"
@@ -194,6 +201,46 @@ func cmdEventStatus(args []string) {
 		return
 	}
 	fmt.Println(string(out))
+}
+
+func replayGatewayEvents(conn *websocket.Conn, cfg eventConsumerCfg) (int, error) {
+	replayURL := gatewayHTTPBase(cfg.GatewayURL) + "/events/replay?event_key=" + url.QueryEscape(cfg.EventKey) + "&since_event_id=" + url.QueryEscape(cfg.SinceEventID)
+	resp, err := http.Get(replayURL)
+	if err != nil {
+		return 0, err
+	}
+	defer resp.Body.Close()
+	if resp.StatusCode >= 300 {
+		out, _ := io.ReadAll(resp.Body)
+		return 0, fmt.Errorf("replay returned HTTP %d: %s", resp.StatusCode, strings.TrimSpace(string(out)))
+	}
+
+	var result struct {
+		Events []map[string]interface{} `json:"events"`
+	}
+	if err := json.NewDecoder(resp.Body).Decode(&result); err != nil {
+		return 0, err
+	}
+
+	count := 0
+	for _, evt := range result.Events {
+		if !isMatchingChatEvent(evt, cfg.AgentID) {
+			continue
+		}
+		out, _ := json.Marshal(evt)
+		fmt.Println(string(out))
+		if err := ackGatewayEvent(conn, cfg.EventKey, evt); err != nil {
+			fmt.Fprintf(os.Stderr, "[event] ack_failed event_key=%s err=%v\n", cfg.EventKey, err)
+		}
+		count++
+		if cfg.MaxEvents > 0 && count >= cfg.MaxEvents {
+			break
+		}
+	}
+	if count > 0 {
+		fmt.Fprintf(os.Stderr, "[event] replayed event_key=%s count=%d since_event_id=%s\n", cfg.EventKey, count, cfg.SinceEventID)
+	}
+	return count, nil
 }
 
 func registerEventClient(cfg eventConsumerCfg) (eventClientIdentity, error) {

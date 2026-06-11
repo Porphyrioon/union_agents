@@ -60,6 +60,13 @@ type EventKeyStatus struct {
 	Pending     int    `json:"pending"`
 }
 
+type bufferedEvent struct {
+	EventID  string
+	EventKey string
+	Payload  json.RawMessage
+	StoredAt time.Time
+}
+
 var (
 	upgrader = websocket.Upgrader{
 		ReadBufferSize:  1024,
@@ -96,6 +103,12 @@ var (
 
 	eventMu       sync.Mutex
 	eventDelivery = map[string]*eventDeliveryRecord{}
+	eventBuffer   []bufferedEvent
+)
+
+const (
+	maxBufferedEvents = 100
+	eventBufferTTL    = 5 * time.Minute
 )
 
 func connMutex(c *websocket.Conn) *sync.Mutex {
@@ -248,7 +261,7 @@ func AuthMiddleware(pool *pgxpool.Pool) func(http.Handler) http.Handler {
 
 			path := r.URL.Path
 			// Allow internal broadcast and health checks without token
-			if path == "/auth/login" || path == "/health" || path == "/broadcast" || path == "/chat" || path == "/events/status" || path == "/register/client" || r.Method == "OPTIONS" {
+			if path == "/auth/login" || path == "/health" || path == "/broadcast" || path == "/chat" || path == "/events/status" || path == "/events/replay" || path == "/register/client" || r.Method == "OPTIONS" {
 				next.ServeHTTP(w, r)
 				return
 			}
@@ -697,6 +710,79 @@ func RecordEventDelivery(eventID, eventKey string, delivered int) {
 	rec.EventKey = eventKey
 	rec.Delivered = delivered
 	rec.Pending = delivered - rec.Acked - rec.Nacked
+	if rec.Pending < 0 {
+		rec.Pending = 0
+	}
+	rec.LastUpdated = time.Now().UTC()
+}
+
+func StoreEventForReplay(eventID, eventKey string, payload []byte) {
+	if eventID == "" || len(payload) == 0 {
+		return
+	}
+	eventMu.Lock()
+	defer eventMu.Unlock()
+	pruneEventBufferLocked(time.Now().UTC())
+	eventBuffer = append(eventBuffer, bufferedEvent{
+		EventID:  eventID,
+		EventKey: eventKey,
+		Payload:  append([]byte(nil), payload...),
+		StoredAt: time.Now().UTC(),
+	})
+	if len(eventBuffer) > maxBufferedEvents {
+		eventBuffer = eventBuffer[len(eventBuffer)-maxBufferedEvents:]
+	}
+}
+
+func ReplayEventsSince(eventKey, sinceEventID string) []json.RawMessage {
+	eventMu.Lock()
+	defer eventMu.Unlock()
+	pruneEventBufferLocked(time.Now().UTC())
+
+	start := 0
+	if sinceEventID != "" {
+		for i, evt := range eventBuffer {
+			if evt.EventID == sinceEventID {
+				start = i + 1
+				break
+			}
+		}
+	}
+
+	events := make([]json.RawMessage, 0)
+	for _, evt := range eventBuffer[start:] {
+		if eventKey != "" && evt.EventKey != eventKey {
+			continue
+		}
+		events = append(events, append([]byte(nil), evt.Payload...))
+		recordReplayDeliveryLocked(evt.EventID, evt.EventKey)
+	}
+	return events
+}
+
+func pruneEventBufferLocked(now time.Time) {
+	cutoff := now.Add(-eventBufferTTL)
+	keep := eventBuffer[:0]
+	for _, evt := range eventBuffer {
+		if evt.StoredAt.After(cutoff) {
+			keep = append(keep, evt)
+		}
+	}
+	eventBuffer = keep
+}
+
+func recordReplayDeliveryLocked(eventID, eventKey string) {
+	rec := eventDelivery[eventID]
+	if rec == nil {
+		rec = &eventDeliveryRecord{
+			EventID:   eventID,
+			EventKey:  eventKey,
+			Consumers: map[string]string{},
+		}
+		eventDelivery[eventID] = rec
+	}
+	rec.Delivered++
+	rec.Pending = rec.Delivered - rec.Acked - rec.Nacked
 	if rec.Pending < 0 {
 		rec.Pending = 0
 	}
