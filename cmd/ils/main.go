@@ -4,6 +4,7 @@ import (
 	"encoding/json"
 	"fmt"
 	"os"
+	"path/filepath"
 	"strings"
 
 	"github.com/konspace/unionagents-go/internal/ironlaw"
@@ -18,12 +19,16 @@ func main() {
 	switch os.Args[1] {
 	case "daemon":
 		daemonRun()
+	case "start":
+		daemonRun()
 	case "bridge":
 		ilsBridgeRun()
 	case "check":
 		cmdCheck()
 	case "embed":
 		cmdEmbed()
+	case "update":
+		cmdUpdate()
 	case "version":
 		cmdVersion()
 	case "help":
@@ -36,14 +41,17 @@ func main() {
 }
 
 func printUsage() {
-	fmt.Println(`ILS — UnionAgents Iron Law System v` + ironlaw.Version + `
+	bin := filepath.Base(os.Args[0])
+	fmt.Printf(`%s — UnionAgents Iron Law System v`+ironlaw.Version+`
 
 用法:
-  ils daemon                   启动持久 worker 守护进程（HTTP轮询 + Gateway WSS）
-  ils bridge                   启动 Cockpit HTTP 桥（补全 ILS 字段 → 编排器）
-  ils check <task.json>        验证任务是否符合铁律
-  ils embed                    输出 AGENTS.md 内容（嵌入系统提示）
-  ils version                  输出版本号
+  %[1]s daemon                   启动持久 worker 守护进程（Gateway WSS 事件驱动）
+  %[1]s bridge                   启动 Cockpit HTTP 桥（补全 ILS 字段 → 编排器）
+  %[1]s start                    启动 daemon（alias）
+  %[1]s check <task.json>        验证任务是否符合铁律
+  %[1]s embed                    输出 AGENTS.md 内容（嵌入系统提示）
+  %[1]s update                   自更新：git pull → 编译 → 重启守护进程
+  %[1]s version                  输出版本号
 
 daemon 环境变量:
   ORCHESTRATOR_URL  编排器地址（默认 http://111.228.42.18:8000）
@@ -53,10 +61,12 @@ daemon 环境变量:
   AGENT_NAME        Agent 显示名（默认 hostname-ils）
 
 示例:
-  GATEWAY_PASSWORD=xxx ils daemon
-  echo '{"title":"修复登录","task_type":"coding"}' | ils check -
-  ils check task.json
-  ils embed >> ~/.claude/CLAUDE.md`)
+  GATEWAY_PASSWORD=*** %[1]s daemon
+  echo '{"title":"修复登录","task_type":"coding"}' | %[1]s check -
+  %[1]s check task.json
+  %[1]s embed >> ~/.claude/CLAUDE.md
+  %[1]s update
+`, bin)
 }
 
 func cmdVersion() {
