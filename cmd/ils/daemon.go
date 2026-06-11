@@ -415,15 +415,11 @@ func handleChatEvent(evt map[string]interface{}, cfg daemonCfg) {
 
 	fmt.Printf("\n[chat] %s → me\n  text: %s\n", from, text)
 
-	// Log to Orchestrator for audit (fire-and-forget, no dispatch).
-	taskID := "?"
-	if id, err := createOrchestratorTask(cfg.OrchestratorURL, cfg.Token, text, from, cfg.AgentID); err == nil {
-		taskID = id[:8]
-	}
-	fmt.Printf("[chat] logged as task %s\n", taskID)
-
-	// Reply immediately — real LLM integration TBD.
-	reply := fmt.Sprintf("[%s] recv: %s\n\ntask=%s | daemon direct-mode, LLM reply TBD.", cfg.AgentName, text, taskID)
+	// Reply directly via Gateway — no Orchestrator task needed.
+	// Creating an Orchestrator task with target_agent_id set would cause the Orchestrator
+	// to dispatch it back to this daemon, which would run the chat text as a shell command
+	// and trigger the circuit breaker.
+	reply := fmt.Sprintf("[%s] recv: %s\n\ndaemon direct-mode — LLM reply TBD.", cfg.AgentName, text)
 	sendGatewayChatReply(cfg, from, convID, reply)
 }
 
