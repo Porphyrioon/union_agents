@@ -2,11 +2,14 @@ package main
 
 import (
 	"context"
+	"crypto/rand"
+	"encoding/hex"
 	"encoding/json"
 	"log/slog"
 	"net/http"
 	"os"
 	"os/signal"
+	"strconv"
 	"strings"
 	"syscall"
 	"time"
@@ -251,33 +254,76 @@ func main() {
 			return
 		}
 
+		now := time.Now().UTC()
+		eventID := newPrefixedID("evt")
+		messageID := newPrefixedID("msg")
+		convID := req.ConvID
+		if convID == "" {
+			convID = newPrefixedID("conv")
+		}
+
 		msg := map[string]interface{}{
 			"type":            "chat",
+			"event_id":        eventID,
+			"event_type":      "chat.message",
+			"message_id":      messageID,
+			"conversation_id": convID,
 			"from":            req.From,
 			"from_agent_id":   req.FromAgentID,
 			"target_agent_id": req.TargetAgentID,
 			"text":            req.Text,
-			"conv_id":         req.ConvID,
-			"ts":              time.Now().UTC().Format(time.RFC3339),
+			"conv_id":         convID,
+			"ts":              now.Format(time.RFC3339),
+			"source": map[string]interface{}{
+				"kind":     chatSourceKind(req.FromAgentID),
+				"agent_id": req.FromAgentID,
+				"name":     req.From,
+			},
+			"target": map[string]interface{}{
+				"kind":     chatTargetKind(req.TargetAgentID),
+				"agent_id": req.TargetAgentID,
+			},
+			"delivery": map[string]interface{}{
+				"requires_ack": false,
+				"attempt":      1,
+			},
 		}
 		payload, _ := json.Marshal(msg)
 
+		var delivery gateway.DeliveryResult
+		route := "gateway.ws.clients"
 		if req.TargetAgentID != "" {
 			// OB → Agent: stream straight to the target agent's live connection.
 			appID := gateway.GetAgentAppID(req.TargetAgentID)
 			if appID != "" {
-				gateway.BroadcastToApp(appID, payload)
-				slog.Info("chat → agent (via app_id)", "agent", req.TargetAgentID, "app_id", appID)
+				delivery = gateway.BroadcastToApp(appID, payload)
+				route = "gateway.ws.agent_app"
+				slog.Info("chat → agent (via app_id)", "agent", req.TargetAgentID, "app_id", appID, "event_id", eventID, "delivered", delivery.DeliveredToConnections)
 			} else {
-				gateway.BroadcastToAgent(req.TargetAgentID, payload)
-				slog.Info("chat → agent (legacy)", "agent", req.TargetAgentID)
+				delivery = gateway.BroadcastToAgent(req.TargetAgentID, payload)
+				route = "gateway.ws.agent_legacy"
+				slog.Info("chat → agent (legacy)", "agent", req.TargetAgentID, "event_id", eventID, "delivered", delivery.DeliveredToConnections)
 			}
 		} else {
 			// Agent → OB: broadcast the reply to all connected OB clients.
-			gateway.BroadcastToAllClients(payload)
-			slog.Info("chat → clients", "from_agent", req.FromAgentID)
+			delivery = gateway.BroadcastToAllClients(payload)
+			slog.Info("chat → clients", "from_agent", req.FromAgentID, "event_id", eventID, "delivered", delivery.DeliveredToConnections)
 		}
-		writeJSON(w, http.StatusOK, map[string]string{"status": "sent"})
+		writeJSON(w, http.StatusOK, map[string]interface{}{
+			"status":                   "accepted",
+			"accepted":                 true,
+			"event_id":                 eventID,
+			"event_type":               "chat.message",
+			"message_id":               messageID,
+			"conversation_id":          convID,
+			"conv_id":                  convID,
+			"target_connected":         delivery.TargetConnected,
+			"connection_count":         delivery.ConnectionCount,
+			"delivered_to_connections": delivery.DeliveredToConnections,
+			"failed_writes":            delivery.FailedWrites,
+			"ack_required":             false,
+			"route":                    route,
+		})
 	}
 	mux.HandleFunc("POST /chat", chatHandler)
 	mux.HandleFunc("POST /api/gateway/chat", chatHandler) // alias for legacy clients
@@ -339,6 +385,28 @@ func writeJSON(w http.ResponseWriter, status int, data interface{}) {
 	if err := json.NewEncoder(w).Encode(data); err != nil {
 		slog.Warn("writeJSON encode", "err", err)
 	}
+}
+
+func newPrefixedID(prefix string) string {
+	var b [12]byte
+	if _, err := rand.Read(b[:]); err != nil {
+		return prefix + "_" + strconv.FormatInt(time.Now().UnixNano(), 36)
+	}
+	return prefix + "_" + hex.EncodeToString(b[:])
+}
+
+func chatSourceKind(fromAgentID string) string {
+	if fromAgentID != "" {
+		return "ils_daemon"
+	}
+	return "ob"
+}
+
+func chatTargetKind(targetAgentID string) string {
+	if targetAgentID != "" {
+		return "ils_daemon"
+	}
+	return "ob"
 }
 
 // corsMiddleware adds permissive CORS headers (replaces chi/cors).

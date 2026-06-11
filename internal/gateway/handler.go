@@ -30,6 +30,15 @@ type AppIdentity struct {
 	ExpiresAt    time.Time
 }
 
+// DeliveryResult reports what the Gateway actually attempted on live WS connections.
+type DeliveryResult struct {
+	Target                 string `json:"target,omitempty"`
+	TargetConnected        bool   `json:"target_connected"`
+	ConnectionCount        int    `json:"connection_count"`
+	DeliveredToConnections int    `json:"delivered_to_connections"`
+	FailedWrites           int    `json:"failed_writes"`
+}
+
 var (
 	upgrader = websocket.Upgrader{
 		ReadBufferSize:  1024,
@@ -293,16 +302,24 @@ func HandleAgentOutput(w http.ResponseWriter, r *http.Request, pool *pgxpool.Poo
 }
 
 // BroadcastToAgent sends a message to all WebSocket connections for an agent.
-func BroadcastToAgent(agentID string, message []byte) {
+func BroadcastToAgent(agentID string, message []byte) DeliveryResult {
+	result := DeliveryResult{Target: agentID}
 	conns, ok := activeConnections.Load(agentID)
 	if !ok {
-		return
+		return result
 	}
-	for _, c := range conns.([]*websocket.Conn) {
+	list := conns.([]*websocket.Conn)
+	result.ConnectionCount = len(list)
+	result.TargetConnected = result.ConnectionCount > 0
+	for _, c := range list {
 		if err := safeWrite(c, websocket.TextMessage, message); err != nil {
+			result.FailedWrites++
 			slog.Warn("ws write error", "agent", agentID, "err", err)
+			continue
 		}
+		result.DeliveredToConnections++
 	}
+	return result
 }
 
 // DispatchTask notifies an agent about a new task via WebSocket.
@@ -580,7 +597,8 @@ func HandleClientWS(w http.ResponseWriter, r *http.Request, appID string) {
 
 // BroadcastToAllClients sends a message to all connected OB clients (not agents).
 // Only broadcasts to keys starting with "cli_" (client app_ids).
-func BroadcastToAllClients(message []byte) {
+func BroadcastToAllClients(message []byte) DeliveryResult {
+	result := DeliveryResult{Target: "ob_clients"}
 	activeConnections.Range(func(key, value interface{}) bool {
 		keyStr := key.(string)
 		// Only broadcast to client connections (app_id starts with "cli_" or legacy "client-")
@@ -588,13 +606,19 @@ func BroadcastToAllClients(message []byte) {
 			return true // Skip agent connections
 		}
 		conns := value.([]*websocket.Conn)
+		result.ConnectionCount += len(conns)
 		for _, c := range conns {
 			if err := safeWrite(c, websocket.TextMessage, message); err != nil {
+				result.FailedWrites++
 				slog.Debug("ws broadcast write error", "err", err)
+				continue
 			}
+			result.DeliveredToConnections++
 		}
 		return true
 	})
+	result.TargetConnected = result.ConnectionCount > 0
+	return result
 }
 
 // GetAgentAppID retrieves the app_id for a given agent_id
@@ -607,15 +631,23 @@ func GetAgentAppID(agentID string) string {
 }
 
 // BroadcastToApp sends a message to all WebSocket connections for a given app_id
-func BroadcastToApp(appID string, message []byte) {
+func BroadcastToApp(appID string, message []byte) DeliveryResult {
+	result := DeliveryResult{Target: appID}
 	conns, ok := activeConnections.Load(appID)
 	if !ok {
 		slog.Warn("ws broadcast target not connected", "app_id", appID)
-		return
+		return result
 	}
-	for _, c := range conns.([]*websocket.Conn) {
+	list := conns.([]*websocket.Conn)
+	result.ConnectionCount = len(list)
+	result.TargetConnected = result.ConnectionCount > 0
+	for _, c := range list {
 		if err := safeWrite(c, websocket.TextMessage, message); err != nil {
+			result.FailedWrites++
 			slog.Warn("ws write error", "app_id", appID, "err", err)
+			continue
 		}
+		result.DeliveredToConnections++
 	}
+	return result
 }
