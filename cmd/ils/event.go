@@ -1,0 +1,221 @@
+package main
+
+import (
+	"bytes"
+	"context"
+	"crypto/tls"
+	"encoding/json"
+	"flag"
+	"fmt"
+	"net"
+	"net/http"
+	"net/url"
+	"os"
+	"os/signal"
+	"strings"
+	"syscall"
+	"time"
+
+	"github.com/gorilla/websocket"
+)
+
+type eventConsumerCfg struct {
+	GatewayURL   string
+	EventKey     string
+	AgentID      string
+	MaxEvents    int
+	Timeout      time.Duration
+	SinceEventID string
+}
+
+type eventClientIdentity struct {
+	AppID string
+	Token string
+}
+
+func cmdEvent(args []string) {
+	if len(args) < 1 {
+		printEventUsage()
+		os.Exit(1)
+	}
+	switch args[0] {
+	case "consume":
+		cmdEventConsume(args[1:])
+	default:
+		fmt.Fprintf(os.Stderr, "未知 event 子命令: %s\n", args[0])
+		printEventUsage()
+		os.Exit(1)
+	}
+}
+
+func printEventUsage() {
+	bin := os.Args[0]
+	fmt.Fprintf(os.Stderr, `用法:
+  %s event consume chat [--agent-id <id>] [--max-events N] [--timeout 30s] [--since-event-id evt_...]
+
+说明:
+  stderr 输出就绪标记；stdout 每行输出一个 chat JSON 事件。
+`, bin)
+}
+
+func cmdEventConsume(args []string) {
+	if len(args) < 1 {
+		printEventUsage()
+		os.Exit(1)
+	}
+	eventKey := args[0]
+	if eventKey != "chat" {
+		fmt.Fprintf(os.Stderr, "unsupported event key: %s\n", eventKey)
+		os.Exit(2)
+	}
+
+	fs := flag.NewFlagSet("event consume chat", flag.ExitOnError)
+	cfg := eventConsumerCfg{EventKey: eventKey}
+	fs.StringVar(&cfg.GatewayURL, "gateway-url", envOr("GATEWAY_URL", "ws://111.228.42.18:8001"), "UAS Gateway websocket base URL")
+	fs.StringVar(&cfg.AgentID, "agent-id", os.Getenv("AGENT_ID"), "only print chat events for this agent id")
+	fs.IntVar(&cfg.MaxEvents, "max-events", 0, "exit after N matching events; 0 means unlimited")
+	fs.DurationVar(&cfg.Timeout, "timeout", 0, "exit after duration; 0 means unlimited")
+	fs.StringVar(&cfg.SinceEventID, "since-event-id", "", "reserved for P4 replay; currently parsed but not replayed")
+	if err := fs.Parse(args[1:]); err != nil {
+		fmt.Fprintf(os.Stderr, "parse flags: %v\n", err)
+		os.Exit(2)
+	}
+
+	if cfg.SinceEventID != "" {
+		fmt.Fprintf(os.Stderr, "[event] since_event_id=%s accepted (replay enabled in P4)\n", cfg.SinceEventID)
+	}
+
+	if err := consumeGatewayEvents(cfg); err != nil {
+		fmt.Fprintf(os.Stderr, "[event] error event_key=%s err=%v\n", cfg.EventKey, err)
+		os.Exit(1)
+	}
+}
+
+func consumeGatewayEvents(cfg eventConsumerCfg) error {
+	identity, err := registerEventClient(cfg)
+	if err != nil {
+		return err
+	}
+
+	ctx, stop := signal.NotifyContext(context.Background(), syscall.SIGINT, syscall.SIGTERM)
+	defer stop()
+	reason := "signal"
+	if cfg.Timeout > 0 {
+		var cancel context.CancelFunc
+		ctx, cancel = context.WithTimeout(ctx, cfg.Timeout)
+		defer cancel()
+		reason = "timeout"
+	}
+
+	wsURL := gatewayWSURL(cfg.GatewayURL, identity)
+	dialer := websocket.Dialer{TLSClientConfig: &tls.Config{InsecureSkipVerify: true}}
+	conn, _, err := dialer.DialContext(ctx, wsURL, nil)
+	if err != nil {
+		return err
+	}
+	defer conn.Close()
+
+	fmt.Fprintf(os.Stderr, "[event] ready event_key=%s app_id=%s\n", cfg.EventKey, identity.AppID)
+
+	count := 0
+	for {
+		if cfg.MaxEvents > 0 && count >= cfg.MaxEvents {
+			reason = "limit"
+			break
+		}
+		select {
+		case <-ctx.Done():
+			break
+		default:
+		}
+		if ctx.Err() != nil {
+			break
+		}
+
+		conn.SetReadDeadline(time.Now().Add(1 * time.Second))
+		_, raw, err := conn.ReadMessage()
+		if err != nil {
+			if ne, ok := err.(net.Error); ok && ne.Timeout() {
+				continue
+			}
+			return err
+		}
+
+		var evt map[string]interface{}
+		if err := json.Unmarshal(raw, &evt); err != nil {
+			continue
+		}
+		if !isMatchingChatEvent(evt, cfg.AgentID) {
+			continue
+		}
+		out, _ := json.Marshal(evt)
+		fmt.Println(string(out))
+		count++
+	}
+
+	fmt.Fprintf(os.Stderr, "[event] exited event_key=%s received=%d reason=%s\n", cfg.EventKey, count, reason)
+	return nil
+}
+
+func registerEventClient(cfg eventConsumerCfg) (eventClientIdentity, error) {
+	body, _ := json.Marshal(map[string]interface{}{
+		"type":    "client",
+		"name":    "ils-event-consumer",
+		"version": "0.1",
+	})
+	req, err := http.NewRequest("POST", gatewayHTTPBase(cfg.GatewayURL)+"/register/client", bytes.NewReader(body))
+	if err != nil {
+		return eventClientIdentity{}, err
+	}
+	req.Header.Set("Content-Type", "application/json")
+	client := &http.Client{Timeout: 10 * time.Second}
+	resp, err := client.Do(req)
+	if err != nil {
+		return eventClientIdentity{}, err
+	}
+	defer resp.Body.Close()
+	if resp.StatusCode >= 300 {
+		return eventClientIdentity{}, fmt.Errorf("register/client returned HTTP %d", resp.StatusCode)
+	}
+
+	var result map[string]interface{}
+	if err := json.NewDecoder(resp.Body).Decode(&result); err != nil {
+		return eventClientIdentity{}, err
+	}
+	appID, _ := result["app_id"].(string)
+	token, _ := result["token"].(string)
+	if appID == "" || token == "" {
+		return eventClientIdentity{}, fmt.Errorf("register/client returned no app_id/token: %v", result)
+	}
+	return eventClientIdentity{AppID: appID, Token: token}, nil
+}
+
+func gatewayHTTPBase(gatewayURL string) string {
+	base := strings.Replace(gatewayURL, "ws://", "http://", 1)
+	base = strings.Replace(base, "wss://", "https://", 1)
+	if idx := strings.Index(base, "/ws"); idx > 0 {
+		base = base[:idx]
+	}
+	return strings.TrimRight(base, "/")
+}
+
+func gatewayWSURL(gatewayURL string, identity eventClientIdentity) string {
+	base := strings.TrimRight(gatewayURL, "/")
+	if !strings.HasSuffix(base, "/ws") {
+		base += "/ws"
+	}
+	return base + "?app_id=" + url.QueryEscape(identity.AppID) + "&token=" + url.QueryEscape(identity.Token)
+}
+
+func isMatchingChatEvent(evt map[string]interface{}, agentID string) bool {
+	t, _ := evt["type"].(string)
+	if t != "chat" {
+		return false
+	}
+	if agentID == "" {
+		return true
+	}
+	fromAgentID, _ := evt["from_agent_id"].(string)
+	targetAgentID, _ := evt["target_agent_id"].(string)
+	return fromAgentID == agentID || targetAgentID == agentID
+}
