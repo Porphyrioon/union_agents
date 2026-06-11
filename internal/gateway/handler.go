@@ -1,23 +1,33 @@
 package gateway
 
 import (
-	"bytes"
 	"context"
 	"crypto/hmac"
 	"crypto/sha256"
 	"encoding/hex"
-	"encoding/json"
 	"fmt"
 	"log/slog"
 	"net/http"
 	"os"
 	"strconv"
+	"strings"
 	"sync"
 	"time"
 
 	"github.com/gorilla/websocket"
 	"github.com/jackc/pgx/v5/pgxpool"
 )
+
+// AppIdentity represents a registered client or agent identity
+type AppIdentity struct {
+	AppID      string    // unique app identifier (cli_xxxx or agent_xxxx)
+	Secret     string    // signing secret for JWT generation
+	Type       string    // "client" or "agent"
+	AgentID    string    // if type == "agent", the UUID of the agent
+	Name       string    // display name
+	RegisteredAt time.Time
+	ExpiresAt  time.Time
+}
 
 var (
 	upgrader = websocket.Upgrader{
@@ -34,17 +44,14 @@ var (
 	authPassword string
 	authSecret   string
 
-	// activeConnections tracks open WebSocket connections by agent ID.
-	activeConnections sync.Map // agentID -> []*websocket.Conn
+	// Identity registry: app_id → AppIdentity
+	identityDB = &sync.Map{}
 
-	// agentNameToID maps agent name → UUID for chat routing
-	agentNameToID sync.Map // string -> string
+	// WebSocket registry: app_id → []*websocket.Conn
+	activeConnections = &sync.Map{}
 
-	// clientConns tracks Cockpit client connections by stable client ID.
-	clientConns sync.Map // clientID -> *websocket.Conn
-
-	// clientIDByConn maps connection pointer to stable client ID for cleanup.
-	clientIDByConn sync.Map // *websocket.Conn -> clientID
+	// Agent routing: agent_id → app_id
+	agentIDToAppID = &sync.Map{}
 )
 
 // InitAuth reads auth configuration from environment variables.
@@ -128,7 +135,7 @@ func AuthMiddleware(pool *pgxpool.Pool) func(http.Handler) http.Handler {
 
 			path := r.URL.Path
 			// Allow internal broadcast and health checks without token
-			if path == "/auth/login" || path == "/health" || path == "/broadcast" || r.Method == "OPTIONS" {
+			if path == "/auth/login" || path == "/health" || path == "/broadcast" || path == "/chat" || r.Method == "OPTIONS" {
 				next.ServeHTTP(w, r)
 				return
 			}
@@ -166,12 +173,6 @@ func HandleAgentOutput(w http.ResponseWriter, r *http.Request, pool *pgxpool.Poo
 	connList = append(connList, conn)
 	activeConnections.Store(agentID, connList)
 
-	// Register name → UUID mapping for chat routing by name
-	if name := r.URL.Query().Get("name"); name != "" {
-		agentNameToID.Store(name, agentID)
-		slog.Info("ws name mapping stored", "name", name, "id", agentID)
-	}
-
 	slog.Info("ws connected", "agent", agentID, "total", len(connList))
 
 	// Read loop — keep connection alive and handle incoming messages
@@ -195,44 +196,7 @@ func HandleAgentOutput(w http.ResponseWriter, r *http.Request, pool *pgxpool.Poo
 				}
 				return
 			}
-
-			// Parse message — if it's a chat:reply, route to Cockpit client
-			var parsed map[string]interface{}
-			if json.Unmarshal(msg, &parsed) == nil {
-				msgType, _ := parsed["type"].(string)
-				if msgType == "chat:reply" {
-					replyTo, _ := parsed["reply_to"].(string)
-					if replyTo != "" {
-						if clientConn, ok := clientConns.Load(replyTo); ok {
-							c := clientConn.(*websocket.Conn)
-							// Send reply to Cockpit client, pass through subtype
-							replyMsg := map[string]interface{}{
-								"type":       "chat:reply",
-								"from_agent": agentID,
-								"content":    parsed["content"],
-							}
-							if st, ok := parsed["subtype"].(string); ok && st != "" {
-								replyMsg["subtype"] = st
-							}
-							replyJSON, _ := json.Marshal(replyMsg)
-							c.SetWriteDeadline(time.Now().Add(10 * time.Second))
-							if err := c.WriteMessage(websocket.TextMessage, replyJSON); err != nil {
-								slog.Warn("reply write error", "to", replyTo, "err", err)
-							}
-							slog.Info("chat reply routed", "from", agentID, "to", replyTo)
-						} else {
-							slog.Warn("chat:reply target client not found", "reply_to", replyTo)
-						}
-					}
-				} else if msgType == "agent:register" {
-					if name, ok := parsed["name"].(string); ok && name != "" {
-						agentNameToID.Store(name, agentID)
-						slog.Info("agent name registered", "name", name, "id", agentID)
-					}
-				} else {
-					slog.Debug("ws message", "agent", agentID, "type", msgType)
-				}
-			}
+			slog.Info("ws message", "agent", agentID, "msg", string(msg))
 		}
 	}()
 
@@ -249,54 +213,17 @@ func HandleAgentOutput(w http.ResponseWriter, r *http.Request, pool *pgxpool.Poo
 }
 
 // BroadcastToAgent sends a message to all WebSocket connections for an agent.
-// Returns true if delivered via WS, false if agent not connected.
-func BroadcastToAgent(agentID string, message []byte) bool {
+func BroadcastToAgent(agentID string, message []byte) {
 	conns, ok := activeConnections.Load(agentID)
 	if !ok {
-		return false
+		return
 	}
-	delivered := false
 	for _, c := range conns.([]*websocket.Conn) {
 		c.SetWriteDeadline(time.Now().Add(10 * time.Second))
 		if err := c.WriteMessage(websocket.TextMessage, message); err != nil {
 			slog.Warn("ws write error", "agent", agentID, "err", err)
-		} else {
-			delivered = true
 		}
 	}
-	return delivered
-}
-
-// httpForwardChat forwards a chat message to the orchestrator as a task
-// when the target agent is not WS-connected.
-func httpForwardChat(agentID string, content string, fromClient string) {
-	orchURL := "http://127.0.0.1:8000"
-	body, _ := json.Marshal(map[string]interface{}{
-		"title":            "Chat from OB",
-		"description":      content,
-		"task_type":        "chat",
-		"priority":         0,
-		"target_agent_id":  agentID,
-		"created_by":       "ob",
-		"max_attempts":     1,
-		"payload": map[string]interface{}{
-			"context": map[string]interface{}{
-				"goal": content,
-			},
-			"chat_meta": map[string]interface{}{
-				"from":    fromClient,
-				"type":    "chat:receive",
-			},
-		},
-	})
-	client := &http.Client{Timeout: 5 * time.Second}
-	resp, err := client.Post(orchURL+"/tasks", "application/json", bytes.NewReader(body))
-	if err != nil {
-		slog.Warn("http chat forward failed", "agent", agentID, "err", err)
-		return
-	}
-	defer resp.Body.Close()
-	slog.Info("chat forwarded via HTTP", "agent", agentID, "status", resp.StatusCode)
 }
 
 // DispatchTask notifies an agent about a new task via WebSocket.
@@ -322,32 +249,86 @@ func DispatchTask(agentID string, taskData map[string]interface{}) error {
 	return nil
 }
 
-func removeConnection(agentID string, conn *websocket.Conn) {
-	conns, ok := activeConnections.Load(agentID)
+func removeConnection(id string, conn *websocket.Conn) {
+	conns, ok := activeConnections.Load(id)
 	if !ok {
 		return
 	}
 	list := conns.([]*websocket.Conn)
-	for i, c := range list {
-		if c == conn {
-			list = append(list[:i], list[i+1:]...)
-			break
+	newList := make([]*websocket.Conn, 0, len(list)-1)
+	for _, c := range list {
+		if c != conn {
+			newList = append(newList, c)
 		}
 	}
-	if len(list) == 0 {
-		activeConnections.Delete(agentID)
+	if len(newList) == 0 {
+		activeConnections.Delete(id)
+		slog.Info("ws disconnected", "id", id, "remaining", 0)
 	} else {
-		activeConnections.Store(agentID, list)
+		activeConnections.Store(id, newList)
+		slog.Info("ws disconnected", "id", id, "remaining", len(newList))
+	}
+}
+
+// ── Identity registration ──────────────────────────────────────────────────
+
+// RegisterClient creates a new client identity and returns app_id + secret + token
+func RegisterClient(name string) (*AppIdentity, string, error) {
+	appID := "cli_" + randString(16)
+	secret := randString(32)
+
+	identity := &AppIdentity{
+		AppID:        appID,
+		Secret:       secret,
+		Type:         "client",
+		Name:         name,
+		RegisteredAt: time.Now().UTC(),
+		ExpiresAt:    time.Now().UTC().Add(time.Duration(TokenTTL) * time.Second),
 	}
 
-	// Also clean up client routing maps
-	if clientID, ok := clientIDByConn.Load(conn); ok {
-		cid := clientID.(string)
-		clientConns.Delete(cid)
-		clientIDByConn.Delete(conn)
+	identityDB.Store(appID, identity)
+
+	token := generateTokenForAppID(appID, secret)
+	return identity, token, nil
+}
+
+// RegisterAgent creates a new agent identity and returns app_id + secret + token
+func RegisterAgent(agentID, agentName string) (*AppIdentity, string, error) {
+	appID := "agent_" + randString(16)
+	secret := randString(32)
+
+	identity := &AppIdentity{
+		AppID:        appID,
+		Secret:       secret,
+		Type:         "agent",
+		AgentID:      agentID,
+		Name:         agentName,
+		RegisteredAt: time.Now().UTC(),
+		ExpiresAt:    time.Now().UTC().Add(time.Duration(TokenTTL) * time.Second),
 	}
 
-	slog.Info("ws disconnected", "agent", agentID, "remaining", len(list))
+	identityDB.Store(appID, identity)
+
+	// Record agent_id → app_id mapping for broadcast routing
+	agentIDToAppID.Store(agentID, appID)
+
+	token := generateTokenForAppID(appID, secret)
+	return identity, token, nil
+}
+
+// VerifyAppIDToken verifies that a token is valid for the given app_id
+func VerifyAppIDToken(appID, token string) bool {
+	if appID == "" || token == "" {
+		return false
+	}
+
+	idVal, ok := identityDB.Load(appID)
+	if !ok {
+		return false
+	}
+
+	identity := idVal.(*AppIdentity)
+	return verifyTokenForAppID(appID, token, identity.Secret)
 }
 
 // ── Token utilities ────────────────────────────────────────────────────
@@ -356,6 +337,31 @@ func generateToken() string {
 	ts := strconv.FormatInt(time.Now().Unix(), 10)
 	sig := hmacSHA256(authSecret, ts)[:16]
 	return fmt.Sprintf("%s:%s", ts, sig)
+}
+
+// generateTokenForAppID creates a token signed with the app's secret
+func generateTokenForAppID(appID, secret string) string {
+	ts := strconv.FormatInt(time.Now().Unix(), 10)
+	sig := hmacSHA256(secret, appID+":"+ts)[:16]
+	return fmt.Sprintf("%s:%s", ts, sig)
+}
+
+// verifyTokenForAppID verifies a token using the app's secret
+func verifyTokenForAppID(appID, token, secret string) bool {
+	parts := splitToken(token)
+	if len(parts) != 2 {
+		return false
+	}
+	tsStr, sig := parts[0], parts[1]
+	ts, err := strconv.ParseInt(tsStr, 10, 64)
+	if err != nil {
+		return false
+	}
+	if time.Now().Unix()-ts > int64(TokenTTL) {
+		return false
+	}
+	expected := hmacSHA256(secret, appID+":"+tsStr)[:16]
+	return hmac.Equal([]byte(sig), []byte(expected))
 }
 
 func verifyHMAC(token string) bool {
@@ -397,33 +403,48 @@ func envDefault(key, fallback string) string {
 	return fallback
 }
 
+// randString generates a random alphanumeric string of given length
+func randString(length int) string {
+	const charset = "abcdefghijklmnopqrstuvwxyzABCDEFGHIJKLMNOPQRSTUVWXYZ0123456789"
+	b := make([]byte, length)
+	seed := time.Now().UnixNano()
+	for i := 0; i < length; i++ {
+		seed = (seed*1103515245 + 12345) & 0x7fffffff // Simple LCG, not crypto-grade
+		b[i] = charset[seed%int64(len(charset))]
+	}
+	return string(b)
+}
+
 // HandleClientWS handles WebSocket connections from OB/Cockpit clients.
-func HandleClientWS(w http.ResponseWriter, r *http.Request) {
+// appID is optional (for new identity-based auth), falls back to connection-based ID.
+func HandleClientWS(w http.ResponseWriter, r *http.Request, appID string) {
 	conn, err := upgrader.Upgrade(w, r, nil)
 	if err != nil {
 		slog.Error("ws upgrade (client)", "err", err)
 		return
 	}
 
-	clientID := "cockpit-" + fmt.Sprintf("%x", time.Now().UnixNano()%1000000)
-	clientConns.Store(clientID, conn)
-	clientIDByConn.Store(conn, clientID)
+	// Use app_id if provided, otherwise fall back to connection-based ID
+	clientID := appID
+	if clientID == "" {
+		clientID = "client-" + fmt.Sprintf("%p", conn)
+	}
+
+	conns, _ := activeConnections.LoadOrStore(clientID, []*websocket.Conn{})
+	connList := conns.([]*websocket.Conn)
+	connList = append(connList, conn)
+	activeConnections.Store(clientID, connList)
 
 	slog.Info("client ws connected", "id", clientID)
 
-	// Send welcome message with client ID so Cockpit knows its identity
-	welcome, _ := json.Marshal(map[string]string{
-		"type":      "server:welcome",
-		"client_id": clientID,
-	})
-	conn.WriteMessage(websocket.TextMessage, welcome)
+	// Send welcome message
+	conn.WriteMessage(websocket.TextMessage, []byte(`{"type":"server:welcome"}`))
 
-	// Read loop — parse messages and route to target agents
+	// Read loop — keep connection alive
 	go func() {
 		defer func() {
 			conn.Close()
-			clientConns.Delete(clientID)
-			clientIDByConn.Delete(conn)
+			removeConnection(clientID, conn)
 			slog.Info("client ws disconnected", "id", clientID)
 		}()
 
@@ -434,58 +455,12 @@ func HandleClientWS(w http.ResponseWriter, r *http.Request) {
 		})
 
 		for {
-			_, raw, err := conn.ReadMessage()
+			_, _, err := conn.ReadMessage()
 			if err != nil {
 				if websocket.IsUnexpectedCloseError(err, websocket.CloseGoingAway, websocket.CloseNormalClosure) {
 					slog.Warn("client ws read error", "id", clientID, "err", err)
 				}
 				return
-			}
-
-			// Parse message and route to target agent
-			var msg map[string]interface{}
-			if json.Unmarshal(raw, &msg) != nil {
-				continue
-			}
-
-			msgType, _ := msg["type"].(string)
-			if msgType == "chat:send" {
-				toAgent, _ := msg["to_agent"].(string)
-				if toAgent == "" {
-					slog.Warn("chat:send missing to_agent", "client", clientID)
-					continue
-				}
-				// Resolve name → UUID if needed
-				if resolved, ok := agentNameToID.Load(toAgent); ok {
-					toAgent = resolved.(string)
-				} else {
-					// Try to resolve from Orchestrator in real time
-					if id := resolveAgentName(toAgent); id != "" {
-						agentNameToID.Store(toAgent, id)
-						toAgent = id
-					}
-				}
-				// Forward to target agent, including sender client ID
-				forward := map[string]interface{}{
-					"type":    "chat:receive",
-					"from":    clientID,
-					"content": msg["content"],
-				}
-				fwdJSON, _ := json.Marshal(forward)
-				if BroadcastToAgent(toAgent, fwdJSON) {
-					slog.Info("chat routed via WS", "from", clientID, "to", toAgent)
-				} else {
-					// Agent not WS-connected — fall back to orchestrator HTTP
-					content, _ := msg["content"].(string)
-					go httpForwardChat(toAgent, content, clientID)
-					slog.Info("chat routed via HTTP fallback", "from", clientID, "to", toAgent)
-				}
-			} else if msgType == "task:dispatch" {
-				toAgent, _ := msg["to_agent"].(string)
-				if toAgent != "" {
-					BroadcastToAgent(toAgent, raw)
-					slog.Info("task dispatched via WS", "from", clientID, "to", toAgent)
-				}
 			}
 		}
 	}()
@@ -502,9 +477,15 @@ func HandleClientWS(w http.ResponseWriter, r *http.Request) {
 	}()
 }
 
-// BroadcastToAllClients sends a message to all connected WebSocket clients.
+// BroadcastToAllClients sends a message to all connected OB clients (not agents).
+// Only broadcasts to keys starting with "cli_" (client app_ids).
 func BroadcastToAllClients(message []byte) {
 	activeConnections.Range(func(key, value interface{}) bool {
+		keyStr := key.(string)
+		// Only broadcast to client connections (app_id starts with "cli_" or legacy "client-")
+		if !strings.HasPrefix(keyStr, "cli_") && !strings.HasPrefix(keyStr, "client-") {
+			return true // Skip agent connections
+		}
 		conns := value.([]*websocket.Conn)
 		for _, c := range conns {
 			c.SetWriteDeadline(time.Now().Add(10 * time.Second))
@@ -516,66 +497,25 @@ func BroadcastToAllClients(message []byte) {
 	})
 }
 
-// SyncAgentNameCache fetches agent names from Orchestrator and populates name→ID map.
-// SyncAgentNameCache fetches agent names from Orchestrator and populates name→ID map.
-
-// resolveAgentName queries Orchestrator API to resolve agent name → UUID in real time.
-func resolveAgentName(name string) string {
-	client := &http.Client{Timeout: 3 * time.Second}
-	resp, err := client.Get("http://127.0.0.1:8000/agents")
-	if err != nil {
+// GetAgentAppID retrieves the app_id for a given agent_id
+func GetAgentAppID(agentID string) string {
+	val, ok := agentIDToAppID.Load(agentID)
+	if !ok {
 		return ""
 	}
-	defer resp.Body.Close()
-	var result struct {
-		Agents []struct {
-			ID   string `json:"id"`
-			Name string `json:"name"`
-		} `json:"agents"`
-	}
-	if json.NewDecoder(resp.Body).Decode(&result) != nil {
-		return ""
-	}
-	for _, a := range result.Agents {
-		if a.Name == name {
-			return a.ID
-		}
-	}
-	return ""
+	return val.(string)
 }
 
-func SyncAgentNameCache(ctx context.Context, orchestratorURL string) {
-	tick := time.NewTicker(60 * time.Second)
-	defer tick.Stop()
-
-	client := &http.Client{Timeout: 5 * time.Second}
-	fetch := func() {
-		resp, err := client.Get(orchestratorURL + "/agents")
-		if err != nil {
-			return
-		}
-		defer resp.Body.Close()
-		var result struct {
-			Agents []struct {
-				ID   string `json:"id"`
-				Name string `json:"name"`
-			} `json:"agents"`
-		}
-		if json.NewDecoder(resp.Body).Decode(&result) != nil {
-			return
-		}
-		for _, a := range result.Agents {
-			agentNameToID.Store(a.Name, a.ID)
-		}
+// BroadcastToApp sends a message to all WebSocket connections for a given app_id
+func BroadcastToApp(appID string, message []byte) {
+	conns, ok := activeConnections.Load(appID)
+	if !ok {
+		return
 	}
-
-	fetch() // initial load
-	for {
-		select {
-		case <-ctx.Done():
-			return
-		case <-tick.C:
-			fetch()
+	for _, c := range conns.([]*websocket.Conn) {
+		c.SetWriteDeadline(time.Now().Add(10 * time.Second))
+		if err := c.WriteMessage(websocket.TextMessage, message); err != nil {
+			slog.Warn("ws write error", "app_id", appID, "err", err)
 		}
 	}
 }
