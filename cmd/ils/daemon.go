@@ -114,7 +114,7 @@ func gatewayLogin(cfg daemonCfg) (string, error) {
 	if cfg.Password == "" {
 		return "", fmt.Errorf("GATEWAY_PASSWORD not set")
 	}
-	// Gateway auth is on port 8001, WebSocket is on 3389/ws
+	// Gateway HTTP auth endpoint
 	authURL := "http://111.228.42.18:8001"
 
 	body, _ := json.Marshal(map[string]string{
@@ -355,12 +355,10 @@ func handleChatEvent(evt map[string]interface{}, cfg daemonCfg) {
 func sendGatewayChatReply(cfg daemonCfg, replyTo, convID, text string) {
 	gwHTTP := strings.Replace(cfg.GatewayURL, "ws://", "http://", 1)
 	gwHTTP = strings.Replace(gwHTTP, "wss://", "https://", 1)
-	// Strip /ws path suffix if present (WS URL may be ws://host:port/ws)
+	// Strip /ws path suffix (GATEWAY_URL is ws://host:port/ws)
 	if idx := strings.Index(gwHTTP, "/ws"); idx > 0 {
 		gwHTTP = gwHTTP[:idx]
 	}
-	// Port fallback: if WS was on 3389, HTTP API is on 8001
-	gwHTTP = strings.Replace(gwHTTP, ":3389", ":8001", 1)
 
 	chatPath := envOr("GATEWAY_CHAT_PATH", "/api/gateway/chat")
 	body := map[string]interface{}{
