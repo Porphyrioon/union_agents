@@ -116,8 +116,8 @@ func pollOrchestratorResult(orchURL, token, taskID string, timeout time.Duration
 				result += "\n错误: " + errMsg
 			}
 			return result
-		case "pending", "processing":
-			// Still running, keep polling
+		case "queued", "pending", "processing", "leased", "running":
+			// Still in progress, keep polling
 		default:
 			// Unknown status — return whatever we have
 			return fmt.Sprintf("ℹ️ 任务状态: %s", status)
