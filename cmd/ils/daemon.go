@@ -55,10 +55,15 @@ func envOr(key, fallback string) string {
 
 // ── Entrypoint ────────────────────────────────────────────────
 
+type daemonGWIdentity struct {
+	AppID string
+	Token string
+}
+
 func daemonRun() {
 	cfg := loadDaemonConfig()
 
-	// 1. Login to gateway → get token
+	// 1. Login to gateway → get admin token
 	token, err := gatewayLogin(cfg)
 	if err != nil {
 		slog.Error("gateway login failed - WebSocket required", "err", err)
@@ -67,7 +72,7 @@ func daemonRun() {
 	cfg.Token = token
 	slog.Info("gateway login ok")
 
-	// 2. Register agent if no ID
+	// 2. Register with Orchestrator if no ID
 	if cfg.AgentID == "" {
 		id, err := registerAgent(cfg)
 		if err != nil {
@@ -76,6 +81,16 @@ func daemonRun() {
 		}
 		cfg.AgentID = id
 		slog.Info("agent registered", "id", id, "name", cfg.AgentName)
+	}
+
+	// 3. Register agent identity with Gateway → get app_id + agent token for WS routing
+	gwID, err := gatewayRegisterAgent(cfg)
+	if err != nil {
+		slog.Warn("gateway agent registration skipped", "err", err)
+		// Fall back to admin token (legacy routing via agentID key)
+		gwID = daemonGWIdentity{AppID: "", Token: cfg.Token}
+	} else {
+		slog.Info("gateway agent registered", "app_id", gwID.AppID)
 	}
 
 	ctx, cancel := signal.NotifyContext(context.Background(), syscall.SIGINT, syscall.SIGTERM)
@@ -88,7 +103,7 @@ func daemonRun() {
 	go heartbeatLoop(ctx, cfg)
 
 	// 5. Gateway WS — event-driven task delivery (no HTTP polling)
-	go wsLoopWithTasks(ctx, cfg, taskChan)
+	go wsLoopWithTasks(ctx, cfg, taskChan, gwID)
 
 	httpClient := &http.Client{Timeout: 10 * time.Second}
 
@@ -134,6 +149,41 @@ func gatewayLogin(cfg daemonCfg) (string, error) {
 		return t, nil
 	}
 	return "", fmt.Errorf("login failed: %v", result)
+}
+
+// gatewayRegisterAgent registers this agent with the Gateway's identity store,
+// returning an app_id + token pair used for WS connection so chat routing works.
+func gatewayRegisterAgent(cfg daemonCfg) (daemonGWIdentity, error) {
+	gwHTTP := strings.Replace(cfg.GatewayURL, "ws://", "http://", 1)
+	gwHTTP = strings.Replace(gwHTTP, "wss://", "https://", 1)
+	if idx := strings.Index(gwHTTP, "/ws"); idx > 0 {
+		gwHTTP = gwHTTP[:idx]
+	}
+	body, _ := json.Marshal(map[string]interface{}{
+		"type":       "agent",
+		"agent_id":   cfg.AgentID,
+		"agent_name": cfg.AgentName,
+		"version":    "0.1",
+	})
+	req, _ := http.NewRequest("POST", gwHTTP+"/register/agent", bytes.NewReader(body))
+	req.Header.Set("Content-Type", "application/json")
+	if cfg.Token != "" {
+		req.Header.Set("Authorization", "Bearer "+cfg.Token)
+	}
+	client := &http.Client{Timeout: 10 * time.Second}
+	resp, err := client.Do(req)
+	if err != nil {
+		return daemonGWIdentity{}, err
+	}
+	defer resp.Body.Close()
+	var result map[string]interface{}
+	json.NewDecoder(resp.Body).Decode(&result)
+	appID, _ := result["app_id"].(string)
+	token, _ := result["token"].(string)
+	if appID == "" || token == "" {
+		return daemonGWIdentity{}, fmt.Errorf("register/agent returned no app_id: %v", result)
+	}
+	return daemonGWIdentity{AppID: appID, Token: token}, nil
 }
 
 // ── Agent registration ────────────────────────────────────────
@@ -210,8 +260,15 @@ func heartbeatLoop(ctx context.Context, cfg daemonCfg) {
 // Like lark-cli's event bus: persistent WebSocket connection receives
 // task:dispatch events and delivers them to the task channel.
 
-func wsLoopWithTasks(ctx context.Context, cfg daemonCfg, taskChan chan map[string]interface{}) {
-	wsURL := cfg.GatewayURL + "/ws?token=" + url.QueryEscape(cfg.Token)
+func wsLoopWithTasks(ctx context.Context, cfg daemonCfg, taskChan chan map[string]interface{}, gwID daemonGWIdentity) {
+	var wsURL string
+	if gwID.AppID != "" {
+		// New: connect with agent app_id so Gateway routes chat events to this agent
+		wsURL = cfg.GatewayURL + "/ws?app_id=" + url.QueryEscape(gwID.AppID) + "&token=" + url.QueryEscape(gwID.Token)
+	} else {
+		// Legacy: admin token only (Gateway stores as "client-0x..." — chat routing won't work)
+		wsURL = cfg.GatewayURL + "/ws?token=" + url.QueryEscape(cfg.Token)
+	}
 
 	// Custom dialer with insecure TLS (self-signed cert)
 	dialer := &websocket.Dialer{

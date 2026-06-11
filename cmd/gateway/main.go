@@ -7,6 +7,7 @@ import (
 	"net/http"
 	"os"
 	"os/signal"
+	"strings"
 	"syscall"
 	"time"
 
@@ -276,12 +277,23 @@ func main() {
 	})
 
 	// Middleware chain: CORS → auth → recover → log → timeout
+	// WebSocket paths MUST bypass TimeoutHandler — http.TimeoutHandler wraps ResponseWriter
+	// and prevents http.Hijacker, which breaks WebSocket upgrades entirely.
 	var handler http.Handler = mux
 	handler = gateway.AuthMiddleware(pool)(handler)
 	handler = corsMiddleware(handler)
 	handler = recoverMiddleware(handler)
 	handler = loggingMiddleware(handler)
-	handler = http.TimeoutHandler(handler, 60*time.Second, "")
+
+	// Apply timeout only to non-WS paths
+	withTimeout := http.TimeoutHandler(handler, 60*time.Second, "")
+	rootHandler := http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+		if strings.HasPrefix(r.URL.Path, "/ws") || strings.HasPrefix(r.URL.Path, "/agents/") {
+			handler.ServeHTTP(w, r)
+		} else {
+			withTimeout.ServeHTTP(w, r)
+		}
+	})
 
 	// ── Start HTTP server ────────────────────────────────────────
 	port := os.Getenv("GATEWAY_PORT")
@@ -291,9 +303,9 @@ func main() {
 
 	srv := &http.Server{
 		Addr:         ":" + port,
-		Handler:      handler,
+		Handler:      rootHandler,
 		ReadTimeout:  15 * time.Second,
-		WriteTimeout: 60 * time.Second,
+		WriteTimeout: 0, // 0 = no timeout for WebSocket connections
 		IdleTimeout:  120 * time.Second,
 	}
 
