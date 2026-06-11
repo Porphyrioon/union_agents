@@ -184,7 +184,7 @@ func AuthMiddleware(pool *pgxpool.Pool) func(http.Handler) http.Handler {
 
 			path := r.URL.Path
 			// Allow internal broadcast and health checks without token
-			if path == "/auth/login" || path == "/health" || path == "/broadcast" || path == "/chat" || r.Method == "OPTIONS" {
+			if path == "/auth/login" || path == "/health" || path == "/broadcast" || path == "/chat" || path == "/register/client" || r.Method == "OPTIONS" {
 				next.ServeHTTP(w, r)
 				return
 			}
