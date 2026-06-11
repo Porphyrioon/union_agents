@@ -7,6 +7,7 @@ import (
 	"encoding/json"
 	"flag"
 	"fmt"
+	"io"
 	"net"
 	"net/http"
 	"net/url"
@@ -41,6 +42,8 @@ func cmdEvent(args []string) {
 	switch args[0] {
 	case "consume":
 		cmdEventConsume(args[1:])
+	case "status":
+		cmdEventStatus(args[1:])
 	default:
 		fmt.Fprintf(os.Stderr, "未知 event 子命令: %s\n", args[0])
 		printEventUsage()
@@ -52,10 +55,11 @@ func printEventUsage() {
 	bin := os.Args[0]
 	fmt.Fprintf(os.Stderr, `用法:
   %s event consume chat [--agent-id <id>] [--max-events N] [--timeout 30s] [--since-event-id evt_...]
+  %s event status [--json]
 
 说明:
   stderr 输出就绪标记；stdout 每行输出一个 chat JSON 事件。
-`, bin)
+`, bin, bin)
 }
 
 func cmdEventConsume(args []string) {
@@ -150,11 +154,46 @@ func consumeGatewayEvents(cfg eventConsumerCfg) error {
 		}
 		out, _ := json.Marshal(evt)
 		fmt.Println(string(out))
+		if err := ackGatewayEvent(conn, cfg.EventKey, evt); err != nil {
+			fmt.Fprintf(os.Stderr, "[event] ack_failed event_key=%s err=%v\n", cfg.EventKey, err)
+		}
 		count++
 	}
 
 	fmt.Fprintf(os.Stderr, "[event] exited event_key=%s received=%d reason=%s\n", cfg.EventKey, count, reason)
 	return nil
+}
+
+func cmdEventStatus(args []string) {
+	fs := flag.NewFlagSet("event status", flag.ExitOnError)
+	gatewayURL := fs.String("gateway-url", envOr("GATEWAY_URL", "ws://111.228.42.18:8001"), "UAS Gateway base URL")
+	jsonOutput := fs.Bool("json", true, "print JSON output")
+	if err := fs.Parse(args); err != nil {
+		fmt.Fprintf(os.Stderr, "parse flags: %v\n", err)
+		os.Exit(2)
+	}
+
+	resp, err := http.Get(gatewayHTTPBase(*gatewayURL) + "/events/status")
+	if err != nil {
+		fmt.Fprintf(os.Stderr, "event status failed: %v\n", err)
+		os.Exit(1)
+	}
+	defer resp.Body.Close()
+
+	out, err := io.ReadAll(resp.Body)
+	if err != nil {
+		fmt.Fprintf(os.Stderr, "event status read failed: %v\n", err)
+		os.Exit(1)
+	}
+	if resp.StatusCode >= 300 {
+		fmt.Fprintf(os.Stderr, "event status returned HTTP %d: %s\n", resp.StatusCode, strings.TrimSpace(string(out)))
+		os.Exit(1)
+	}
+	if *jsonOutput {
+		fmt.Println(string(out))
+		return
+	}
+	fmt.Println(string(out))
 }
 
 func registerEventClient(cfg eventConsumerCfg) (eventClientIdentity, error) {
@@ -218,4 +257,20 @@ func isMatchingChatEvent(evt map[string]interface{}, agentID string) bool {
 	fromAgentID, _ := evt["from_agent_id"].(string)
 	targetAgentID, _ := evt["target_agent_id"].(string)
 	return fromAgentID == agentID || targetAgentID == agentID
+}
+
+func ackGatewayEvent(conn *websocket.Conn, eventKey string, evt map[string]interface{}) error {
+	eventID, _ := evt["event_id"].(string)
+	if eventID == "" {
+		return nil
+	}
+	ack := map[string]interface{}{
+		"type":      "event:ack",
+		"event_key": eventKey,
+		"event_id":  eventID,
+		"status":    "ack",
+		"ts":        time.Now().UTC().Format(time.RFC3339),
+	}
+	conn.SetWriteDeadline(time.Now().Add(10 * time.Second))
+	return conn.WriteJSON(ack)
 }
