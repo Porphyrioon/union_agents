@@ -261,13 +261,11 @@ func heartbeatLoop(ctx context.Context, cfg daemonCfg) {
 // task:dispatch events and delivers them to the task channel.
 
 func wsLoopWithTasks(ctx context.Context, cfg daemonCfg, taskChan chan map[string]interface{}, gwID daemonGWIdentity) {
-	var wsURL string
-	if gwID.AppID != "" {
-		// New: connect with agent app_id so Gateway routes chat events to this agent
-		wsURL = cfg.GatewayURL + "/ws?app_id=" + url.QueryEscape(gwID.AppID) + "&token=" + url.QueryEscape(gwID.Token)
-	} else {
-		// Legacy: admin token only (Gateway stores as "client-0x..." — chat routing won't work)
-		wsURL = cfg.GatewayURL + "/ws?token=" + url.QueryEscape(cfg.Token)
+	buildURL := func(id daemonGWIdentity) string {
+		if id.AppID != "" {
+			return cfg.GatewayURL + "/ws?app_id=" + url.QueryEscape(id.AppID) + "&token=" + url.QueryEscape(id.Token)
+		}
+		return cfg.GatewayURL + "/ws?token=" + url.QueryEscape(cfg.Token)
 	}
 
 	// Custom dialer with insecure TLS (self-signed cert)
@@ -284,16 +282,29 @@ func wsLoopWithTasks(ctx context.Context, cfg daemonCfg, taskChan chan map[strin
 		default:
 		}
 
-		conn, _, err := dialer.DialContext(ctx, wsURL, nil)
+		wsURL := buildURL(gwID)
+		conn, resp, err := dialer.DialContext(ctx, wsURL, nil)
 		if err != nil {
-			slog.Warn("ws dial failed", "err", err, "retry_in", backoff)
+			// 401 = Gateway restarted and lost the identity; re-register to get a fresh app_id
+			if resp != nil && resp.StatusCode == 401 && gwID.AppID != "" {
+				slog.Info("ws auth rejected (401) — re-registering with gateway")
+				if newID, regErr := gatewayRegisterAgent(cfg); regErr == nil {
+					gwID = newID
+					slog.Info("re-registered after 401", "app_id", gwID.AppID)
+				} else {
+					slog.Warn("re-registration failed", "err", regErr)
+				}
+				backoff = 2 * time.Second
+			} else {
+				slog.Warn("ws dial failed", "err", err, "retry_in", backoff)
+				if backoff < 60*time.Second {
+					backoff *= 2
+				}
+			}
 			select {
 			case <-ctx.Done():
 				return
 			case <-time.After(backoff):
-			}
-			if backoff < 60*time.Second {
-				backoff *= 2
 			}
 			continue
 		}
