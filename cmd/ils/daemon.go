@@ -330,8 +330,9 @@ func handleChatEvent(evt map[string]interface{}, cfg daemonCfg) {
 	if text == "" {
 		return
 	}
-	// Only handle messages directed at this agent (broadcasts with no target also accepted).
-	if targetAgentID != "" && targetAgentID != cfg.AgentID {
+	// Strict: only handle messages explicitly addressed to this agent.
+	// Empty target_agent_id is the reply direction (Agent → OB), never OB → Agent.
+	if targetAgentID != cfg.AgentID {
 		return
 	}
 
