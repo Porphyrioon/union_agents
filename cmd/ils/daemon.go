@@ -282,7 +282,7 @@ func wsLoopWithTasks(ctx context.Context, cfg daemonCfg, taskChan chan map[strin
 
 			var evt map[string]interface{}
 			if json.Unmarshal(raw, &evt) == nil {
-				handleGatewayEvent(evt, taskChan)
+				handleGatewayEvent(evt, taskChan, cfg)
 			}
 		}
 
@@ -295,7 +295,7 @@ func wsLoopWithTasks(ctx context.Context, cfg daemonCfg, taskChan chan map[strin
 	}
 }
 
-func handleGatewayEvent(evt map[string]interface{}, taskChan chan map[string]interface{}) {
+func handleGatewayEvent(evt map[string]interface{}, taskChan chan map[string]interface{}, cfg daemonCfg) {
 	t, _ := evt["type"].(string)
 	switch t {
 	case "task:dispatch":
@@ -309,11 +309,80 @@ func handleGatewayEvent(evt map[string]interface{}, taskChan chan map[string]int
 				slog.Warn("task channel full, dropping task", "id", taskID)
 			}
 		}
+	case "chat":
+		// Mirror lark-cli msgbridge.go: receive message → orchestrator task → poll → reply.
+		go handleChatEvent(evt, cfg)
 	case "server:welcome":
 		slog.Info("gateway welcomed")
 	default:
 		slog.Debug("gateway event", "type", t)
 	}
+}
+
+// handleChatEvent mirrors lark-cli msgbridge.go handleInboundMessage:
+// text → createOrchestratorTask → pollOrchestratorResult → sendGatewayChatReply.
+func handleChatEvent(evt map[string]interface{}, cfg daemonCfg) {
+	from, _ := evt["from"].(string)
+	text, _ := evt["text"].(string)
+	convID, _ := evt["conv_id"].(string)
+	targetAgentID, _ := evt["target_agent_id"].(string)
+
+	if text == "" {
+		return
+	}
+	// Only handle messages directed at this agent (broadcasts with no target also accepted).
+	if targetAgentID != "" && targetAgentID != cfg.AgentID {
+		return
+	}
+
+	fmt.Printf("\n[chat] %s → me\n  text: %s\n", from, text)
+
+	taskID, err := createOrchestratorTask(cfg.OrchestratorURL, cfg.Token, text, from, cfg.AgentID)
+	if err != nil {
+		sendGatewayChatReply(cfg, from, convID, "⚠️ 任务提交失败: "+err.Error())
+		return
+	}
+	fmt.Printf("[chat] → orchestrator task: %s\n", taskID[:8])
+
+	result := pollOrchestratorResult(cfg.OrchestratorURL, cfg.Token, taskID, 30*time.Second)
+	sendGatewayChatReply(cfg, from, convID, result)
+}
+
+// sendGatewayChatReply posts the agent reply back through Gateway POST /chat.
+// Mirrors lark-cli sendReply but targets Gateway HTTP API instead of Feishu IM.
+// Empty target_agent_id → Gateway BroadcastToAllClients → all OB clients receive it.
+func sendGatewayChatReply(cfg daemonCfg, replyTo, convID, text string) {
+	gwHTTP := strings.Replace(cfg.GatewayURL, "ws://", "http://", 1)
+	gwHTTP = strings.Replace(gwHTTP, "wss://", "https://", 1)
+	// Strip /ws path suffix if present (WS URL may be ws://host:port/ws)
+	if idx := strings.Index(gwHTTP, "/ws"); idx > 0 {
+		gwHTTP = gwHTTP[:idx]
+	}
+	// Port fallback: if WS was on 3389, HTTP API is on 8001
+	gwHTTP = strings.Replace(gwHTTP, ":3389", ":8001", 1)
+
+	chatPath := envOr("GATEWAY_CHAT_PATH", "/api/gateway/chat")
+	body := map[string]interface{}{
+		"from_agent_id":   cfg.AgentID,
+		"from":            cfg.AgentName,
+		"target_agent_id": "",    // empty → Gateway BroadcastToAllClients → OB receives
+		"text":            text,
+		"conv_id":         convID,
+	}
+	b, _ := json.Marshal(body)
+	req, _ := http.NewRequest("POST", gwHTTP+chatPath, bytes.NewReader(b))
+	req.Header.Set("Content-Type", "application/json")
+	if cfg.Token != "" {
+		req.Header.Set("Authorization", "Bearer "+cfg.Token)
+	}
+	client := &http.Client{Timeout: 10 * time.Second}
+	resp, err := client.Do(req)
+	if err != nil {
+		slog.Error("chat reply failed", "err", err)
+		return
+	}
+	defer resp.Body.Close()
+	fmt.Printf("[chat] reply → %s (conv: %s)\n", replyTo, convID)
 }
 
 
