@@ -129,16 +129,18 @@ func main() {
 		appID := r.URL.Query().Get("app_id")
 		token := r.URL.Query().Get("token")
 
-		// Fallback to old authentication for backward compatibility
-		if appID == "" && token == "" {
-			token = gateway.ExtractToken(r)
-			if !gateway.VerifyToken(r.Context(), pool, token) {
+		if appID != "" {
+			// New app_id-based authentication (agents and registered clients)
+			if !gateway.VerifyAppIDToken(appID, token) {
 				http.Error(w, "unauthorized", http.StatusUnauthorized)
 				return
 			}
 		} else {
-			// New app_id-based authentication
-			if !gateway.VerifyAppIDToken(appID, token) {
+			// Legacy: admin JWT token in query param or Authorization header
+			if token == "" {
+				token = gateway.ExtractToken(r)
+			}
+			if !gateway.VerifyToken(r.Context(), pool, token) {
 				http.Error(w, "unauthorized", http.StatusUnauthorized)
 				return
 			}
