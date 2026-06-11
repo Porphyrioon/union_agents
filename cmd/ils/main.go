@@ -25,6 +25,8 @@ func main() {
 		cmdEvent(os.Args[2:])
 	case "chat":
 		cmdChat(os.Args[2:])
+	case "doctor":
+		cmdDoctor(os.Args[2:])
 	case "bridge":
 		ilsBridgeRun()
 	case "check":
@@ -52,6 +54,7 @@ func printUsage() {
   %[1]s daemon                   启动持久 worker 守护进程（Gateway WSS 事件驱动）
   %[1]s event consume chat       以 Lark CLI 风格消费 chat 事件（stdout NDJSON）
   %[1]s chat send                发送 chat 消息并输出 Gateway 真实投递字段
+  %[1]s doctor                   检查 Gateway health、事件状态、WS ready
   %[1]s bridge                   启动 Cockpit HTTP 桥（补全 ILS 字段 → 编排器）
   %[1]s start                    启动 daemon（alias）
   %[1]s check <task.json>        验证任务是否符合铁律
@@ -70,6 +73,7 @@ daemon 环境变量:
   GATEWAY_PASSWORD=*** %[1]s daemon
   %[1]s event consume chat --max-events 1 --timeout 30s
   %[1]s chat send --target-agent-id <id> --text "ping"
+  %[1]s doctor --gateway-url ws://***REMOVED***:8001
   echo '{"title":"修复登录","task_type":"coding"}' | %[1]s check -
   %[1]s check task.json
   %[1]s embed >> ~/.claude/CLAUDE.md

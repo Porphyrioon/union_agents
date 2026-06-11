@@ -44,6 +44,8 @@ func cmdEvent(args []string) {
 		cmdEventConsume(args[1:])
 	case "status":
 		cmdEventStatus(args[1:])
+	case "schema":
+		cmdEventSchema(args[1:])
 	default:
 		fmt.Fprintf(os.Stderr, "未知 event 子命令: %s\n", args[0])
 		printEventUsage()
@@ -56,10 +58,11 @@ func printEventUsage() {
 	fmt.Fprintf(os.Stderr, `用法:
   %s event consume chat [--agent-id <id>] [--max-events N] [--timeout 30s] [--since-event-id evt_...]
   %s event status [--json]
+  %s event schema chat --json
 
 说明:
   stderr 输出就绪标记；stdout 每行输出一个 chat JSON 事件。
-`, bin, bin)
+`, bin, bin, bin)
 }
 
 func cmdEventConsume(args []string) {
@@ -196,6 +199,45 @@ func cmdEventStatus(args []string) {
 		fmt.Fprintf(os.Stderr, "event status returned HTTP %d: %s\n", resp.StatusCode, strings.TrimSpace(string(out)))
 		os.Exit(1)
 	}
+	if *jsonOutput {
+		fmt.Println(string(out))
+		return
+	}
+	fmt.Println(string(out))
+}
+
+func cmdEventSchema(args []string) {
+	if len(args) < 1 || args[0] != "chat" {
+		fmt.Fprintln(os.Stderr, "event schema only supports: chat")
+		os.Exit(2)
+	}
+	fs := flag.NewFlagSet("event schema chat", flag.ExitOnError)
+	jsonOutput := fs.Bool("json", true, "print JSON output")
+	if err := fs.Parse(args[1:]); err != nil {
+		fmt.Fprintf(os.Stderr, "parse flags: %v\n", err)
+		os.Exit(2)
+	}
+	schema := map[string]interface{}{
+		"event_key":  "chat",
+		"event_type": "chat.message",
+		"fields": []map[string]interface{}{
+			{"name": "event_id", "type": "string", "required": true, "description": "unique event id; safe for ack and replay"},
+			{"name": "event_type", "type": "string", "required": true, "description": "chat.message"},
+			{"name": "message_id", "type": "string", "required": true, "description": "stable chat message id"},
+			{"name": "conversation_id", "type": "string", "required": true, "description": "conversation id; mirrors conv_id for legacy clients"},
+			{"name": "conv_id", "type": "string", "required": true, "description": "legacy conversation id"},
+			{"name": "from", "type": "string", "required": false, "description": "sender display name"},
+			{"name": "from_agent_id", "type": "string", "required": false, "description": "sender ILS Daemon agent id"},
+			{"name": "target_agent_id", "type": "string", "required": false, "description": "target ILS Daemon agent id; empty means OB clients"},
+			{"name": "text", "type": "string", "required": true, "description": "chat text"},
+			{"name": "source", "type": "object", "required": true, "description": "source kind and ids"},
+			{"name": "target", "type": "object", "required": true, "description": "target kind and ids"},
+			{"name": "delivery", "type": "object", "required": true, "description": "requires_ack and attempt"},
+			{"name": "ts", "type": "string", "required": true, "description": "UTC RFC3339 timestamp"},
+			{"name": "type", "type": "string", "required": true, "description": "legacy event type, always chat"},
+		},
+	}
+	out, _ := json.MarshalIndent(schema, "", "  ")
 	if *jsonOutput {
 		fmt.Println(string(out))
 		return
