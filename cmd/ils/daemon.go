@@ -229,29 +229,37 @@ func shellBin() string {
 
 // ── Heartbeat ─────────────────────────────────────────────────
 
+func sendHeartbeat(cfg daemonCfg) {
+	client := &http.Client{Timeout: 5 * time.Second}
+	body, _ := json.Marshal(map[string]string{"agent_id": cfg.AgentID})
+	req, _ := http.NewRequest("POST",
+		cfg.OrchestratorURL+"/agents/"+cfg.AgentID+"/heartbeat",
+		bytes.NewReader(body))
+	req.Header.Set("Content-Type", "application/json")
+	if cfg.Token != "" {
+		req.Header.Set("Authorization", "Bearer "+cfg.Token)
+	}
+	if resp, err := client.Do(req); err != nil {
+		slog.Warn("heartbeat failed", "err", err)
+	} else {
+		resp.Body.Close()
+		slog.Info("heartbeat sent")
+	}
+}
+
 func heartbeatLoop(ctx context.Context, cfg daemonCfg) {
+	// Send one immediately so Orchestrator marks agent online before the first task arrives.
+	sendHeartbeat(cfg)
+
 	tick := time.NewTicker(60 * time.Second)
 	defer tick.Stop()
-	client := &http.Client{Timeout: 5 * time.Second}
 
 	for {
 		select {
 		case <-ctx.Done():
 			return
 		case <-tick.C:
-			body, _ := json.Marshal(map[string]string{"agent_id": cfg.AgentID})
-			req, _ := http.NewRequest("POST",
-				cfg.OrchestratorURL+"/agents/"+cfg.AgentID+"/heartbeat",
-				bytes.NewReader(body))
-			req.Header.Set("Content-Type", "application/json")
-			if cfg.Token != "" {
-				req.Header.Set("Authorization", "Bearer "+cfg.Token)
-			}
-			if resp, err := client.Do(req); err != nil {
-				slog.Warn("heartbeat failed", "err", err)
-			} else {
-				resp.Body.Close()
-			}
+			sendHeartbeat(cfg)
 		}
 	}
 }
