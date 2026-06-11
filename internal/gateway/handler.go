@@ -52,7 +52,56 @@ var (
 
 	// Agent routing: agent_id → app_id
 	agentIDToAppID = &sync.Map{}
+
+	// DB pool for identity persistence (set via InitPool)
+	gatewayPool *pgxpool.Pool
 )
+
+// InitPool stores the DB pool for identity persistence.
+func InitPool(p *pgxpool.Pool) {
+	gatewayPool = p
+}
+
+// LoadIdentitiesFromDB restores agent identity mappings from PostgreSQL on startup.
+// Recovers identityDB and agentIDToAppID so in-flight agents don't need to re-register
+// after a Gateway restart.
+func LoadIdentitiesFromDB(ctx context.Context) {
+	if gatewayPool == nil {
+		return
+	}
+	rows, err := gatewayPool.Query(ctx,
+		`SELECT agent_id, app_id, agent_name, secret, registered_at, expires_at
+		 FROM gateway_agent_identities
+		 WHERE expires_at > now()`)
+	if err != nil {
+		slog.Warn("load agent identities from db", "err", err)
+		return
+	}
+	defer rows.Close()
+
+	count := 0
+	for rows.Next() {
+		var agentID, appID, agentName, secret string
+		var registeredAt, expiresAt time.Time
+		if err := rows.Scan(&agentID, &appID, &agentName, &secret, &registeredAt, &expiresAt); err != nil {
+			slog.Warn("scan agent identity row", "err", err)
+			continue
+		}
+		identity := &AppIdentity{
+			AppID:        appID,
+			Secret:       secret,
+			Type:         "agent",
+			AgentID:      agentID,
+			Name:         agentName,
+			RegisteredAt: registeredAt,
+			ExpiresAt:    expiresAt,
+		}
+		identityDB.Store(appID, identity)
+		agentIDToAppID.Store(agentID, appID)
+		count++
+	}
+	slog.Info("gateway identities loaded from db", "count", count)
+}
 
 // InitAuth reads auth configuration from environment variables.
 func InitAuth() {
@@ -311,6 +360,24 @@ func RegisterAgent(agentID, agentName string) (*AppIdentity, string, error) {
 
 	// Record agent_id → app_id mapping for broadcast routing
 	agentIDToAppID.Store(agentID, appID)
+
+	// Persist to DB so the mapping survives Gateway restarts
+	if gatewayPool != nil {
+		_, err := gatewayPool.Exec(context.Background(),
+			`INSERT INTO gateway_agent_identities (agent_id, app_id, agent_name, secret, expires_at)
+			 VALUES ($1, $2, $3, $4, $5)
+			 ON CONFLICT (agent_id) DO UPDATE SET
+			     app_id = EXCLUDED.app_id,
+			     agent_name = EXCLUDED.agent_name,
+			     secret = EXCLUDED.secret,
+			     expires_at = EXCLUDED.expires_at,
+			     updated_at = now()`,
+			agentID, appID, agentName, secret, identity.ExpiresAt,
+		)
+		if err != nil {
+			slog.Warn("persist agent identity", "agent_id", agentID, "err", err)
+		}
+	}
 
 	token := generateTokenForAppID(appID, secret)
 	return identity, token, nil

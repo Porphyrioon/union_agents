@@ -235,6 +235,17 @@ BEGIN
 END;
 $$ LANGUAGE plpgsql`,
 
+	// Gateway agent identity persistence (survives restarts)
+	`CREATE TABLE IF NOT EXISTS gateway_agent_identities (
+		agent_id  TEXT PRIMARY KEY,
+		app_id    TEXT NOT NULL,
+		agent_name TEXT NOT NULL,
+		secret    TEXT NOT NULL,
+		registered_at TIMESTAMPTZ DEFAULT now() NOT NULL,
+		expires_at    TIMESTAMPTZ NOT NULL,
+		updated_at    TIMESTAMPTZ DEFAULT now() NOT NULL
+	)`,
+
 	// Indexes
 	`CREATE INDEX IF NOT EXISTS idx_tasks_status_priority ON tasks (status, priority, created_at)`,
 	`CREATE INDEX IF NOT EXISTS idx_tasks_lease_expires ON tasks (lease_expires_at) WHERE status IN ('leased', 'running')`,

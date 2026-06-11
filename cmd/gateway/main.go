@@ -33,6 +33,8 @@ func main() {
 		pool = p
 		defer pool.Close()
 		db.RunMigrations(context.Background())
+		gateway.InitPool(pool)
+		gateway.LoadIdentitiesFromDB(context.Background())
 	}
 
 	// ── HTTP Router (stdlib) ─────────────────────────────────────
