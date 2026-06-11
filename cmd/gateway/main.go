@@ -233,6 +233,10 @@ func main() {
 		writeJSON(w, http.StatusOK, map[string]string{"status": "ok"})
 	})
 
+	mux.HandleFunc("GET /events/status", func(w http.ResponseWriter, r *http.Request) {
+		writeJSON(w, http.StatusOK, gateway.EventStatusSnapshot())
+	})
+
 	// Chat endpoint — real-time conversation relay (event-stream model, like lark event bus).
 	// Bypasses the Orchestrator task table entirely: a message in → routed straight to the
 	// target consumer's live WebSocket. target_agent_id set → push to that agent;
@@ -284,7 +288,7 @@ func main() {
 				"agent_id": req.TargetAgentID,
 			},
 			"delivery": map[string]interface{}{
-				"requires_ack": false,
+				"requires_ack": true,
 				"attempt":      1,
 			},
 		}
@@ -309,6 +313,7 @@ func main() {
 			delivery = gateway.BroadcastToAllClients(payload)
 			slog.Info("chat → clients", "from_agent", req.FromAgentID, "event_id", eventID, "delivered", delivery.DeliveredToConnections)
 		}
+		gateway.RecordEventDelivery(eventID, "chat", delivery.DeliveredToConnections)
 		writeJSON(w, http.StatusOK, map[string]interface{}{
 			"status":                   "accepted",
 			"accepted":                 true,
@@ -321,7 +326,7 @@ func main() {
 			"connection_count":         delivery.ConnectionCount,
 			"delivered_to_connections": delivery.DeliveredToConnections,
 			"failed_writes":            delivery.FailedWrites,
-			"ack_required":             false,
+			"ack_required":             true,
 			"route":                    route,
 		})
 	}

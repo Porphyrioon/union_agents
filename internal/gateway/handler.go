@@ -6,6 +6,7 @@ import (
 	"crypto/rand"
 	"crypto/sha256"
 	"encoding/hex"
+	"encoding/json"
 	"fmt"
 	"log/slog"
 	"net/http"
@@ -37,6 +38,26 @@ type DeliveryResult struct {
 	ConnectionCount        int    `json:"connection_count"`
 	DeliveredToConnections int    `json:"delivered_to_connections"`
 	FailedWrites           int    `json:"failed_writes"`
+}
+
+type eventDeliveryRecord struct {
+	EventID     string
+	EventKey    string
+	Delivered   int
+	Acked       int
+	Nacked      int
+	Pending     int
+	LastUpdated time.Time
+	Consumers   map[string]string
+}
+
+type EventKeyStatus struct {
+	EventKey    string `json:"event_key"`
+	LastEventID string `json:"last_event_id,omitempty"`
+	Delivered   int    `json:"delivered"`
+	Acked       int    `json:"acked"`
+	Nacked      int    `json:"nacked"`
+	Pending     int    `json:"pending"`
 }
 
 var (
@@ -72,6 +93,9 @@ var (
 	// otherwise write the same conn concurrently → corrupted frames → the
 	// connection errors out and drops. All writes MUST go through safeWrite*.
 	connWriteMu = &sync.Map{} // *websocket.Conn → *sync.Mutex
+
+	eventMu       sync.Mutex
+	eventDelivery = map[string]*eventDeliveryRecord{}
 )
 
 func connMutex(c *websocket.Conn) *sync.Mutex {
@@ -224,7 +248,7 @@ func AuthMiddleware(pool *pgxpool.Pool) func(http.Handler) http.Handler {
 
 			path := r.URL.Path
 			// Allow internal broadcast and health checks without token
-			if path == "/auth/login" || path == "/health" || path == "/broadcast" || path == "/chat" || path == "/register/client" || r.Method == "OPTIONS" {
+			if path == "/auth/login" || path == "/health" || path == "/broadcast" || path == "/chat" || path == "/events/status" || path == "/register/client" || r.Method == "OPTIONS" {
 				next.ServeHTTP(w, r)
 				return
 			}
@@ -285,6 +309,7 @@ func HandleAgentOutput(w http.ResponseWriter, r *http.Request, pool *pgxpool.Poo
 				}
 				return
 			}
+			handleWSControlMessage(agentID, msg)
 			slog.Info("ws message", "agent", agentID, "msg", string(msg))
 		}
 	}()
@@ -573,13 +598,14 @@ func HandleClientWS(w http.ResponseWriter, r *http.Request, appID string) {
 		})
 
 		for {
-			_, _, err := conn.ReadMessage()
+			_, msg, err := conn.ReadMessage()
 			if err != nil {
 				if websocket.IsUnexpectedCloseError(err, websocket.CloseGoingAway, websocket.CloseNormalClosure) {
 					slog.Warn("client ws read error", "id", clientID, "err", err)
 				}
 				return
 			}
+			handleWSControlMessage(clientID, msg)
 		}
 	}()
 
@@ -650,4 +676,125 @@ func BroadcastToApp(appID string, message []byte) DeliveryResult {
 		result.DeliveredToConnections++
 	}
 	return result
+}
+
+func RecordEventDelivery(eventID, eventKey string, delivered int) {
+	if eventID == "" {
+		return
+	}
+	eventMu.Lock()
+	defer eventMu.Unlock()
+
+	rec := eventDelivery[eventID]
+	if rec == nil {
+		rec = &eventDeliveryRecord{
+			EventID:   eventID,
+			EventKey:  eventKey,
+			Consumers: map[string]string{},
+		}
+		eventDelivery[eventID] = rec
+	}
+	rec.EventKey = eventKey
+	rec.Delivered = delivered
+	rec.Pending = delivered - rec.Acked - rec.Nacked
+	if rec.Pending < 0 {
+		rec.Pending = 0
+	}
+	rec.LastUpdated = time.Now().UTC()
+}
+
+func EventStatusSnapshot() map[string]interface{} {
+	eventMu.Lock()
+	defer eventMu.Unlock()
+
+	byKey := map[string]*EventKeyStatus{}
+	for _, rec := range eventDelivery {
+		key := rec.EventKey
+		if key == "" {
+			key = "unknown"
+		}
+		status := byKey[key]
+		if status == nil {
+			status = &EventKeyStatus{EventKey: key}
+			byKey[key] = status
+		}
+		status.LastEventID = rec.EventID
+		status.Delivered += rec.Delivered
+		status.Acked += rec.Acked
+		status.Nacked += rec.Nacked
+		status.Pending += rec.Pending
+	}
+
+	events := make([]EventKeyStatus, 0, len(byKey))
+	for _, status := range byKey {
+		events = append(events, *status)
+	}
+	return map[string]interface{}{
+		"status": "ok",
+		"events": events,
+	}
+}
+
+func handleWSControlMessage(consumerID string, raw []byte) {
+	var msg struct {
+		Type     string `json:"type"`
+		EventID  string `json:"event_id"`
+		EventKey string `json:"event_key"`
+		Status   string `json:"status"`
+	}
+	if err := json.Unmarshal(raw, &msg); err != nil {
+		return
+	}
+	if msg.Type != "event:ack" && msg.Type != "event:nack" {
+		return
+	}
+	if msg.Status == "" {
+		if msg.Type == "event:nack" {
+			msg.Status = "nack"
+		} else {
+			msg.Status = "ack"
+		}
+	}
+	recordEventConsumerStatus(msg.EventID, msg.EventKey, consumerID, msg.Status)
+}
+
+func recordEventConsumerStatus(eventID, eventKey, consumerID, status string) {
+	if eventID == "" || consumerID == "" {
+		return
+	}
+	eventMu.Lock()
+	defer eventMu.Unlock()
+
+	rec := eventDelivery[eventID]
+	if rec == nil {
+		rec = &eventDeliveryRecord{
+			EventID:   eventID,
+			EventKey:  eventKey,
+			Consumers: map[string]string{},
+		}
+		eventDelivery[eventID] = rec
+	}
+	if rec.EventKey == "" {
+		rec.EventKey = eventKey
+	}
+	if prev := rec.Consumers[consumerID]; prev == status {
+		return
+	} else if prev == "ack" {
+		rec.Acked--
+	} else if prev == "nack" {
+		rec.Nacked--
+	}
+
+	rec.Consumers[consumerID] = status
+	if status == "nack" {
+		rec.Nacked++
+	} else {
+		rec.Acked++
+	}
+	rec.Pending = rec.Delivered - rec.Acked - rec.Nacked
+	if rec.Pending < 0 {
+		rec.Pending = 0
+	}
+	rec.LastUpdated = time.Now().UTC()
+	slog.Info("event consumer status", "event_id", eventID, "event_key", rec.EventKey, "consumer", consumerID, "status", status)
 }
