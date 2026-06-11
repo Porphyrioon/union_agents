@@ -55,7 +55,7 @@ func printUsage() {
 
 daemon 环境变量:
   ORCHESTRATOR_URL  编排器地址（默认 http://111.228.42.18:8000）
-  GATEWAY_URL       Gateway WS 地址（默认 ws://111.228.42.18:3389）
+  GATEWAY_URL       Gateway WS 地址（默认 ws://111.228.42.18:8001）
   GATEWAY_PASSWORD  Gateway 登录密码
   AGENT_ID          Agent ID（空则自动注册）
   AGENT_NAME        Agent 显示名（默认 hostname-ils）
