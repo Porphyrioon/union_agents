@@ -491,6 +491,16 @@ func executeTask(ctx context.Context, client *http.Client, cfg daemonCfg, task m
 	title, _ := task["title"].(string)
 	description, _ := task["description"].(string)
 
+	// Chat tasks must NEVER run as shell commands. Chat is a direct Gateway relay
+	// (handleChatEvent). Leftover chat tasks queued by older daemon versions would
+	// otherwise execute the message text as PowerShell, fail, and trip the circuit
+	// breaker (→ agent degraded/dead). Mark them done to drain the queue safely.
+	if tt, _ := task["task_type"].(string); tt == "chat" {
+		fmt.Printf("\n[TASK] %s — skipping chat-type task (handled via Gateway relay)\n", taskID[:8])
+		completeTask(client, cfg, taskID, "done", "chat task — no execution needed (Gateway relay)", nil)
+		return
+	}
+
 	// Prefer payload.instruction > payload.context.goal > description
 	instruction := description
 	if payload, ok := task["payload"].(map[string]interface{}); ok {
