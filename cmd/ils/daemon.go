@@ -395,8 +395,10 @@ func handleGatewayEvent(evt map[string]interface{}, taskChan chan map[string]int
 	}
 }
 
-// handleChatEvent mirrors lark-cli msgbridge.go handleInboundMessage:
-// text → createOrchestratorTask → pollOrchestratorResult → sendGatewayChatReply.
+// handleChatEvent receives a real-time chat message from Gateway and replies immediately.
+// We log the message as an Orchestrator task for audit but do NOT dispatch it back for
+// shell execution — running chat text as a PowerShell command would always fail and
+// trigger the Orchestrator circuit breaker, marking the agent as degraded/dead.
 func handleChatEvent(evt map[string]interface{}, cfg daemonCfg) {
 	from, _ := evt["from"].(string)
 	text, _ := evt["text"].(string)
@@ -406,28 +408,23 @@ func handleChatEvent(evt map[string]interface{}, cfg daemonCfg) {
 	if text == "" {
 		return
 	}
-	// Strict: only handle messages explicitly addressed to this agent.
-	// Empty target_agent_id is the reply direction (Agent → OB), never OB → Agent.
+	// Only handle messages explicitly addressed to this agent.
 	if targetAgentID != cfg.AgentID {
 		return
 	}
 
 	fmt.Printf("\n[chat] %s → me\n  text: %s\n", from, text)
 
-	taskID, err := createOrchestratorTask(cfg.OrchestratorURL, cfg.Token, text, from, cfg.AgentID)
-	if err != nil {
-		sendGatewayChatReply(cfg, from, convID, "⚠️ 任务提交失败: "+err.Error())
-		return
+	// Log to Orchestrator for audit (fire-and-forget, no dispatch).
+	taskID := "?"
+	if id, err := createOrchestratorTask(cfg.OrchestratorURL, cfg.Token, text, from, cfg.AgentID); err == nil {
+		taskID = id[:8]
 	}
-	fmt.Printf("[chat] → orchestrator task: %s\n", taskID[:8])
+	fmt.Printf("[chat] logged as task %s\n", taskID)
 
-	// Trigger immediate dispatch: Orchestrator only broadcasts task:dispatch when an
-	// agent calls POST /tasks/poll. Without this, the task sits queued until the 2-min
-	// scanner picks it up — too slow for interactive chat.
-	go triggerSelfPoll(cfg)
-
-	result := pollOrchestratorResult(cfg.OrchestratorURL, cfg.Token, taskID, 90*time.Second)
-	sendGatewayChatReply(cfg, from, convID, result)
+	// Reply immediately — real LLM integration TBD.
+	reply := fmt.Sprintf("[%s] recv: %s\n\ntask=%s | daemon direct-mode, LLM reply TBD.", cfg.AgentName, text, taskID)
+	sendGatewayChatReply(cfg, from, convID, reply)
 }
 
 // triggerSelfPoll calls POST /tasks/poll so the Orchestrator immediately leases
