@@ -21,13 +21,13 @@ import (
 
 // AppIdentity represents a registered client or agent identity
 type AppIdentity struct {
-	AppID      string    // unique app identifier (cli_xxxx or agent_xxxx)
-	Secret     string    // signing secret for JWT generation
-	Type       string    // "client" or "agent"
-	AgentID    string    // if type == "agent", the UUID of the agent
-	Name       string    // display name
+	AppID        string // unique app identifier (cli_xxxx or agent_xxxx)
+	Secret       string // signing secret for JWT generation
+	Type         string // "client" or "agent"
+	AgentID      string // if type == "agent", the UUID of the agent
+	Name         string // display name
 	RegisteredAt time.Time
-	ExpiresAt  time.Time
+	ExpiresAt    time.Time
 }
 
 var (
@@ -56,7 +56,37 @@ var (
 
 	// DB pool for identity persistence (set via InitPool)
 	gatewayPool *pgxpool.Pool
+
+	// Per-connection write mutex. gorilla/websocket allows only ONE concurrent
+	// writer per connection. The ping goroutine and the broadcast paths
+	// (BroadcastToAllClients / BroadcastToApp / BroadcastToAgent / DispatchTask)
+	// otherwise write the same conn concurrently → corrupted frames → the
+	// connection errors out and drops. All writes MUST go through safeWrite*.
+	connWriteMu = &sync.Map{} // *websocket.Conn → *sync.Mutex
 )
+
+func connMutex(c *websocket.Conn) *sync.Mutex {
+	mu, _ := connWriteMu.LoadOrStore(c, &sync.Mutex{})
+	return mu.(*sync.Mutex)
+}
+
+// safeWrite serializes WriteMessage per connection.
+func safeWrite(c *websocket.Conn, messageType int, data []byte) error {
+	mu := connMutex(c)
+	mu.Lock()
+	defer mu.Unlock()
+	c.SetWriteDeadline(time.Now().Add(10 * time.Second))
+	return c.WriteMessage(messageType, data)
+}
+
+// safeWriteJSON serializes WriteJSON per connection.
+func safeWriteJSON(c *websocket.Conn, v interface{}) error {
+	mu := connMutex(c)
+	mu.Lock()
+	defer mu.Unlock()
+	c.SetWriteDeadline(time.Now().Add(10 * time.Second))
+	return c.WriteJSON(v)
+}
 
 // InitPool stores the DB pool for identity persistence.
 func InitPool(p *pgxpool.Pool) {
@@ -255,7 +285,7 @@ func HandleAgentOutput(w http.ResponseWriter, r *http.Request, pool *pgxpool.Poo
 		ticker := time.NewTicker(30 * time.Second)
 		defer ticker.Stop()
 		for range ticker.C {
-			if err := conn.WriteMessage(websocket.PingMessage, nil); err != nil {
+			if err := safeWrite(conn, websocket.PingMessage, nil); err != nil {
 				return
 			}
 		}
@@ -269,8 +299,7 @@ func BroadcastToAgent(agentID string, message []byte) {
 		return
 	}
 	for _, c := range conns.([]*websocket.Conn) {
-		c.SetWriteDeadline(time.Now().Add(10 * time.Second))
-		if err := c.WriteMessage(websocket.TextMessage, message); err != nil {
+		if err := safeWrite(c, websocket.TextMessage, message); err != nil {
 			slog.Warn("ws write error", "agent", agentID, "err", err)
 		}
 	}
@@ -291,8 +320,7 @@ func DispatchTask(agentID string, taskData map[string]interface{}) error {
 	}
 
 	for _, c := range list {
-		c.SetWriteDeadline(time.Now().Add(10 * time.Second))
-		if err := c.WriteJSON(taskData); err != nil {
+		if err := safeWriteJSON(c, taskData); err != nil {
 			slog.Warn("ws dispatch error", "agent", agentID, "err", err)
 		}
 	}
@@ -300,6 +328,7 @@ func DispatchTask(agentID string, taskData map[string]interface{}) error {
 }
 
 func removeConnection(id string, conn *websocket.Conn) {
+	connWriteMu.Delete(conn) // release the per-connection write mutex
 	conns, ok := activeConnections.Load(id)
 	if !ok {
 		return
@@ -510,7 +539,7 @@ func HandleClientWS(w http.ResponseWriter, r *http.Request, appID string) {
 	slog.Info("client ws connected", "id", clientID)
 
 	// Send welcome message
-	conn.WriteMessage(websocket.TextMessage, []byte(`{"type":"server:welcome"}`))
+	safeWrite(conn, websocket.TextMessage, []byte(`{"type":"server:welcome"}`))
 
 	// Read loop — keep connection alive
 	go func() {
@@ -542,7 +571,7 @@ func HandleClientWS(w http.ResponseWriter, r *http.Request, appID string) {
 		ticker := time.NewTicker(30 * time.Second)
 		defer ticker.Stop()
 		for range ticker.C {
-			if err := conn.WriteMessage(websocket.PingMessage, nil); err != nil {
+			if err := safeWrite(conn, websocket.PingMessage, nil); err != nil {
 				return
 			}
 		}
@@ -560,8 +589,7 @@ func BroadcastToAllClients(message []byte) {
 		}
 		conns := value.([]*websocket.Conn)
 		for _, c := range conns {
-			c.SetWriteDeadline(time.Now().Add(10 * time.Second))
-			if err := c.WriteMessage(websocket.TextMessage, message); err != nil {
+			if err := safeWrite(c, websocket.TextMessage, message); err != nil {
 				slog.Debug("ws broadcast write error", "err", err)
 			}
 		}
@@ -582,11 +610,11 @@ func GetAgentAppID(agentID string) string {
 func BroadcastToApp(appID string, message []byte) {
 	conns, ok := activeConnections.Load(appID)
 	if !ok {
+		slog.Warn("ws broadcast target not connected", "app_id", appID)
 		return
 	}
 	for _, c := range conns.([]*websocket.Conn) {
-		c.SetWriteDeadline(time.Now().Add(10 * time.Second))
-		if err := c.WriteMessage(websocket.TextMessage, message); err != nil {
+		if err := safeWrite(c, websocket.TextMessage, message); err != nil {
 			slog.Warn("ws write error", "app_id", appID, "err", err)
 		}
 	}
