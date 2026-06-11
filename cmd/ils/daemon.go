@@ -413,8 +413,38 @@ func handleChatEvent(evt map[string]interface{}, cfg daemonCfg) {
 	}
 	fmt.Printf("[chat] → orchestrator task: %s\n", taskID[:8])
 
-	result := pollOrchestratorResult(cfg.OrchestratorURL, cfg.Token, taskID, 30*time.Second)
+	// Trigger immediate dispatch: Orchestrator only broadcasts task:dispatch when an
+	// agent calls POST /tasks/poll. Without this, the task sits queued until the 2-min
+	// scanner picks it up — too slow for interactive chat.
+	go triggerSelfPoll(cfg)
+
+	result := pollOrchestratorResult(cfg.OrchestratorURL, cfg.Token, taskID, 90*time.Second)
 	sendGatewayChatReply(cfg, from, convID, result)
+}
+
+// triggerSelfPoll calls POST /tasks/poll so the Orchestrator immediately leases
+// and broadcasts the just-created chat task back to this agent via Gateway WS.
+// Without this, tasks sit in queued until the 2-min scanner fires.
+func triggerSelfPoll(cfg daemonCfg) {
+	time.Sleep(300 * time.Millisecond) // let the DB commit
+	body, _ := json.Marshal(map[string]interface{}{
+		"agent_id":   cfg.AgentID,
+		"agent_name": cfg.AgentName,
+		"agent_type": cfg.AgentType,
+	})
+	req, _ := http.NewRequest("POST", cfg.OrchestratorURL+"/tasks/poll", bytes.NewReader(body))
+	req.Header.Set("Content-Type", "application/json")
+	if cfg.Token != "" {
+		req.Header.Set("Authorization", "Bearer "+cfg.Token)
+	}
+	client := &http.Client{Timeout: 10 * time.Second}
+	resp, err := client.Do(req)
+	if err != nil {
+		slog.Warn("self-poll failed", "err", err)
+		return
+	}
+	defer resp.Body.Close()
+	slog.Info("self-poll triggered", "status", resp.StatusCode)
 }
 
 // sendGatewayChatReply posts the agent reply back through Gateway POST /chat.
