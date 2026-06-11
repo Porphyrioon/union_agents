@@ -3,6 +3,7 @@ package gateway
 import (
 	"context"
 	"crypto/hmac"
+	"crypto/rand"
 	"crypto/sha256"
 	"encoding/hex"
 	"fmt"
@@ -470,14 +471,18 @@ func envDefault(key, fallback string) string {
 	return fallback
 }
 
-// randString generates a random alphanumeric string of given length
+// randString generates a cryptographically-secure random alphanumeric string.
+// Used to mint per-identity signing secrets and app_ids — a predictable generator
+// here would let an attacker forge tokens for any app_id and impersonate agents/clients.
 func randString(length int) string {
 	const charset = "abcdefghijklmnopqrstuvwxyzABCDEFGHIJKLMNOPQRSTUVWXYZ0123456789"
 	b := make([]byte, length)
-	seed := time.Now().UnixNano()
-	for i := 0; i < length; i++ {
-		seed = (seed*1103515245 + 12345) & 0x7fffffff // Simple LCG, not crypto-grade
-		b[i] = charset[seed%int64(len(charset))]
+	if _, err := rand.Read(b); err != nil {
+		// crypto/rand should never fail; if it does, fail loud rather than emit weak secrets.
+		panic(fmt.Sprintf("crypto/rand failed: %v", err))
+	}
+	for i := range b {
+		b[i] = charset[int(b[i])%len(charset)]
 	}
 	return string(b)
 }
