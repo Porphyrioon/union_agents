@@ -132,7 +132,8 @@ func daemonRun() {
 	// (don't wait for first chat message — cover daemon restarts with pending replies)
 	if cfg.BridgeDir != "" {
 		startBridgeOutboxWatcher(cfg)
-		slog.Info("bridge outbox watcher started at daemon init", "dir", cfg.BridgeDir)
+		ensureInboxSocket(cfg.BridgeDir) // Unix socket for instant inbox notification
+		slog.Info("bridge initialized", "dir", cfg.BridgeDir)
 	}
 
 	// 6. Main event loop — execute tasks as they arrive via WebSocket
