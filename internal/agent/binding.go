@@ -29,6 +29,12 @@ type RuntimeSchema struct {
 	DoctorCmd   string            // CLI to run for the health check (empty = none)
 	DoctorArgs  []string
 	RemoteURL   string            // HTTP endpoint for remote runtimes (empty = local CLI)
+
+	// ChatPromptWrapper wraps raw chat text into a prompt suitable for the coding agent.
+	// Without this, coding agents output tool calls, auth flows, and session init logs
+	// as "chat replies" — which is how Feishu QR codes ended up in OB.
+	// The wrapper MUST tell the agent: concise reply only, no tool output, no auth.
+	ChatPromptWrapper string // {text} placeholder is replaced with the raw chat message
 }
 
 // BindingResult is the outcome of LookupRuntime.
@@ -41,6 +47,9 @@ type BindingResult struct {
 
 // knownRuntimes is the registry of officially supported agent runtimes.
 // generic and shell are deliberately excluded — they are not AI Agents.
+//
+// ChatPromptWrapper is CRITICAL: without it, coding agents dump tool calls,
+// auth flows, and session init logs as "chat replies" into the OB window.
 var knownRuntimes = map[string]RuntimeSchema{
 	"reasonix": {
 		Type:        "reasonix",
@@ -49,6 +58,7 @@ var knownRuntimes = map[string]RuntimeSchema{
 		Timeout:     120 * time.Second,
 		DoctorCmd:   "reasonix",
 		DoctorArgs:  []string{"--version"},
+		ChatPromptWrapper: "【OB 聊天模式】你正在 Omima Beside 中与用户实时对话。用户消息：" + "{text}" + "\n\n要求：只用自然语言简洁回复（≤200字）。禁止输出工具调用、初始化日志、认证流程、二维码。直接回答即可。",
 	},
 	"claude_code": {
 		Type:        "claude_code",
@@ -57,6 +67,7 @@ var knownRuntimes = map[string]RuntimeSchema{
 		Timeout:     120 * time.Second,
 		DoctorCmd:   "claude",
 		DoctorArgs:  []string{"--version"},
+		ChatPromptWrapper: "【OB Chat Mode】You are chatting with a user in Omima Beside. User message: " + "{text}" + "\n\nReply concisely in natural language (≤200 words). Do NOT output tool calls, init logs, auth flows, or QR codes. Just answer directly.",
 	},
 	"codex": {
 		Type:        "codex",
@@ -65,6 +76,7 @@ var knownRuntimes = map[string]RuntimeSchema{
 		Timeout:     120 * time.Second,
 		DoctorCmd:   "code",
 		DoctorArgs:  []string{"--version"},
+		ChatPromptWrapper: "【OB Chat Mode】You are chatting with a user in Omima Beside. User message: " + "{text}" + "\n\nReply concisely in natural language (≤200 words). Do NOT output tool calls, init logs, auth flows, or QR codes. Just answer directly.",
 	},
 	"opencode": {
 		Type:        "opencode",
@@ -73,6 +85,7 @@ var knownRuntimes = map[string]RuntimeSchema{
 		Timeout:     120 * time.Second,
 		DoctorCmd:   "opencode",
 		DoctorArgs:  []string{"--version"},
+		ChatPromptWrapper: "【OB Chat Mode】You are chatting with a user in Omima Beside. User message: " + "{text}" + "\n\nReply concisely in natural language (≤200 words). Do NOT output tool calls, init logs, auth flows, or QR codes. Just answer directly.",
 	},
 	"hermes": {
 		Type:       "hermes",
@@ -133,6 +146,15 @@ func (r RuntimeSchema) BuildArgs(prompt string) []string {
 		args[i] = strings.ReplaceAll(a, "{prompt}", prompt)
 	}
 	return args
+}
+
+// WrapChatPrompt wraps raw chat text for coding agents so they reply concisely
+// instead of dumping tool calls, auth flows, and session init logs into OB.
+func (r RuntimeSchema) WrapChatPrompt(rawText string) string {
+	if r.ChatPromptWrapper == "" {
+		return rawText
+	}
+	return strings.ReplaceAll(r.ChatPromptWrapper, "{text}", rawText)
 }
 
 func knownTypeList() string {

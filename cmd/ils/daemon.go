@@ -542,7 +542,8 @@ func handleChatEvent(evt map[string]interface{}, cfg daemonCfg) {
 		}
 
 		// Local CLI runtime
-		args := binding.Runtime.BuildArgs(text)
+		wrappedPrompt := binding.Runtime.WrapChatPrompt(text)
+		args := binding.Runtime.BuildArgs(wrappedPrompt)
 		ctx, cancel := context.WithTimeout(context.Background(), binding.Runtime.Timeout)
 		defer cancel()
 
