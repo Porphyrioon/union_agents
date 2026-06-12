@@ -34,6 +34,7 @@ type daemonCfg struct {
 	Username        string
 	Password        string
 	Token           string
+	BridgeDir       string // non-empty = bridge mode (inbox/outbox file exchange)
 }
 
 func loadDaemonConfig() daemonCfg {
@@ -46,6 +47,7 @@ func loadDaemonConfig() daemonCfg {
 		AgentType:       envOr("AGENT_TYPE", "claude_code"),
 		Username:        envOr("GATEWAY_USERNAME", "admin"),
 		Password:        os.Getenv("GATEWAY_PASSWORD"),
+		BridgeDir:       os.Getenv("ILS_BRIDGE_DIR"),
 	}
 }
 
@@ -488,14 +490,14 @@ func sendGatewayEventAck(conn *websocket.Conn, writeMu *sync.Mutex, eventKey str
 }
 
 // handleChatEvent receives a real-time chat message from Gateway and replies immediately.
-// We log the message as an Orchestrator task for audit but do NOT dispatch it back for
-// shell execution — running chat text as a PowerShell command would always fail and
-// trigger the Orchestrator circuit breaker, marking the agent as degraded/dead.
+// In normal mode: spawns a CLI subprocess (reasonix run / claude run ...).
+// In bridge mode (BridgeDir != ""): writes to inbox.ndjson and lets the agent poll outbox.ndjson.
 func handleChatEvent(evt map[string]interface{}, cfg daemonCfg) {
 	from, _ := evt["from"].(string)
 	text, _ := evt["text"].(string)
 	convID, _ := evt["conv_id"].(string)
 	targetAgentID, _ := evt["target_agent_id"].(string)
+	eventID, _ := evt["event_id"].(string)
 
 	if text == "" {
 		return
@@ -506,6 +508,17 @@ func handleChatEvent(evt map[string]interface{}, cfg daemonCfg) {
 	}
 
 	fmt.Printf("\n[chat] %s → me\n  text: %s\n", from, text)
+
+	// ── Bridge mode: write to inbox, let agent process via file exchange ──
+	if cfg.BridgeDir != "" {
+		if err := writeBridgeInbox(cfg.BridgeDir, eventID, from, convID, text); err != nil {
+			slog.Error("bridge inbox write", "err", err)
+			sendGatewayChatReply(cfg, from, convID, "⚠️ bridge inbox error: "+err.Error())
+		}
+		// Start outbox watcher once (idempotent: no-op if already running)
+		startBridgeOutboxWatcher(cfg)
+		return
+	}
 
 	// Invoke the agent via the Agent Binding Contract.
 	// Local CLI runtimes: exec the binary.  Remote runtimes (e.g. hermes): HTTP POST.

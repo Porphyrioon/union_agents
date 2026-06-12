@@ -74,6 +74,8 @@ daemon 环境变量:
   GATEWAY_PASSWORD  Gateway 登录密码
   AGENT_ID          Agent ID（空则自动注册）
   AGENT_NAME        Agent 显示名（默认 hostname-ils）
+  ILS_BRIDGE_DIR    桥模式目录（设此值后 daemon 不作子进程，写 inbox.ndjson）
+                    见 deploy/docs/O4-bridge-handoff.md
 
 示例:
   GATEWAY_PASSWORD=*** %[1]s daemon
