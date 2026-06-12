@@ -8,7 +8,6 @@ import (
 	"flag"
 	"fmt"
 	"io"
-	"net"
 	"net/http"
 	"net/url"
 	"os"
@@ -122,6 +121,9 @@ func consumeGatewayEvents(cfg eventConsumerCfg) error {
 	}
 	defer conn.Close()
 
+	if err := completeClientReadyHandshake(conn); err != nil {
+		return err
+	}
 	fmt.Fprintf(os.Stderr, "[event] ready event_key=%s app_id=%s\n", cfg.EventKey, identity.AppID)
 
 	count := 0
@@ -132,25 +134,35 @@ func consumeGatewayEvents(cfg eventConsumerCfg) error {
 		}
 		count += replayed
 	}
+	// Close the connection when the context is cancelled so ReadMessage
+	// unblocks immediately instead of relying on short read-deadline polling,
+	// which triggers gorilla/websocket's "repeated read on failed connection" panic.
+	readDone := make(chan struct{})
+	defer close(readDone)
+	go func() {
+		select {
+		case <-ctx.Done():
+			conn.Close()
+		case <-readDone:
+		}
+	}()
+
+	// No read deadline — we rely on ctx cancellation (→ conn.Close) to unblock.
+	conn.SetReadDeadline(time.Time{})
+
 	for {
 		if cfg.MaxEvents > 0 && count >= cfg.MaxEvents {
 			reason = "limit"
 			break
 		}
-		select {
-		case <-ctx.Done():
-			break
-		default:
-		}
 		if ctx.Err() != nil {
 			break
 		}
 
-		conn.SetReadDeadline(time.Now().Add(1 * time.Second))
 		_, raw, err := conn.ReadMessage()
 		if err != nil {
-			if ne, ok := err.(net.Error); ok && ne.Timeout() {
-				continue
+			if ctx.Err() != nil {
+				break // timeout or signal — normal exit
 			}
 			return err
 		}
@@ -172,6 +184,33 @@ func consumeGatewayEvents(cfg eventConsumerCfg) error {
 
 	fmt.Fprintf(os.Stderr, "[event] exited event_key=%s received=%d reason=%s\n", cfg.EventKey, count, reason)
 	return nil
+}
+
+func completeClientReadyHandshake(conn *websocket.Conn) error {
+	conn.SetReadDeadline(time.Now().Add(5 * time.Second))
+	_, raw, err := conn.ReadMessage()
+	if err != nil {
+		return err
+	}
+	conn.SetReadDeadline(time.Time{})
+	var evt map[string]interface{}
+	if err := json.Unmarshal(raw, &evt); err != nil {
+		return err
+	}
+	if evt["type"] != "server:welcome" {
+		return fmt.Errorf("expected server:welcome, got %v", evt["type"])
+	}
+	connectionID, _ := evt["connection_id"].(string)
+	if connectionID == "" {
+		return fmt.Errorf("server:welcome missing connection_id")
+	}
+	ready := map[string]interface{}{
+		"type":          "client.ready",
+		"connection_id": connectionID,
+		"ts":            time.Now().UTC().Format(time.RFC3339),
+	}
+	conn.SetWriteDeadline(time.Now().Add(10 * time.Second))
+	return conn.WriteJSON(ready)
 }
 
 func cmdEventStatus(args []string) {

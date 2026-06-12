@@ -14,6 +14,7 @@ import (
 	"os/signal"
 	"runtime"
 	"strings"
+	"sync"
 	"syscall"
 	"time"
 
@@ -51,6 +52,22 @@ func envOr(key, fallback string) string {
 		return v
 	}
 	return fallback
+}
+
+// agentCLICommand maps AGENT_TYPE to the local CLI.  Each CLI handles its own auth.
+func agentCLICommand(agentType, prompt string) (exe string, args []string) {
+	switch agentType {
+	case "reasonix":
+		return "reasonix", []string{"run", prompt}
+	case "claude_code":
+		return "claude", []string{"run", prompt}
+	case "codex":
+		return "code", []string{"run", prompt}
+	case "opencode":
+		return "opencode", []string{"run", prompt}
+	default:
+		return "claude", []string{"run", prompt}
+	}
 }
 
 // ── Entrypoint ────────────────────────────────────────────────
@@ -319,6 +336,7 @@ func wsLoopWithTasks(ctx context.Context, cfg daemonCfg, taskChan chan map[strin
 
 		backoff = 2 * time.Second
 		slog.Info("ws connected to gateway", "url", wsURL)
+		var wsWriteMu sync.Mutex
 
 		// Ping keeper
 		pingDone := make(chan struct{})
@@ -331,8 +349,11 @@ func wsLoopWithTasks(ctx context.Context, cfg daemonCfg, taskChan chan map[strin
 				case <-ctx.Done():
 					return
 				case <-tk.C:
+					wsWriteMu.Lock()
 					conn.SetWriteDeadline(time.Now().Add(10 * time.Second))
-					if err := conn.WriteMessage(websocket.PingMessage, nil); err != nil {
+					err := conn.WriteMessage(websocket.PingMessage, nil)
+					wsWriteMu.Unlock()
+					if err != nil {
 						return
 					}
 				}
@@ -358,6 +379,16 @@ func wsLoopWithTasks(ctx context.Context, cfg daemonCfg, taskChan chan map[strin
 
 			var evt map[string]interface{}
 			if json.Unmarshal(raw, &evt) == nil {
+				if shouldSendAgentReady(evt) {
+					if err := sendGatewayReady(conn, &wsWriteMu, "agent.ready", evt); err != nil {
+						slog.Warn("agent ready failed", "err", err)
+					}
+				}
+				if shouldAckChatEvent(evt, cfg.AgentID) {
+					if err := sendGatewayEventAck(conn, &wsWriteMu, "chat", evt); err != nil {
+						slog.Warn("chat ack failed", "err", err)
+					}
+				}
 				handleGatewayEvent(evt, taskChan, cfg)
 			}
 		}
@@ -395,6 +426,56 @@ func handleGatewayEvent(evt map[string]interface{}, taskChan chan map[string]int
 	}
 }
 
+func shouldSendAgentReady(evt map[string]interface{}) bool {
+	t, _ := evt["type"].(string)
+	connectionID, _ := evt["connection_id"].(string)
+	return t == "server:welcome" && connectionID != ""
+}
+
+func sendGatewayReady(conn *websocket.Conn, writeMu *sync.Mutex, readyType string, evt map[string]interface{}) error {
+	connectionID, _ := evt["connection_id"].(string)
+	if connectionID == "" {
+		return nil
+	}
+	ready := map[string]interface{}{
+		"type":          readyType,
+		"connection_id": connectionID,
+		"ts":            time.Now().UTC().Format(time.RFC3339),
+	}
+	writeMu.Lock()
+	defer writeMu.Unlock()
+	conn.SetWriteDeadline(time.Now().Add(10 * time.Second))
+	return conn.WriteJSON(ready)
+}
+
+func shouldAckChatEvent(evt map[string]interface{}, agentID string) bool {
+	if agentID == "" {
+		return false
+	}
+	t, _ := evt["type"].(string)
+	targetAgentID, _ := evt["target_agent_id"].(string)
+	eventID, _ := evt["event_id"].(string)
+	return t == "chat" && targetAgentID == agentID && eventID != ""
+}
+
+func sendGatewayEventAck(conn *websocket.Conn, writeMu *sync.Mutex, eventKey string, evt map[string]interface{}) error {
+	eventID, _ := evt["event_id"].(string)
+	if eventID == "" {
+		return nil
+	}
+	ack := map[string]interface{}{
+		"type":      "event:ack",
+		"event_key": eventKey,
+		"event_id":  eventID,
+		"status":    "ack",
+		"ts":        time.Now().UTC().Format(time.RFC3339),
+	}
+	writeMu.Lock()
+	defer writeMu.Unlock()
+	conn.SetWriteDeadline(time.Now().Add(10 * time.Second))
+	return conn.WriteJSON(ack)
+}
+
 // handleChatEvent receives a real-time chat message from Gateway and replies immediately.
 // We log the message as an Orchestrator task for audit but do NOT dispatch it back for
 // shell execution — running chat text as a PowerShell command would always fail and
@@ -415,12 +496,36 @@ func handleChatEvent(evt map[string]interface{}, cfg daemonCfg) {
 
 	fmt.Printf("\n[chat] %s → me\n  text: %s\n", from, text)
 
-	// Reply directly via Gateway — no Orchestrator task needed.
-	// Creating an Orchestrator task with target_agent_id set would cause the Orchestrator
-	// to dispatch it back to this daemon, which would run the chat text as a shell command
-	// and trigger the circuit breaker.
-	reply := fmt.Sprintf("[%s] recv: %s\n\ndaemon direct-mode — LLM reply TBD.", cfg.AgentName, text)
-	sendGatewayChatReply(cfg, from, convID, reply)
+	// Invoke the local CLI subprocess.  The daemon holds NO API keys —
+	// each CLI is responsible for its own authentication (reasonix.toml, claude login, etc.).
+	go func() {
+		exe, args := agentCLICommand(cfg.AgentType, text)
+		ctx, cancel := context.WithTimeout(context.Background(), 120*time.Second)
+		defer cancel()
+
+		fullPath, lookupErr := exec.LookPath(exe)
+		if lookupErr != nil {
+			reply := fmt.Sprintf("⚠️ CLI `%s` not found on PATH — check agent installation", exe)
+			sendGatewayChatReply(cfg, from, convID, reply)
+			return
+		}
+
+		cmd := exec.CommandContext(ctx, fullPath, args...)
+		cmd.Env = os.Environ() // inherit any env vars the CLI needs
+		out, runErr := cmd.CombinedOutput()
+
+		reply := strings.TrimSpace(string(out))
+		if runErr != nil {
+			reply = fmt.Sprintf("⚠️ %s error: %v\n%s", exe, runErr, reply)
+		}
+		if reply == "" {
+			reply = fmt.Sprintf("[%s] completed with no output", exe)
+		}
+		if len(reply) > 4000 {
+			reply = reply[:4000] + "\n...(truncated)"
+		}
+		sendGatewayChatReply(cfg, from, convID, reply)
+	}()
 }
 
 // triggerSelfPoll calls POST /tasks/poll so the Orchestrator immediately leases
@@ -463,7 +568,7 @@ func sendGatewayChatReply(cfg daemonCfg, replyTo, convID, text string) {
 	body := map[string]interface{}{
 		"from_agent_id":   cfg.AgentID,
 		"from":            cfg.AgentName,
-		"target_agent_id": "",    // empty → Gateway BroadcastToAllClients → OB receives
+		"target_agent_id": "", // empty → Gateway BroadcastToAllClients → OB receives
 		"text":            text,
 		"conv_id":         convID,
 	}
@@ -482,7 +587,6 @@ func sendGatewayChatReply(cfg daemonCfg, replyTo, convID, text string) {
 	defer resp.Body.Close()
 	fmt.Printf("[chat] reply → %s (conv: %s)\n", replyTo, convID)
 }
-
 
 // ── Task execution ────────────────────────────────────────────
 

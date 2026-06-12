@@ -60,6 +60,19 @@ type EventKeyStatus struct {
 	Pending     int    `json:"pending"`
 }
 
+type ConnectionStatus struct {
+	ConnectionID string    `json:"connection_id"`
+	ConsumerID   string    `json:"consumer_id"`
+	AppID        string    `json:"app_id,omitempty"`
+	Kind         string    `json:"kind"`
+	AgentID      string    `json:"agent_id,omitempty"`
+	Ready        bool      `json:"ready"`
+	ReadyType    string    `json:"ready_type,omitempty"`
+	ConnectedAt  time.Time `json:"connected_at"`
+	ReadyAt      time.Time `json:"ready_at,omitempty"`
+	LastSeenAt   time.Time `json:"last_seen_at"`
+}
+
 type bufferedEvent struct {
 	EventID  string
 	EventKey string
@@ -104,6 +117,10 @@ var (
 	eventMu       sync.Mutex
 	eventDelivery = map[string]*eventDeliveryRecord{}
 	eventBuffer   []bufferedEvent
+
+	connectionMu     sync.Mutex
+	connectionStatus = map[string]*ConnectionStatus{}
+	connToID         = &sync.Map{} // *websocket.Conn → connection_id
 )
 
 const (
@@ -132,6 +149,75 @@ func safeWriteJSON(c *websocket.Conn, v interface{}) error {
 	defer mu.Unlock()
 	c.SetWriteDeadline(time.Now().Add(10 * time.Second))
 	return c.WriteJSON(v)
+}
+
+func newConnectionID() string {
+	return "conn_" + randString(16)
+}
+
+func appIdentity(appID string) *AppIdentity {
+	if appID == "" {
+		return nil
+	}
+	if val, ok := identityDB.Load(appID); ok {
+		return val.(*AppIdentity)
+	}
+	return nil
+}
+
+func registerConnection(conn *websocket.Conn, consumerID, appID, kind, agentID string) string {
+	connectionID := newConnectionID()
+	now := time.Now().UTC()
+	connToID.Store(conn, connectionID)
+	connectionMu.Lock()
+	connectionStatus[connectionID] = &ConnectionStatus{
+		ConnectionID: connectionID,
+		ConsumerID:   consumerID,
+		AppID:        appID,
+		Kind:         kind,
+		AgentID:      agentID,
+		ConnectedAt:  now,
+		LastSeenAt:   now,
+	}
+	connectionMu.Unlock()
+	return connectionID
+}
+
+func markConnectionSeen(connectionID string) {
+	connectionMu.Lock()
+	defer connectionMu.Unlock()
+	if rec := connectionStatus[connectionID]; rec != nil {
+		rec.LastSeenAt = time.Now().UTC()
+	}
+}
+
+func markConnectionReady(connectionID, readyType string) {
+	connectionMu.Lock()
+	defer connectionMu.Unlock()
+	if rec := connectionStatus[connectionID]; rec != nil {
+		rec.Ready = true
+		rec.ReadyType = readyType
+		rec.ReadyAt = time.Now().UTC()
+		rec.LastSeenAt = rec.ReadyAt
+	}
+}
+
+func removeConnectionStatus(conn *websocket.Conn) {
+	if val, ok := connToID.LoadAndDelete(conn); ok {
+		connectionMu.Lock()
+		delete(connectionStatus, val.(string))
+		connectionMu.Unlock()
+	}
+}
+
+func ConnectionStatusSnapshot() []ConnectionStatus {
+	connectionMu.Lock()
+	defer connectionMu.Unlock()
+	out := make([]ConnectionStatus, 0, len(connectionStatus))
+	for _, rec := range connectionStatus {
+		out = append(out, *rec)
+	}
+	return out
 }
 
 // InitPool stores the DB pool for identity persistence.
@@ -261,7 +347,7 @@ func AuthMiddleware(pool *pgxpool.Pool) func(http.Handler) http.Handler {
 
 			path := r.URL.Path
 			// Allow internal broadcast and health checks without token
-			if path == "/auth/login" || path == "/health" || path == "/broadcast" || path == "/chat" || path == "/events/status" || path == "/events/replay" || path == "/register/client" || r.Method == "OPTIONS" {
+			if path == "/auth/login" || path == "/health" || path == "/broadcast" || path == "/chat" || path == "/api/gateway/chat" || path == "/events/status" || path == "/events/replay" || path == "/events/ack" || path == "/register/client" || r.Method == "OPTIONS" {
 				next.ServeHTTP(w, r)
 				return
 			}
@@ -292,6 +378,7 @@ func HandleAgentOutput(w http.ResponseWriter, r *http.Request, pool *pgxpool.Poo
 		slog.Error("ws upgrade", "agent", agentID, "err", err)
 		return
 	}
+	connectionID := registerConnection(conn, agentID, "", "agent", agentID)
 
 	// Track connection
 	conns, _ := activeConnections.LoadOrStore(agentID, []*websocket.Conn{})
@@ -300,12 +387,21 @@ func HandleAgentOutput(w http.ResponseWriter, r *http.Request, pool *pgxpool.Poo
 	activeConnections.Store(agentID, connList)
 
 	slog.Info("ws connected", "agent", agentID, "total", len(connList))
+	safeWriteJSON(conn, map[string]interface{}{
+		"type":           "server:welcome",
+		"connection_id":  connectionID,
+		"consumer_id":    agentID,
+		"kind":           "agent",
+		"agent_id":       agentID,
+		"ready_required": true,
+	})
 
 	// Read loop — keep connection alive and handle incoming messages
 	go func() {
 		defer func() {
 			conn.Close()
 			removeConnection(agentID, conn)
+			removeConnectionStatus(conn)
 		}()
 
 		conn.SetReadDeadline(time.Now().Add(60 * time.Second))
@@ -322,6 +418,7 @@ func HandleAgentOutput(w http.ResponseWriter, r *http.Request, pool *pgxpool.Poo
 				}
 				return
 			}
+			markConnectionSeen(connectionID)
 			handleWSControlMessage(agentID, msg)
 			slog.Info("ws message", "agent", agentID, "msg", string(msg))
 		}
@@ -585,6 +682,13 @@ func HandleClientWS(w http.ResponseWriter, r *http.Request, appID string) {
 	if clientID == "" {
 		clientID = "client-" + fmt.Sprintf("%p", conn)
 	}
+	kind := "client"
+	agentID := ""
+	if identity := appIdentity(appID); identity != nil {
+		kind = identity.Type
+		agentID = identity.AgentID
+	}
+	connectionID := registerConnection(conn, clientID, appID, kind, agentID)
 
 	conns, _ := activeConnections.LoadOrStore(clientID, []*websocket.Conn{})
 	connList := conns.([]*websocket.Conn)
@@ -594,13 +698,22 @@ func HandleClientWS(w http.ResponseWriter, r *http.Request, appID string) {
 	slog.Info("client ws connected", "id", clientID)
 
 	// Send welcome message
-	safeWrite(conn, websocket.TextMessage, []byte(`{"type":"server:welcome"}`))
+	safeWriteJSON(conn, map[string]interface{}{
+		"type":           "server:welcome",
+		"connection_id":  connectionID,
+		"consumer_id":    clientID,
+		"app_id":         appID,
+		"kind":           kind,
+		"agent_id":       agentID,
+		"ready_required": true,
+	})
 
 	// Read loop — keep connection alive
 	go func() {
 		defer func() {
 			conn.Close()
 			removeConnection(clientID, conn)
+			removeConnectionStatus(conn)
 			slog.Info("client ws disconnected", "id", clientID)
 		}()
 
@@ -618,6 +731,7 @@ func HandleClientWS(w http.ResponseWriter, r *http.Request, appID string) {
 				}
 				return
 			}
+			markConnectionSeen(connectionID)
 			handleWSControlMessage(clientID, msg)
 		}
 	}()
@@ -816,19 +930,26 @@ func EventStatusSnapshot() map[string]interface{} {
 		events = append(events, *status)
 	}
 	return map[string]interface{}{
-		"status": "ok",
-		"events": events,
+		"status":      "ok",
+		"events":      events,
+		"connections": ConnectionStatusSnapshot(),
 	}
 }
 
 func handleWSControlMessage(consumerID string, raw []byte) {
 	var msg struct {
-		Type     string `json:"type"`
-		EventID  string `json:"event_id"`
-		EventKey string `json:"event_key"`
-		Status   string `json:"status"`
+		Type         string `json:"type"`
+		EventID      string `json:"event_id"`
+		EventKey     string `json:"event_key"`
+		Status       string `json:"status"`
+		ConnectionID string `json:"connection_id"`
 	}
 	if err := json.Unmarshal(raw, &msg); err != nil {
+		return
+	}
+	if msg.Type == "client.ready" || msg.Type == "agent.ready" {
+		markConnectionReady(msg.ConnectionID, msg.Type)
+		slog.Info("connection ready", "connection_id", msg.ConnectionID, "consumer", consumerID, "type", msg.Type)
 		return
 	}
 	if msg.Type != "event:ack" && msg.Type != "event:nack" {
@@ -883,4 +1004,8 @@ func recordEventConsumerStatus(eventID, eventKey, consumerID, status string) {
 	}
 	rec.LastUpdated = time.Now().UTC()
 	slog.Info("event consumer status", "event_id", eventID, "event_key", rec.EventKey, "consumer", consumerID, "status", status)
+}
+
+func RecordEventConsumerStatus(eventID, eventKey, consumerID, status string) {
+	recordEventConsumerStatus(eventID, eventKey, consumerID, status)
 }
