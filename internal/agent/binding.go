@@ -28,6 +28,7 @@ type RuntimeSchema struct {
 	Timeout     time.Duration     // execution timeout
 	DoctorCmd   string            // CLI to run for the health check (empty = none)
 	DoctorArgs  []string
+	RemoteURL   string            // HTTP endpoint for remote runtimes (empty = local CLI)
 }
 
 // BindingResult is the outcome of LookupRuntime.
@@ -79,6 +80,7 @@ var knownRuntimes = map[string]RuntimeSchema{
 		Timeout:    120 * time.Second,
 		DoctorCmd:  "curl",
 		DoctorArgs: []string{"-sf", "http://127.0.0.1:8000/health"},
+		RemoteURL:  "http://127.0.0.1:8000/api/chat",
 	},
 }
 

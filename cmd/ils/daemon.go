@@ -6,6 +6,7 @@ import (
 	"crypto/tls"
 	"encoding/json"
 	"fmt"
+	"io"
 	"log/slog"
 	"net/http"
 	"net/url"
@@ -506,9 +507,8 @@ func handleChatEvent(evt map[string]interface{}, cfg daemonCfg) {
 
 	fmt.Printf("\n[chat] %s → me\n  text: %s\n", from, text)
 
-	// Invoke the local CLI subprocess via the Agent Binding Contract.
-	// No silent fallback to "claude run" — unknown/missing runtimes return a
-	// structured error visible to the user instead of an infinite "typing" state.
+	// Invoke the agent via the Agent Binding Contract.
+	// Local CLI runtimes: exec the binary.  Remote runtimes (e.g. hermes): HTTP POST.
 	go func() {
 		binding := agent.LookupRuntime(cfg.AgentType)
 		if !binding.OK {
@@ -525,12 +525,29 @@ func handleChatEvent(evt map[string]interface{}, cfg daemonCfg) {
 			return
 		}
 
+		// Remote runtime → HTTP POST to the agent's RemoteURL
+		if binding.Runtime.RemoteURL != "" {
+			reply, err := forwardToRemoteAgent(binding.Runtime, from, text, convID, cfg.AgentID)
+			if err != nil {
+				reply = fmt.Sprintf("⚠️ %s remote error: %v\n%s", binding.Runtime.Type, err, reply)
+			}
+			if reply == "" {
+				reply = fmt.Sprintf("[%s] remote agent returned no content", binding.Runtime.Type)
+			}
+			if len(reply) > 4000 {
+				reply = reply[:4000] + "\n...(truncated)"
+			}
+			sendGatewayChatReply(cfg, from, convID, reply)
+			return
+		}
+
+		// Local CLI runtime
 		args := binding.Runtime.BuildArgs(text)
 		ctx, cancel := context.WithTimeout(context.Background(), binding.Runtime.Timeout)
 		defer cancel()
 
 		cmd := exec.CommandContext(ctx, binding.ExePath, args...)
-		cmd.Env = os.Environ() // inherit any env vars the CLI needs
+		cmd.Env = os.Environ()
 		out, runErr := cmd.CombinedOutput()
 
 		reply := strings.TrimSpace(string(out))
@@ -545,6 +562,29 @@ func handleChatEvent(evt map[string]interface{}, cfg daemonCfg) {
 		}
 		sendGatewayChatReply(cfg, from, convID, reply)
 	}()
+}
+
+// forwardToRemoteAgent POSTs a chat message to a remote agent's HTTP endpoint
+// and returns the reply text.
+func forwardToRemoteAgent(rt agent.RuntimeSchema, from, text, convID, agentID string) (string, error) {
+	payload, _ := json.Marshal(map[string]interface{}{
+		"from":      from,
+		"text":      text,
+		"conv_id":   convID,
+		"agent_id":  agentID,
+		"agent_type": rt.Type,
+	})
+	client := &http.Client{Timeout: rt.Timeout}
+	resp, err := client.Post(rt.RemoteURL, "application/json", bytes.NewReader(payload))
+	if err != nil {
+		return "", fmt.Errorf("POST %s: %w", rt.RemoteURL, err)
+	}
+	defer resp.Body.Close()
+	body, _ := io.ReadAll(io.LimitReader(resp.Body, 4000))
+	if resp.StatusCode >= 300 {
+		return string(body), fmt.Errorf("HTTP %d from %s", resp.StatusCode, rt.RemoteURL)
+	}
+	return string(body), nil
 }
 
 // triggerSelfPoll calls POST /tasks/poll so the Orchestrator immediately leases
