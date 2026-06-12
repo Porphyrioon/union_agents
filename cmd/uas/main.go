@@ -1,10 +1,9 @@
 // uas — UnionAgents System 运维工具集
 //
-//	uas fingerprint       采集设备指纹（UUID + MAC → SHA256 hex）
+//	uas fingerprint       采集设备指纹 → SHA256 hex
 package main
 
 import (
-	"encoding/json"
 	"fmt"
 	"os"
 	"path/filepath"
@@ -45,26 +44,10 @@ func printUsage() {
 }
 
 func cmdFingerprint() {
-	// 极简：无额外参数，只支持 --json（默认就是 JSON）
-	jsonOutput := true
-	if len(os.Args) > 2 && os.Args[2] == "--json" {
-		jsonOutput = true
-	}
-
-	fp, err := agent.CollectFingerprint()
+	fp, err := agent.CollectMachineFingerprint()
 	if err != nil {
-		out, _ := json.Marshal(map[string]interface{}{
-			"status": "error",
-			"error":  err.Error(),
-		})
-		fmt.Fprintln(os.Stderr, string(out))
+		fmt.Fprintln(os.Stderr, err.Error())
 		os.Exit(1)
 	}
-
-	if jsonOutput {
-		out, _ := json.MarshalIndent(fp, "", "  ")
-		fmt.Println(string(out))
-	} else {
-		fmt.Println(fp.SHA256)
-	}
+	fmt.Println(fp)
 }

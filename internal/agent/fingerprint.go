@@ -1,4 +1,5 @@
-// Package agent — fingerprint 采集：从系统读取 UUID + MAC，生成 SHA256 设备指纹。
+// Package agent — machine fingerprint collection.
+// Raw UUID and MAC are NEVER exposed outside this package.
 package agent
 
 import (
@@ -9,41 +10,30 @@ import (
 	"strings"
 )
 
-// Fingerprint 是采集到的原始数据和最终的 SHA256 hex。
-type Fingerprint struct {
-	UUID     string `json:"uuid"`
-	MAC      string `json:"mac"`
-	SHA256   string `json:"sha256"`
-}
-
-// CollectFingerprint 执行平台特定的采集，返回 Fingerprint 或错误。
-func CollectFingerprint() (*Fingerprint, error) {
+// CollectMachineFingerprint reads machine UUID + primary MAC, computes
+// SHA256(uuid+"\n"+mac), and returns only the hex hash.
+func CollectMachineFingerprint() (string, error) {
 	uuid, err := collectUUID()
 	if err != nil {
-		return nil, fmt.Errorf("collect uuid: %w", err)
+		return "", fmt.Errorf("collect uuid: %w", err)
 	}
 	uuid = strings.TrimSpace(uuid)
 	if uuid == "" {
-		return nil, fmt.Errorf("empty uuid")
+		return "", fmt.Errorf("empty uuid")
 	}
 
 	mac, err := collectPrimaryMAC()
 	if err != nil {
-		return nil, fmt.Errorf("collect mac: %w", err)
+		return "", fmt.Errorf("collect mac: %w", err)
 	}
 	mac = strings.TrimSpace(mac)
 	if mac == "" {
-		return nil, fmt.Errorf("empty mac")
+		return "", fmt.Errorf("empty mac")
 	}
 
-	raw := strings.TrimSpace(uuid) + "\n" + mac
+	raw := uuid + "\n" + mac
 	hash := sha256.Sum256([]byte(raw))
-
-	return &Fingerprint{
-		UUID:   uuid,
-		MAC:    mac,
-		SHA256: fmt.Sprintf("%x", hash),
-	}, nil
+	return fmt.Sprintf("%x", hash), nil
 }
 
 // collectPrimaryMAC 获取第一个非回环、非空的物理网卡 MAC 地址。
