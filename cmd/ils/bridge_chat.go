@@ -80,7 +80,7 @@ func writeBridgeInbox(dir, eventID, from, convID, text string) error {
 // readline, and gets every message instantly — zero polling, zero scripts.
 //
 // On Linux: Unix domain socket at {BridgeDir}/inbox.sock
-// On Windows: Unix domain socket works in Go 1.21+ (Win10 1803+)
+// On Windows: TCP socket on localhost:{port}, port written to {BridgeDir}/inbox.port
 // Fallback for old Windows: existing ndjson + Get-Content -Wait
 
 type inboxSocketState struct {
@@ -95,7 +95,9 @@ var inboxSocket = &inboxSocketState{
 	clients: make(map[net.Conn]bool),
 }
 
-// ensureInboxSocket creates a Unix domain socket listener in the bridge dir.
+// ensureInboxSocket creates a socket listener in the bridge dir.
+// On Linux: Unix domain socket at {BridgeDir}/inbox.sock
+// On Windows: TCP socket on ***REMOVED***, port written to {BridgeDir}/inbox.port
 // Safe to call multiple times (idempotent after first call).
 func ensureInboxSocket(dir string) {
 	inboxSocket.mu.Lock()
@@ -109,10 +111,21 @@ func ensureInboxSocket(dir string) {
 	// Remove stale socket file from previous run
 	os.Remove(sockPath)
 
+	// Try Unix socket first (Linux / modern Windows with Go 1.21+)
 	listener, err := net.Listen("unix", sockPath)
 	if err != nil {
-		slog.Warn("bridge inbox socket not available", "err", err)
-		return
+		// Fall back to TCP on localhost (Windows compat)
+		listener, err = net.Listen("tcp", "***REMOVED***:0")
+		if err != nil {
+			slog.Warn("bridge inbox socket not available (unix+tcp)", "err", err)
+			return
+		}
+		port := listener.Addr().(*net.TCPAddr).Port
+		portPath := filepath.Join(dir, "inbox.port")
+		os.WriteFile(portPath, []byte(fmt.Sprintf("%d", port)), 0644)
+		slog.Info("bridge inbox socket (TCP fallback)", "port", port)
+	} else {
+		slog.Info("bridge inbox socket (Unix)", "path", sockPath)
 	}
 
 	inboxSocket.listener = listener
@@ -121,8 +134,6 @@ func ensureInboxSocket(dir string) {
 
 	// Accept connections in background
 	go inboxSocket.acceptLoop()
-
-	slog.Info("bridge inbox socket listening", "path", sockPath)
 }
 
 func (s *inboxSocketState) acceptLoop() {
@@ -238,14 +249,28 @@ func cmdBridgeListen(args []string) {
 		time.Sleep(200 * time.Millisecond)
 	}
 
+	// Try Unix socket first
 	conn, err := net.Dial("unix", sockPath)
 	if err != nil {
-		fmt.Fprintf(os.Stderr, "connect to inbox socket: %v\n", err)
-		os.Exit(1)
+		// Fall back to TCP (Windows compat)
+		portPath := filepath.Join(dir, "inbox.port")
+		portData, pErr := os.ReadFile(portPath)
+		if pErr != nil {
+			fmt.Fprintf(os.Stderr, "connect to inbox socket (unix): %v\n", err)
+			fmt.Fprintf(os.Stderr, "no TCP fallback port file either: %v\n", pErr)
+			os.Exit(1)
+		}
+		port := strings.TrimSpace(string(portData))
+		conn, err = net.Dial("tcp", "***REMOVED***:"+port)
+		if err != nil {
+			fmt.Fprintf(os.Stderr, "connect to inbox socket (tcp): %v\n", err)
+			os.Exit(1)
+		}
+		fmt.Fprintf(os.Stderr, "📬 inbox socket connected (TCP port %s), waiting for messages...\n", port)
+	} else {
+		fmt.Fprintf(os.Stderr, "📬 inbox socket connected (Unix), waiting for messages...\n")
 	}
 	defer conn.Close()
-
-	fmt.Fprintf(os.Stderr, "📬 inbox socket connected, waiting for messages...\n")
 
 	scanner := bufio.NewScanner(conn)
 	for scanner.Scan() {
