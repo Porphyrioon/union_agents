@@ -249,17 +249,53 @@ func main() {
 		})
 	})
 
+	mux.HandleFunc("POST /events/ack", func(w http.ResponseWriter, r *http.Request) {
+		var req struct {
+			EventID    string `json:"event_id"`
+			EventKey   string `json:"event_key"`
+			ConsumerID string `json:"consumer_id"`
+			Status     string `json:"status"`
+		}
+		if err := json.NewDecoder(r.Body).Decode(&req); err != nil {
+			writeJSON(w, http.StatusBadRequest, map[string]string{"error": "invalid body"})
+			return
+		}
+		if req.EventID == "" {
+			writeJSON(w, http.StatusBadRequest, map[string]string{"error": "event_id is required"})
+			return
+		}
+		if req.EventKey == "" {
+			req.EventKey = "chat"
+		}
+		if req.ConsumerID == "" {
+			req.ConsumerID = "http-replay-consumer"
+		}
+		if req.Status == "" {
+			req.Status = "ack"
+		}
+		gateway.RecordEventConsumerStatus(req.EventID, req.EventKey, req.ConsumerID, req.Status)
+		writeJSON(w, http.StatusOK, map[string]interface{}{
+			"status":   "ok",
+			"event_id": req.EventID,
+		})
+	})
+
 	// Chat endpoint — real-time conversation relay (event-stream model, like lark event bus).
 	// Bypasses the Orchestrator task table entirely: a message in → routed straight to the
 	// target consumer's live WebSocket. target_agent_id set → push to that agent;
 	// empty (an agent's reply) → broadcast to all OB clients.
 	chatHandler := func(w http.ResponseWriter, r *http.Request) {
 		var req struct {
-			From          string `json:"from"`            // sender display name (user, or agent codename)
-			FromAgentID   string `json:"from_agent_id"`   // set by an agent when replying
-			TargetAgentID string `json:"target_agent_id"` // set by OB when addressing an agent
-			Text          string `json:"text"`
-			ConvID        string `json:"conv_id"` // optional conversation id for multi-session routing
+			EventType       string                 `json:"event_type"`
+			ClientMessageID string                 `json:"client_message_id"`
+			From            string                 `json:"from"`            // sender display name (user, or agent codename)
+			FromAgentID     string                 `json:"from_agent_id"`   // set by an agent when replying
+			TargetAgentID   string                 `json:"target_agent_id"` // set by OB when addressing an agent
+			Text            string                 `json:"text"`
+			ConvID          string                 `json:"conv_id"` // optional conversation id for multi-session routing
+			Source          map[string]interface{} `json:"source"`
+			Target          map[string]interface{} `json:"target"`
+			Delivery        map[string]interface{} `json:"delivery"`
 		}
 		if err := json.NewDecoder(r.Body).Decode(&req); err != nil {
 			writeJSON(w, http.StatusBadRequest, map[string]string{"error": "invalid body"})
@@ -278,31 +314,49 @@ func main() {
 			convID = newPrefixedID("conv")
 		}
 
-		msg := map[string]interface{}{
-			"type":            "chat",
-			"event_id":        eventID,
-			"event_type":      "chat.message",
-			"message_id":      messageID,
-			"conversation_id": convID,
-			"from":            req.From,
-			"from_agent_id":   req.FromAgentID,
-			"target_agent_id": req.TargetAgentID,
-			"text":            req.Text,
-			"conv_id":         convID,
-			"ts":              now.Format(time.RFC3339),
-			"source": map[string]interface{}{
+		if req.EventType == "" {
+			req.EventType = "chat.message.created"
+		}
+		source := req.Source
+		if source == nil {
+			source = map[string]interface{}{
 				"kind":     chatSourceKind(req.FromAgentID),
 				"agent_id": req.FromAgentID,
 				"name":     req.From,
-			},
-			"target": map[string]interface{}{
+			}
+		}
+		target := req.Target
+		if target == nil {
+			target = map[string]interface{}{
 				"kind":     chatTargetKind(req.TargetAgentID),
 				"agent_id": req.TargetAgentID,
-			},
-			"delivery": map[string]interface{}{
+			}
+		}
+		deliveryMeta := req.Delivery
+		if deliveryMeta == nil {
+			deliveryMeta = map[string]interface{}{
 				"requires_ack": true,
 				"attempt":      1,
-			},
+			}
+		}
+		deliveryMeta["requires_ack"] = true
+
+		msg := map[string]interface{}{
+			"type":              "chat",
+			"event_id":          eventID,
+			"event_type":        req.EventType,
+			"message_id":        messageID,
+			"client_message_id": req.ClientMessageID,
+			"conversation_id":   convID,
+			"from":              req.From,
+			"from_agent_id":     req.FromAgentID,
+			"target_agent_id":   req.TargetAgentID,
+			"text":              req.Text,
+			"conv_id":           convID,
+			"ts":                now.Format(time.RFC3339),
+			"source":            source,
+			"target":            target,
+			"delivery":          deliveryMeta,
 		}
 		payload, _ := json.Marshal(msg)
 
@@ -331,8 +385,9 @@ func main() {
 			"status":                   "accepted",
 			"accepted":                 true,
 			"event_id":                 eventID,
-			"event_type":               "chat.message",
+			"event_type":               req.EventType,
 			"message_id":               messageID,
+			"client_message_id":        req.ClientMessageID,
 			"conversation_id":          convID,
 			"conv_id":                  convID,
 			"target_connected":         delivery.TargetConnected,

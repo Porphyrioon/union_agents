@@ -111,7 +111,21 @@ func doctorCheckWS(gatewayURL string, identity eventClientIdentity) (bool, inter
 	if err := json.Unmarshal(raw, &evt); err != nil {
 		return false, string(raw)
 	}
-	return evt["type"] == "server:welcome", evt
+	connectionID, _ := evt["connection_id"].(string)
+	if evt["type"] != "server:welcome" || connectionID == "" {
+		return false, evt
+	}
+	ready := map[string]interface{}{
+		"type":          "client.ready",
+		"connection_id": connectionID,
+		"ts":            time.Now().UTC().Format(time.RFC3339),
+	}
+	conn.SetWriteDeadline(time.Now().Add(3 * time.Second))
+	if err := conn.WriteJSON(ready); err != nil {
+		return false, err.Error()
+	}
+	evt["client_ready_sent"] = true
+	return true, evt
 }
 
 func doctorIdentityDetail(err error, identity eventClientIdentity) interface{} {
