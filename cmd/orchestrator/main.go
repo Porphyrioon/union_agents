@@ -70,7 +70,7 @@ func main() {
 	}
 
 	srv := &http.Server{
-		Addr:         "127.0.0.1:" + port,
+		Addr:         ":" + port,
 		Handler:      handler,
 		ReadTimeout:  15 * time.Second,
 		WriteTimeout: 60 * time.Second,

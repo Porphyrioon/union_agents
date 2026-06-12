@@ -89,11 +89,11 @@ var knownRuntimes = map[string]RuntimeSchema{
 	},
 	"hermes": {
 		Type:       "hermes",
-		Exe:        "", // remote agent — reachable via Hermes Gateway API, not local CLI
+		Exe:        "", // remote agent — no local CLI (daemon handles WS/Gateway directly)
 		Timeout:    120 * time.Second,
 		DoctorCmd:  "curl",
 		DoctorArgs: []string{"-sf", "http://127.0.0.1:8000/health"},
-		RemoteURL:  "http://127.0.0.1:8000/api/chat",
+		RemoteURL:  "", // cleared — hermes IS the daemon, no remote forwarding (was loop: daemon→POST→WS→daemon)
 	},
 }
 

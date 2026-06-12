@@ -556,9 +556,17 @@ func handleChatEvent(evt map[string]interface{}, cfg daemonCfg) {
 			}
 			sendGatewayChatReply(cfg, from, convID, reply)
 			return
-		}
+	}
 
-		// Local CLI runtime
+	// No runtime available — neither remote URL nor local CLI (e.g. hermes type).
+	// Silently return; the daemon itself handles the message via WS or bridge mode.
+	if binding.Runtime.RemoteURL == "" && binding.ExePath == "" {
+		slog.Debug("chat ignored — no subprocess or remote url",
+			"agent_type", cfg.AgentType)
+		return
+	}
+
+	// Local CLI runtime
 		wrappedPrompt := binding.Runtime.WrapChatPrompt(text)
 		args := binding.Runtime.BuildArgs(wrappedPrompt)
 		ctx, cancel := context.WithTimeout(context.Background(), binding.Runtime.Timeout)
