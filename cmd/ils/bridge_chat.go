@@ -5,6 +5,7 @@ import (
 	"encoding/json"
 	"fmt"
 	"log/slog"
+	"net"
 	"os"
 	"path/filepath"
 	"strings"
@@ -50,19 +51,212 @@ func writeBridgeInbox(dir, eventID, from, convID, text string) error {
 	}
 	b, _ := json.Marshal(msg)
 
+	// Write to persistent ndjson file
 	inboxMu.Lock()
-	defer inboxMu.Unlock()
-
 	f, err := os.OpenFile(path, os.O_APPEND|os.O_CREATE|os.O_WRONLY, 0644)
 	if err != nil {
+		inboxMu.Unlock()
 		return fmt.Errorf("open inbox: %w", err)
 	}
-	defer f.Close()
-
 	if _, err := f.Write(append(b, '\n')); err != nil {
+		f.Close()
+		inboxMu.Unlock()
 		return fmt.Errorf("write inbox: %w", err)
 	}
+	f.Close()
+	inboxMu.Unlock()
+
+	// Also push to inbox socket (instant notification, non-blocking)
+	broadcastToInboxSocket(b)
+
 	return nil
+}
+
+// ── Inbox socket (named pipe equivalent — instant notification) ──
+//
+// Instead of just writing to a regular file (which requires polling),
+// the daemon also broadcasts each message to all connected socket clients.
+// This mirrors Lark-CLI's stdin pipe: the agent opens the socket, blocks on
+// readline, and gets every message instantly — zero polling, zero scripts.
+//
+// On Linux: Unix domain socket at {BridgeDir}/inbox.sock
+// On Windows: Unix domain socket works in Go 1.21+ (Win10 1803+)
+// Fallback for old Windows: existing ndjson + Get-Content -Wait
+
+type inboxSocketState struct {
+	mu       sync.Mutex
+	listener net.Listener
+	clients  map[net.Conn]bool
+	dir      string
+	started  bool
+}
+
+var inboxSocket = &inboxSocketState{
+	clients: make(map[net.Conn]bool),
+}
+
+// ensureInboxSocket creates a Unix domain socket listener in the bridge dir.
+// Safe to call multiple times (idempotent after first call).
+func ensureInboxSocket(dir string) {
+	inboxSocket.mu.Lock()
+	defer inboxSocket.mu.Unlock()
+	if inboxSocket.started {
+		return
+	}
+
+	sockPath := filepath.Join(dir, "inbox.sock")
+
+	// Remove stale socket file from previous run
+	os.Remove(sockPath)
+
+	listener, err := net.Listen("unix", sockPath)
+	if err != nil {
+		slog.Warn("bridge inbox socket not available", "err", err)
+		return
+	}
+
+	inboxSocket.listener = listener
+	inboxSocket.dir = dir
+	inboxSocket.started = true
+
+	// Accept connections in background
+	go inboxSocket.acceptLoop()
+
+	slog.Info("bridge inbox socket listening", "path", sockPath)
+}
+
+func (s *inboxSocketState) acceptLoop() {
+	for {
+		conn, err := s.listener.Accept()
+		if err != nil {
+			slog.Info("bridge inbox socket accept loop ending", "err", err)
+			break
+		}
+		s.mu.Lock()
+		s.clients[conn] = true
+		clientCount := len(s.clients)
+		s.mu.Unlock()
+		slog.Info("bridge inbox socket client connected", "total_clients", clientCount)
+
+		// Read-loop: wait for client disconnect so we can clean up
+		go func(c net.Conn) {
+			defer func() {
+				c.Close()
+				s.mu.Lock()
+				delete(s.clients, c)
+				rem := len(s.clients)
+				s.mu.Unlock()
+				slog.Info("bridge inbox socket client disconnected", "remaining", rem)
+			}()
+			buf := make([]byte, 1)
+			for {
+				_, err := c.Read(buf)
+				if err != nil {
+					return
+				}
+			}
+		}(conn)
+	}
+}
+
+func (s *inboxSocketState) close() {
+	s.mu.Lock()
+	defer s.mu.Unlock()
+	if s.listener != nil {
+		s.listener.Close()
+	}
+	for conn := range s.clients {
+		conn.Close()
+	}
+	s.clients = make(map[net.Conn]bool)
+	s.started = false
+}
+
+// broadcastToInboxSocket sends a JSON message (raw bytes, no trailing newline)
+// to all connected socket clients. Non-blocking: if a client is slow or
+// disconnected, it's silently dropped.
+func broadcastToInboxSocket(msg []byte) {
+	inboxSocket.mu.Lock()
+	clientCount := len(inboxSocket.clients)
+	started := inboxSocket.started
+	inboxSocket.mu.Unlock()
+
+	if !started {
+		return
+	}
+	if clientCount == 0 {
+		slog.Debug("bridge inbox broadcast skipped — no clients")
+		return
+	}
+
+	slog.Info("bridge inbox socket broadcasting", "clients", clientCount, "msg_len", len(msg))
+
+	inboxSocket.mu.Lock()
+	defer inboxSocket.mu.Unlock()
+
+	// Append newline (JSON lines format)
+	line := append(msg, '\n')
+
+	for conn := range inboxSocket.clients {
+		// Non-blocking write with deadline
+		conn.SetWriteDeadline(time.Now().Add(100 * time.Millisecond))
+		if _, err := conn.Write(line); err != nil {
+			// Remove dead client
+			conn.Close()
+			delete(inboxSocket.clients, conn)
+			slog.Debug("bridge inbox socket client dropped", "err", err)
+		}
+	}
+}
+
+// cmdBridgeListen connects to a bridge inbox socket and prints messages to stdout.
+// Usage: ils bridge listen --dir /path/to/bridge
+func cmdBridgeListen(args []string) {
+	dir := ""
+	for i := 0; i < len(args); i++ {
+		if args[i] == "--dir" && i+1 < len(args) {
+			dir = args[i+1]
+			i++
+		}
+	}
+	if dir == "" {
+		dir = os.Getenv("ILS_BRIDGE_DIR")
+	}
+	if dir == "" {
+		fmt.Fprintln(os.Stderr, "usage: ils bridge listen --dir /path/to/bridge")
+		fmt.Fprintln(os.Stderr, "       or: ILS_BRIDGE_DIR=/path/to/bridge ils bridge listen")
+		os.Exit(1)
+	}
+
+	sockPath := filepath.Join(dir, "inbox.sock")
+
+	// Wait for socket file to exist (retry for 10s)
+	for i := 0; i < 50; i++ {
+		if _, err := os.Stat(sockPath); err == nil {
+			break
+		}
+		time.Sleep(200 * time.Millisecond)
+	}
+
+	conn, err := net.Dial("unix", sockPath)
+	if err != nil {
+		fmt.Fprintf(os.Stderr, "connect to inbox socket: %v\n", err)
+		os.Exit(1)
+	}
+	defer conn.Close()
+
+	fmt.Fprintf(os.Stderr, "📬 inbox socket connected, waiting for messages...\n")
+
+	scanner := bufio.NewScanner(conn)
+	for scanner.Scan() {
+		line := scanner.Text()
+		var msg bridgeInboxMsg
+		if err := json.Unmarshal([]byte(line), &msg); err != nil {
+			continue
+		}
+		fmt.Printf("[%s] %s → me\n  %s\n\n", msg.Ts, msg.From, msg.Text)
+		os.Stdout.Sync()
+	}
 }
 
 // ── Outbox watcher (daemon polls, agent writes) ───────────────

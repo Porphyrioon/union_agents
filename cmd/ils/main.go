@@ -32,7 +32,11 @@ func main() {
 	case "agent":
 		cmdAgent(os.Args[2:])
 	case "bridge":
-		ilsBridgeRun()
+		if len(os.Args) > 2 && os.Args[2] == "listen" {
+			cmdBridgeListen(os.Args[3:])
+		} else {
+			ilsBridgeRun()
+		}
 	case "check":
 		cmdCheck()
 	case "embed":
@@ -62,6 +66,7 @@ func printUsage() {
   %[1]s gateway status           查询 Gateway health、事件和 ready 状态
   %[1]s agent status             查询 Agent 注册/在线状态
   %[1]s bridge                   启动 Cockpit HTTP 桥（补全 ILS 字段 → 编排器）
+  %[1]s bridge listen --dir <dir> 阻塞读取桥目录的 inbox socket（类似 Lark-CLI 的 stdin pipe）
   %[1]s start                    启动 daemon（alias）
   %[1]s check <task.json>        验证任务是否符合铁律
   %[1]s embed                    输出 AGENTS.md 内容（嵌入系统提示）
@@ -74,8 +79,8 @@ daemon 环境变量:
   GATEWAY_PASSWORD  Gateway 登录密码
   AGENT_ID          Agent ID（空则自动注册）
   AGENT_NAME        Agent 显示名（默认 hostname-ils）
-  ILS_BRIDGE_DIR    桥模式目录（设此值后 daemon 不作子进程，写 inbox.ndjson）
-                    见 deploy/docs/O4-bridge-handoff.md
+  ILS_BRIDGE_DIR    桥模式目录（设此值后 daemon 不 spawn 子进程，写 inbox.ndjson + inbox.sock）
+                    用 'ils bridge listen --dir <dir>' 阻塞读 inbox（类似 Lark-CLI 的 stdin pipe）
 
 示例:
   GATEWAY_PASSWORD=*** %[1]s daemon
