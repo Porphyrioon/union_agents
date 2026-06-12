@@ -128,6 +128,13 @@ func daemonRun() {
 		cfg.AgentID, cfg.AgentName)
 	fmt.Println("connected to Gateway WSS, waiting for tasks... (Ctrl-C to quit)")
 
+	// 6. Start bridge outbox watcher immediately if in bridge mode
+	// (don't wait for first chat message — cover daemon restarts with pending replies)
+	if cfg.BridgeDir != "" {
+		startBridgeOutboxWatcher(cfg)
+		slog.Info("bridge outbox watcher started at daemon init", "dir", cfg.BridgeDir)
+	}
+
 	// 6. Main event loop — execute tasks as they arrive via WebSocket
 	for {
 		select {
