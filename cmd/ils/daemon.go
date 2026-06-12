@@ -19,6 +19,7 @@ import (
 	"time"
 
 	"github.com/gorilla/websocket"
+	"github.com/konspace/unionagents-go/internal/agent"
 )
 
 // ── Config ────────────────────────────────────────────────────
@@ -54,22 +55,6 @@ func envOr(key, fallback string) string {
 	return fallback
 }
 
-// agentCLICommand maps AGENT_TYPE to the local CLI.  Each CLI handles its own auth.
-func agentCLICommand(agentType, prompt string) (exe string, args []string) {
-	switch agentType {
-	case "reasonix":
-		return "reasonix", []string{"run", prompt}
-	case "claude_code":
-		return "claude", []string{"run", prompt}
-	case "codex":
-		return "code", []string{"run", prompt}
-	case "opencode":
-		return "opencode", []string{"run", prompt}
-	default:
-		return "claude", []string{"run", prompt}
-	}
-}
-
 // ── Entrypoint ────────────────────────────────────────────────
 
 type daemonGWIdentity struct {
@@ -88,6 +73,18 @@ func daemonRun() {
 	}
 	cfg.Token = token
 	slog.Info("gateway login ok")
+
+	// 1.5 Agent Binding Contract self-check — verify the runtime is available.
+	// If binding fails the daemon still starts (for task dispatch), but chat
+	// will return a structured error instead of silently failing.
+	if binding := agent.LookupRuntime(cfg.AgentType); binding.OK {
+		slog.Info("agent binding ok", "type", cfg.AgentType, "exe", binding.ExePath)
+		if err := binding.Runtime.Doctor(); err != nil {
+			slog.Warn("agent doctor check failed", "type", cfg.AgentType, "err", err)
+		}
+	} else {
+		slog.Error("agent binding failed — chat will not work", "type", cfg.AgentType, "err", binding.Err)
+	}
 
 	// 2. Register with Orchestrator if no ID
 	if cfg.AgentID == "" {
@@ -206,9 +203,22 @@ func gatewayRegisterAgent(cfg daemonCfg) (daemonGWIdentity, error) {
 // ── Agent registration ────────────────────────────────────────
 
 func registerAgent(cfg daemonCfg) (string, error) {
+	// Determine binding status before registration
+	bindingStatus := "unknown"
+	if binding := agent.LookupRuntime(cfg.AgentType); binding.OK {
+		if err := binding.Runtime.Doctor(); err != nil {
+			bindingStatus = "degraded"
+		} else {
+			bindingStatus = "ready"
+		}
+	} else {
+		bindingStatus = "failed"
+	}
+
 	body, _ := json.Marshal(map[string]interface{}{
 		"name":            cfg.AgentName,
 		"agent_type":      cfg.AgentType,
+		"binding_status":  bindingStatus,
 		"os":              runtime.GOOS,
 		"host_id":         cfg.AgentName,
 		"shell":           shellBin(),
@@ -496,30 +506,39 @@ func handleChatEvent(evt map[string]interface{}, cfg daemonCfg) {
 
 	fmt.Printf("\n[chat] %s → me\n  text: %s\n", from, text)
 
-	// Invoke the local CLI subprocess.  The daemon holds NO API keys —
-	// each CLI is responsible for its own authentication (reasonix.toml, claude login, etc.).
+	// Invoke the local CLI subprocess via the Agent Binding Contract.
+	// No silent fallback to "claude run" — unknown/missing runtimes return a
+	// structured error visible to the user instead of an infinite "typing" state.
 	go func() {
-		exe, args := agentCLICommand(cfg.AgentType, text)
-		ctx, cancel := context.WithTimeout(context.Background(), 120*time.Second)
-		defer cancel()
-
-		fullPath, lookupErr := exec.LookPath(exe)
-		if lookupErr != nil {
-			reply := fmt.Sprintf("⚠️ CLI `%s` not found on PATH — check agent installation", exe)
+		binding := agent.LookupRuntime(cfg.AgentType)
+		if !binding.OK {
+			reply := fmt.Sprintf("❌ Agent binding failed: %s\n\nPlease check AGENT_TYPE=%q is one of the supported runtimes and the CLI is installed.",
+				binding.Err, cfg.AgentType)
 			sendGatewayChatReply(cfg, from, convID, reply)
 			return
 		}
 
-		cmd := exec.CommandContext(ctx, fullPath, args...)
+		// Run the doctor self-check before first use
+		if err := binding.Runtime.Doctor(); err != nil {
+			reply := fmt.Sprintf("⚠️ Agent doctor check failed: %v\n\nThe runtime is installed but may be misconfigured.", err)
+			sendGatewayChatReply(cfg, from, convID, reply)
+			return
+		}
+
+		args := binding.Runtime.BuildArgs(text)
+		ctx, cancel := context.WithTimeout(context.Background(), binding.Runtime.Timeout)
+		defer cancel()
+
+		cmd := exec.CommandContext(ctx, binding.ExePath, args...)
 		cmd.Env = os.Environ() // inherit any env vars the CLI needs
 		out, runErr := cmd.CombinedOutput()
 
 		reply := strings.TrimSpace(string(out))
 		if runErr != nil {
-			reply = fmt.Sprintf("⚠️ %s error: %v\n%s", exe, runErr, reply)
+			reply = fmt.Sprintf("⚠️ %s error: %v\n%s", binding.Runtime.Type, runErr, reply)
 		}
 		if reply == "" {
-			reply = fmt.Sprintf("[%s] completed with no output", exe)
+			reply = fmt.Sprintf("[%s] completed with no output", binding.Runtime.Type)
 		}
 		if len(reply) > 4000 {
 			reply = reply[:4000] + "\n...(truncated)"

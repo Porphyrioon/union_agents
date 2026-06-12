@@ -32,6 +32,7 @@ type Agent struct {
 	NetworkCapabilities json.RawMessage `json:"network_capabilities,omitempty"`
 	ModelPolicy      *string         `json:"model_policy,omitempty"`
 	MaxConcurrency   int             `json:"max_concurrency"`
+	BindingStatus    string          `json:"binding_status,omitempty"` // ready | degraded | failed — from Agent Binding Contract
 	LastHeartbeatAt  *time.Time      `json:"last_heartbeat_at,omitempty"`
 	LastPollAt       *time.Time      `json:"last_poll_at,omitempty"`
 	PreferredAgentID *string         `json:"preferred_agent_id,omitempty"`
