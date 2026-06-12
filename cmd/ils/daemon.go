@@ -146,15 +146,19 @@ func gatewayLogin(cfg daemonCfg) (string, error) {
 	if cfg.Password == "" {
 		return "", fmt.Errorf("GATEWAY_PASSWORD not set")
 	}
-	// Gateway HTTP auth endpoint
-	authURL := "http://111.228.42.18:8001"
+	// Derive HTTP base from the WS URL (strip ws:// → http://, remove /ws suffix)
+	gwHTTP := strings.Replace(cfg.GatewayURL, "ws://", "http://", 1)
+	gwHTTP = strings.Replace(gwHTTP, "wss://", "https://", 1)
+	if idx := strings.Index(gwHTTP, "/ws"); idx > 0 {
+		gwHTTP = gwHTTP[:idx]
+	}
 
 	body, _ := json.Marshal(map[string]string{
 		"username": cfg.Username,
 		"password": cfg.Password,
 	})
 	client := &http.Client{Timeout: 5 * time.Second}
-	resp, err := client.Post(authURL+"/auth/login", "application/json", bytes.NewReader(body))
+	resp, err := client.Post(gwHTTP+"/auth/login", "application/json", bytes.NewReader(body))
 	if err != nil {
 		return "", err
 	}
