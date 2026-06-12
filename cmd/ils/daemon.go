@@ -480,7 +480,7 @@ func shouldAckChatEvent(evt map[string]interface{}, agentID string) bool {
 	t, _ := evt["type"].(string)
 	targetAgentID, _ := evt["target_agent_id"].(string)
 	eventID, _ := evt["event_id"].(string)
-	return t == "chat" && targetAgentID == agentID && eventID != ""
+	return t == "chat" && (targetAgentID == agentID || targetAgentID == "") && eventID != ""
 }
 
 func sendGatewayEventAck(conn *websocket.Conn, writeMu *sync.Mutex, eventKey string, evt map[string]interface{}) error {
@@ -514,8 +514,8 @@ func handleChatEvent(evt map[string]interface{}, cfg daemonCfg) {
 	if text == "" {
 		return
 	}
-	// Only handle messages explicitly addressed to this agent.
-	if targetAgentID != cfg.AgentID {
+	// Handle messages explicitly addressed to this agent, or broadcast messages (empty target).
+	if targetAgentID != "" && targetAgentID != cfg.AgentID {
 		return
 	}
 
@@ -564,7 +564,7 @@ func handleChatEvent(evt map[string]interface{}, cfg daemonCfg) {
 			}
 			sendGatewayChatReply(cfg, from, convID, reply)
 			return
-	}
+		}
 
 	// No runtime available — neither remote URL nor local CLI (e.g. hermes type).
 	// Silently return; the daemon itself handles the message via WS or bridge mode.

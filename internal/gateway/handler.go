@@ -774,6 +774,26 @@ func BroadcastToAllClients(message []byte) DeliveryResult {
 	return result
 }
 
+// BroadcastToAll sends a message to all connected WebSocket clients (both agents and OB).
+func BroadcastToAll(message []byte) DeliveryResult {
+	result := DeliveryResult{Target: "all"}
+	activeConnections.Range(func(key, value interface{}) bool {
+		conns := value.([]*websocket.Conn)
+		result.ConnectionCount += len(conns)
+		for _, c := range conns {
+			if err := safeWrite(c, websocket.TextMessage, message); err != nil {
+				result.FailedWrites++
+				slog.Debug("ws broadcast all write error", "err", err)
+				continue
+			}
+			result.DeliveredToConnections++
+		}
+		return true
+	})
+	result.TargetConnected = result.ConnectionCount > 0
+	return result
+}
+
 // GetAgentAppID retrieves the app_id for a given agent_id
 func GetAgentAppID(agentID string) string {
 	val, ok := agentIDToAppID.Load(agentID)

@@ -375,9 +375,9 @@ func main() {
 				slog.Info("chat → agent (legacy)", "agent", req.TargetAgentID, "event_id", eventID, "delivered", delivery.DeliveredToConnections)
 			}
 		} else {
-			// Agent → OB: broadcast the reply to all connected OB clients.
-			delivery = gateway.BroadcastToAllClients(payload)
-			slog.Info("chat → clients", "from_agent", req.FromAgentID, "event_id", eventID, "delivered", delivery.DeliveredToConnections)
+			// Agent → all: broadcast the reply to all connected clients (OB + agents).
+			delivery = gateway.BroadcastToAll(payload)
+			slog.Info("chat → all", "from_agent", req.FromAgentID, "event_id", eventID, "delivered", delivery.DeliveredToConnections)
 		}
 		gateway.StoreEventForReplay(eventID, "chat", payload)
 		gateway.RecordEventDelivery(eventID, "chat", delivery.DeliveredToConnections)
