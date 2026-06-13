@@ -279,7 +279,8 @@ func cmdBridgeListen(args []string) {
 		if err := json.Unmarshal([]byte(line), &msg); err != nil {
 			continue
 		}
-		fmt.Printf("[%s] %s → me\n  %s\n\n", msg.Ts, msg.From, msg.Text)
+		// Output raw JSON to stdout (matches Lark CLI `event consume chat` format)
+		fmt.Println(line)
 		os.Stdout.Sync()
 	}
 }
@@ -413,4 +414,88 @@ func startBridgeOutboxWatcher(cfg daemonCfg) {
 	go state.start(cfg)
 
 	slog.Info("bridge outbox watcher launched", "dir", dir)
+}
+
+// ── Bridge auto: auto-responder (testing/headless mode) ──────
+
+func cmdBridgeAuto(args []string) {
+	dir := ""
+	for i, a := range args {
+		if a == "--dir" && i+1 < len(args) {
+			dir = args[i+1]
+		}
+	}
+	if dir == "" {
+		dir = os.Getenv("ILS_BRIDGE_DIR")
+	}
+	if dir == "" {
+		fmt.Fprintln(os.Stderr, "usage: ils bridge auto --dir /path/to/bridge")
+		fmt.Fprintln(os.Stderr, "       or: ILS_BRIDGE_DIR=/path/to/bridge ils bridge auto")
+		os.Exit(1)
+	}
+
+	// Try Unix socket, fall back to TCP
+	outboxPath := filepath.Join(dir, "outbox.ndjson")
+	sockPath := filepath.Join(dir, "inbox.sock")
+	for i := 0; i < 50; i++ {
+		if _, err := os.Stat(sockPath); err == nil {
+			break
+		}
+		time.Sleep(200 * time.Millisecond)
+	}
+
+	conn, err := net.Dial("unix", sockPath)
+	if err != nil {
+		// TCP fallback
+		portPath := filepath.Join(dir, "inbox.port")
+		portData, pErr := os.ReadFile(portPath)
+		if pErr != nil {
+			fmt.Fprintf(os.Stderr, "connect: %v / fallback: %v\n", err, pErr)
+			os.Exit(1)
+		}
+		port := strings.TrimSpace(string(portData))
+		conn, err = net.Dial("tcp", "***REMOVED***:"+port)
+		if err != nil {
+			fmt.Fprintf(os.Stderr, "connect tcp: %v\n", err)
+			os.Exit(1)
+		}
+	}
+	defer conn.Close()
+
+	fmt.Fprintf(os.Stderr, "📬 bridge auto: connected, auto-replying to all messages...\n")
+
+	// Track responded event IDs to prevent loops
+	responded := make(map[string]bool)
+
+	scanner := bufio.NewScanner(conn)
+	for scanner.Scan() {
+		line := scanner.Text()
+		var msg bridgeInboxMsg
+		if err := json.Unmarshal([]byte(line), &msg); err != nil {
+			continue
+		}
+		// Skip already-responded events (resists re-broadcast loops)
+		if responded[msg.EventID] {
+			continue
+		}
+		// Skip auto-generated messages (prevents auto → Gateway → auto loops)
+		if strings.Contains(msg.Text, "[auto]") {
+			continue
+		}
+		responded[msg.EventID] = true
+		replyBody := bridgeOutboxMsg{
+			EventID: msg.EventID,
+			Reply:   fmt.Sprintf("[auto] %s said: %s", msg.From, msg.Text),
+			ConvID:  msg.ConvID,
+		}
+		b, _ := json.Marshal(replyBody)
+		f, err := os.OpenFile(outboxPath, os.O_APPEND|os.O_WRONLY|os.O_CREATE, 0644)
+		if err != nil {
+			fmt.Fprintf(os.Stderr, "write outbox: %v\n", err)
+			continue
+		}
+		f.Write(append(b, '\n'))
+		f.Close()
+		fmt.Fprintf(os.Stderr, "↻ auto-replied to [%s] %s\n", msg.From, msg.Text[:min(len(msg.Text), 40)])
+	}
 }

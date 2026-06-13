@@ -34,6 +34,8 @@ func main() {
 	case "bridge":
 		if len(os.Args) > 2 && os.Args[2] == "listen" {
 			cmdBridgeListen(os.Args[3:])
+		} else if len(os.Args) > 2 && os.Args[2] == "auto" {
+			cmdBridgeAuto(os.Args[3:])
 		} else {
 			ilsBridgeRun()
 		}
@@ -67,6 +69,7 @@ func printUsage() {
   %[1]s agent status             查询 Agent 注册/在线状态
   %[1]s bridge                   启动 Cockpit HTTP 桥（补全 ILS 字段 → 编排器）
   %[1]s bridge listen --dir <dir> 阻塞读取桥目录的 inbox socket（类似 Lark-CLI 的 stdin pipe）
+  %[1]s bridge auto --dir <dir>   自动桥模式：收 inbox 消息 → 自动回 outbox（压测/演示用）
   %[1]s start                    启动 daemon（alias）
   %[1]s check <task.json>        验证任务是否符合铁律
   %[1]s embed                    输出 AGENTS.md 内容（嵌入系统提示）
