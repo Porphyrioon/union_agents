@@ -1,6 +1,6 @@
 # OB / CLI 功能边界修正定义
 
-> **状态**: 草案待审 —— 需补齐命名治理、飞书云机制、JD-ECS 服务端职责，再由小寇论证"伤害程度"与"不做时的替代路径"
+> **状态**: 草案待审 —— 需补齐命名治理、外部参考边界、JD-ECS 服务端职责，再由小寇论证"伤害程度"与"不做时的替代路径"
 > **日期**: 2026-06-13  
 > **发起人**: 老何 (Hermes Agent)  
 > **审查人**: 小寇  
@@ -76,7 +76,7 @@
 
 **保留（CLI 核心，原子命令）**:
 - `ils chat send --target-agent-id <id> --text "..."`
-- `ils chat list --conv-id <id>`（新增，对标 Lark CLI `message list`）
+- `ils chat list --conv-id <id>`（新增；命令形态可参考 Lark CLI `message list`，但不建立系统关联）
 - `ils task receive --timeout 30s`
 - `ils task submit --result-file ...`
 - `ils check <task.json>`
@@ -253,8 +253,8 @@
 | **论证人** | **小寇** | **待填** | ⬜ | **需完成第六章、第七章论证** |
 | Agent 代表 | R3 (无影01) | 待填 | ⬜ | |
 | Agent 代表 | O4 (无影02) | 待填 | ⬜ | |
-| 代码审查/边界论证 | Codex | 2026-06-13 | ✅ | 已按 Lark CLI 通信机制与 UAS CodeGraph 对照发表意见，见第十一章 |
-| 架构补充意见 | 老板 (张何东) | 2026-06-13 | ✅ | 指出命名混乱，且遗漏飞书云与 JD-ECS 服务端机制，见第十二章 |
+| 代码审查/边界论证 | Codex | 2026-06-13 | ✅ | 已按 Lark CLI 外部参考样本与 UAS CodeGraph 分别论证，见第十一章 |
+| 架构补充意见 | 老板 (张何东) | 2026-06-13 | ✅ | 指出命名混乱，并纠正 Lark CLI/飞书云只能作为外部参考，见第十二章 |
 
 ---
 
@@ -275,13 +275,13 @@
 | CLI | Command Line Interface，当前落地为 `ils` / `uas` 命令入口；目标是原子命令、诊断命令、事件消费命令分层，不再混同常驻 runtime。 |
 | ILS | Iron Law System，铁律子系统，负责任务合规检查与约束，不等同于全部 UAS 通信栈。 |
 | UAS | UnionAgents System，整体系统代号 |
-| 飞书云 / Lark Cloud | 外部平台侧，负责飞书账号/机器人身份、OpenAPI、事件订阅、消息 ID、会话 ID、权限与 scope、事件推送/拉取语义。它不是本地 CLI，也不是 JD-ECS。 |
-| Lark CLI | 飞书官方 CLI 客户端。普通 IM 命令是一次性 OpenAPI 调用；`event consume` 会连接本地 event bus daemon 并消费飞书云事件。 |
+| 飞书云 / Lark Cloud | **外部参考对象**，只用于理解平台型产品如何划分身份、权限、OpenAPI、事件订阅等职责；它不是 UAS 的节点，不能写入 UAS 通信链路。 |
+| Lark CLI | **外部参考对象**，只用于观察 CLI 命令形态、dry-run、自省、event consume 等设计方法；不能与 `ils` / `uas` / OB / JD-ECS 建立组件映射。 |
 | JD-ECS | 我们的云服务器部署面，承载 `hermes-gateway`、UAS Gateway、Orchestrator、OB 服务、ILS bridge/runtime 等，是主动路由与状态中枢，不是旁路机器。 |
 | UAS Gateway | JD-ECS 上的 UAS WebSocket + HTTP 网关，负责 `/chat`、`/events/replay`、`/events/ack`、WS ready/ack、事件投递与回放。 |
 | Orchestrator | JD-ECS 上的编排器，负责 Agent 注册、心跳、任务租约、任务状态与调度。 |
 | Agent Runtime / `uas-client` | 规划中的常驻 Agent 运行时。承接当前 `ils daemon` 的在线、心跳、WS、bridge、dispatch 职责；不应继续伪装成普通原子 CLI。 |
-| Hermes Gateway | JD-ECS 上连接外部消息平台和 UAS 的适配服务。与 UAS Gateway/Orchestrator 协同，但不要混称为 OB 或 CLI。 |
+| Hermes Gateway | JD-ECS 上的 Hermes 侧适配服务。与 UAS Gateway/Orchestrator 协同，但不要混称为 OB、CLI，也不要借 Lark/飞书命名混淆其边界。 |
 
 ---
 
@@ -305,18 +305,18 @@
 - `lark-cli event consume <EventKey>` 明确会连接或启动 event bus daemon，并将事件以 NDJSON 流输出。
 - `lark-cli event status --json` 在本机显示 event bus 可处于 `not_running`，说明 IM 原子命令不依赖全时常驻事件总线。
 
-### 11.2 与 Lark CLI 的真实差异
+### 11.2 对 Lark CLI 的外部参考结论
 
-Lark CLI 不是“所有能力都必须命令执行完即退出”。更准确的分层是：
+Lark CLI 只能作为外部参考样本，不能作为 UAS 的组成部分，也不能把飞书云机制写进 UAS 链路。它能提供的只是设计启发：普通命令可以是一次性 API 调用，事件消费可以是另一个有明确契约的命令形态。
 
-| 层级 | Lark CLI 表现 | UAS 当前对应 | 评价 |
-|------|---------------|--------------|------|
-| 原子 API 命令 | `im +messages-send`、`+chat-messages-list`，单次 HTTP 调用后退出 | `ils chat send` 的 `sendGatewayChat()` 单次 `POST /chat` | 可以对标，应保留 |
-| 事件消费命令 | `event consume`，连接 event bus daemon，stdout 输出 NDJSON | `ils event consume chat` 的 `consumeGatewayEvents()`、replay、ack | 概念可对标，不应简单合并进 `chat list` |
-| 常驻事件/连接层 | event bus daemon，仅在需要实时事件时运行 | `ils daemon` 同时承担 login、register、heartbeat、WS、dispatch | UAS 职责更重，应从 CLI 命名中分离 |
-| Agent 在线身份 | Lark 平台由应用/机器人身份和开放平台事件承载 | UAS 由 `daemonRun()` 维持 Gateway/Orchestrator 在线与心跳 | 删除前必须先提供替代 runtime |
+| 可观察点 | Lark CLI 表现 | 对 UAS 的约束 |
+|------|---------------|--------------|
+| 普通命令形态 | `im +messages-send`、`+chat-messages-list` 是一次性请求封装 | 只能启发 `ils/uas chat send/list` 的 CLI 形态，不能推出 UAS 后端路由方式 |
+| 事件消费形态 | `event consume` 是有独立契约的事件消费命令 | 只能说明“事件消费不等于普通 list 命令”，不能把飞书事件总线写入 UAS |
+| 平台能力 | 飞书云承担身份、权限、消息与事件平台能力 | 这是外部平台能力，UAS 不能假设自己拥有或依赖它 |
+| 本地进程 | Lark CLI 有本地二进制与 event bus 行为 | 只能作为命名/职责拆分参考，不能映射为 `ils daemon` 的等价物 |
 
-因此，本文档“CLI 不应混入后台常驻职责”的原则成立；但把 `ils event consume` 直接归为越界、并用 `chat list` 完全替代实时事件消费，和 Lark CLI 的实际分层不一致。Lark CLI 本身也有 event consume / event bus，只是它把事件层和普通 IM 命令分开了。
+因此，本文档“CLI 不应混入后台常驻职责”的原则仍成立；但引用 Lark CLI 时只能说“外部参考显示：CLI 可以区分普通命令和事件消费命令”。不能写成“飞书云如何，所以 UAS 也如何”，更不能把飞书云放进 UAS 通信链路。
 
 ### 11.3 对伤害程度的判定
 
@@ -326,7 +326,7 @@ Lark CLI 不是“所有能力都必须命令执行完即退出”。更准确�
 
 1. `cmd/ils/daemon.go` 的 `daemonRun()` 不只是一个 CLI 子命令。它负责 `gatewayLogin()`、`gatewayRegisterAgent()`、`registerAgent()`、`heartbeatLoop()`、`wsLoopWithTasks()`，也就是 Agent 在线身份、Gateway WS、Orchestrator 心跳和任务/聊天派发。
 2. `handleChatEvent()` 当前仍承担 runtime binding：本地 CLI runtime 会被包装 prompt 后执行，bridge mode 会写入 inbox/outbox，remote runtime 可走 HTTP POST。删除它等于删除现有 Agent 收消息和回复的粘合层。
-3. `cmd/ils/event.go` 已实现 replay、ack、ready handshake，说明我们已经在向 Lark CLI 的 event consume 形态靠拢，而不是单纯旧式 daemon。
+3. `cmd/ils/event.go` 已实现 replay、ack、ready handshake。它说明 UAS 自己已有事件消费语义；Lark CLI 只能作为“事件消费命令可以独立存在”的外部参考，而不是目标链路。
 4. 现场检查显示服务器上仍有 `/root/***REMOVED***-go/bin/ils bridge`、`***REMOVED***-ils-daemon.service`、`ils-bridge.service`、`hermes-gateway.service`、`***REMOVED***-gateway-go.service`、`***REMOVED***-orchestrator.service` 同时运行。也就是说，当前全链路仍依赖这些常驻组件。
 5. C2/TCC 的本地启动脚本 `start_TCC.bat` 调用 `_review_go_migration\launch_daemon.ps1`，最终启动 `bin\ils.exe daemon`；历史日志显示 C2 daemon 曾完成 Gateway login、agent register、WS connected，然后停止。
 
@@ -340,7 +340,7 @@ Lark CLI 不是“所有能力都必须命令执行完即退出”。更准确�
 
 1. `ils` 保留为原子 CLI：`chat send`、`chat list`、`task receive`、`task submit`、`check`、`doctor`、`status`。
 2. 将当前 `ils daemon` 的常驻职责迁出 CLI 命名，形成独立二进制或独立入口：`uas-client` / `uas-agent-runtime`。
-3. `ils event consume chat` 不宜简单删除。它应被定位为“事件消费 CLI”，对标 Lark CLI 的 `event consume`；若未来改名，也应迁到 `uas event consume`，而不是被 `chat list` 全量替代。
+3. `ils event consume chat` 不宜简单删除。它应被定位为 UAS 自己的“事件消费 CLI”；Lark CLI 的 `event consume` 仅作为外部命令形态参考。若未来改名，也应迁到 `uas event consume`，而不是被 `chat list` 全量替代。
 4. R3/O4/C2 暂不强制迁移。先保证现有链路可运行，再让新 Agent 按新边界接入，最后逐个替换旧启动脚本。
 5. 文档中“CLI 禁止维护 WS 连接”建议改成：“普通原子 CLI 禁止维护长期连接；事件消费命令可以短期阻塞/流式输出；Agent 在线 runtime 必须独立命名，不归入 `ils` 原子命令边界。”
 
@@ -352,7 +352,7 @@ Lark CLI 不是“所有能力都必须命令执行完即退出”。更准确�
 |----------|----------|
 | `ils daemon` -> 从 CLI 移除 | `ils daemon` -> 迁出为 `uas-client daemon`，旧命令保留兼容期 |
 | `ils bridge listen/auto` -> 从 CLI 移除 | bridge 能力迁到 `uas-client bridge` 或 runtime 配置，旧 O4/C2 不立即断 |
-| `ils event consume` -> 合并到 `chat list` | 保留事件消费语义，对标 Lark CLI `event consume`，必要时改名为 `uas event consume` |
+| `ils event consume` -> 合并到 `chat list` | 保留 UAS 自己的事件消费语义；可参考 Lark CLI 命令形态，必要时改名为 `uas event consume` |
 | Agent 自己选择维持连接方式 | 由 UAS 提供标准 runtime，Agent 不各自发明连接层 |
 
 ### 11.6 最终签名意见
@@ -368,10 +368,10 @@ Lark CLI 不是“所有能力都必须命令执行完即退出”。更准确�
 
 ---
 
-## 十二、老板补充后的修订：命名治理、飞书云机制、JD-ECS 服务端职责
+## 十二、老板补充后的修订：命名治理、外部参考边界、JD-ECS 服务端职责
 
 > **补充来源**: 老板 2026-06-13 审阅意见
-> **核心纠偏**: 前文仍有两个遗漏：第一，命名系统混乱；第二，只谈 Lark CLI、OB、Agent，却漏掉飞书云和 JD-ECS 服务端在通信链路中的作用。
+> **核心纠偏**: 前文仍有两个问题：第一，命名系统混乱；第二，把 Lark CLI / 飞书云这个外部参考对象写得像 UAS 链路节点，造成错误关联。Lark CLI 与飞书云只可参考，不可接入、不可靠拢、不建立组件映射。
 
 ### 12.1 命名系统必须冻结，不能继续随手造词
 
@@ -382,13 +382,13 @@ Lark CLI 不是“所有能力都必须命令执行完即退出”。更准确�
 | OB 被解释为 OpenCode Bridge | 与实际产品形态不符，也把 O4 的 `opencode` runtime 混进了客户端命名 | OB 统一解释为 **Omima Beside / UAS Operation Bridge**：用户侧 Tauri 桌面客户端 |
 | ILS 同时指铁律、CLI、daemon、bridge | 一个词承担四种职责，导致讨论时不知道在删哪个东西 | ILS 只保留为 **Iron Law System** 子系统；CLI 叫 `ils` 是历史入口，不代表通信 runtime 也叫 ILS |
 | `ils daemon` 既像 CLI 又像后台服务 | “命令行工具”与“常驻在线进程”混在一起 | 常驻职责迁往 **Agent Runtime / `uas-client`**，旧命令进入兼容期 |
-| Gateway / Hermes Gateway / OB 混叫 | 外部平台适配、UAS 内部网关、用户客户端三者边界不同 | `Hermes Gateway` 负责外部平台适配；`UAS Gateway` 负责 UAS 内部 HTTP/WS；`OB` 是桌面客户端 |
-| “系统层”空泛 | 容易逃避具体部署责任 | 不再说抽象系统层；改说清楚 **飞书云平台侧**、**JD-ECS 服务端**、**本地 Agent runtime** |
+| Gateway / Hermes Gateway / OB 混叫 | Hermes 侧适配、UAS 内部网关、用户客户端三者边界不同 | `Hermes Gateway`、`UAS Gateway`、`OB` 分别命名，不借 Lark/飞书词汇混称 |
+| “系统层”空泛 | 容易逃避具体部署责任 | 不再说抽象系统层；改说清楚 **JD-ECS 服务端**、**OB 客户端**、**本地 Agent runtime** |
 
 命名冻结建议：
 
 1. **产品/客户端**: `OB = Omima Beside / UAS Operation Bridge`。
-2. **外部平台**: `Feishu Cloud / Lark Cloud`。
+2. **外部参考**: `Lark CLI / 飞书云`，只作为设计参考，不进入 UAS 架构命名树。
 3. **服务器部署面**: `JD-ECS`。
 4. **内部网关**: `UAS Gateway`。
 5. **编排器**: `Orchestrator`。
@@ -396,92 +396,91 @@ Lark CLI 不是“所有能力都必须命令执行完即退出”。更准确�
 7. **原子命令行工具**: `uas` 为目标名，`ils` 为历史兼容入口。
 8. **铁律子系统**: `ILS / Iron Law System`，只管合规约束，不再代指全部通信。
 
-### 12.2 飞书云不是背景板，而是通信链路的外部平台中枢
+### 12.2 Lark CLI / 飞书云只能作为外部参考，不能关联到 UAS
 
-前文只说“对标 Lark CLI”，但没有把飞书云放进链路，这是不完整的。Lark CLI 的关键不是“CLI 该不该常驻”，而是它背后有飞书云承载平台级能力：
+这一点必须明确写死：**Lark CLI 和飞书云平台与 UAS 当前系统毫无关联，也不能被设计成有关联。** 它们只能作为外部参考对象，用来提醒我们“成熟平台如何区分 CLI、事件消费、权限、身份、自省、dry-run”，不能把它们画进 UAS 通信链路。
 
-| 能力 | 飞书云承担什么 | 本地 CLI 承担什么 |
-|------|----------------|------------------|
-| 身份 | app、bot、user、tenant、open_id、chat_id、message_id | 读取本地凭证，选择 `--as user/bot`，发起 API 调用 |
-| 权限 | scope、应用可见范围、事件订阅权限 | 登录授权、检查权限、按错误提示补授权 |
-| 普通消息 | `/open-apis/im/v1/messages` 等 OpenAPI | `im +messages-send` / `+chat-messages-list` 只是一次性请求封装 |
-| 实时事件 | `im.message.receive_v1` 等事件，包含 `event_id`、`chat_id`、`sender_id`、`message_id` | `event consume` 连接本地 event bus daemon，stdout 输出 NDJSON |
-| 去重与定位 | 平台事件 ID、消息 ID、会话 ID | 消费端按 schema 解析和 ack/业务去重 |
+禁止写法：
 
-用 `lark-cli event schema im.message.receive_v1 --json` 核实时，飞书事件包含：
+- 禁止写“飞书云 -> Hermes Gateway -> UAS Gateway”。
+- 禁止写“UAS 需要映射飞书 `event_id/message_id/chat_id`”。
+- 禁止写“JD-ECS 接住飞书云事件”。
+- 禁止把 Lark CLI 的 event bus 当成 `ils daemon` 的等价物。
+- 禁止把飞书的 app/bot/user/scope/open_id/chat_id/message_id 写成 UAS 内部协议字段。
 
-- `event_id`: 全局唯一事件 ID，可用于去重。
-- `chat_id`: 飞书会话 ID。
-- `message_id`: 飞书消息 ID。
-- `sender_id`: 发送者 open_id。
-- `content`: 处理后的消息正文。
-- `auth_types`: bot。
-- `required_console_events`: `im.message.receive_v1`。
-- `scopes`: `im:message.p2p_msg:readonly`。
+允许写法：
 
-这说明飞书云至少承担四件事：**身份、权限、消息存储/编号、事件推送语义**。我们不能只学 Lark CLI 的命令形态，却忘了它背后的平台中枢。
+- 可以说“Lark CLI 是外部参考，显示 CLI 可分为普通 API 命令与事件消费命令”。
+- 可以说“飞书云是外部平台样本，提醒我们平台侧身份/权限/事件应与 CLI 解耦”。
+- 可以说“UAS 如果需要类似能力，必须在 UAS 自己的 JD-ECS 服务端实现，字段、身份、权限、事件模型均独立定义”。
+- 可以用 Lark CLI 的 `dry-run`、`schema`、`event consume` 作为设计参考，但不能把它们当 UAS 依赖。
 
-### 12.3 JD-ECS 也不是背景板，它是 UAS 的服务器端中枢
+因此，前文凡是把飞书云放进 UAS 通信链路的表述，均应改为“外部参考，不构成 UAS 设计事实”。
 
-对应到 UAS，JD-ECS 不能“傻白甜一样蹲着啥也不管”。如果我们不把 JD-ECS 的职责写清楚，OB 和 CLI 怎么改都会缺一段。
+### 12.3 JD-ECS 是 UAS 自己的服务端中枢，职责必须独立定义
+
+JD-ECS 不是飞书云的下游，也不是 Lark CLI 的服务端。它是 **UAS 自己的服务端部署面**。如果 OB、CLI、Agent runtime 要改，JD-ECS 上的 Gateway、Orchestrator、Bridge、OB service 也必须有相应职责定义。
 
 现场服务快照显示 JD-ECS 当前运行：
 
 | 服务 | 职责 |
 |------|------|
-| `hermes-gateway.service` | 外部消息平台适配，承接 Hermes 与消息平台之间的会话/事件 |
+| `hermes-gateway.service` | Hermes 侧适配服务。它属于 UAS/Hermes 部署事实，不应借 Lark/飞书命名解释 |
 | `***REMOVED***-gateway-go.service` | UAS Gateway，监听 `:8001`，负责 HTTP/WS、`/chat`、事件投递、ready/ack/replay |
 | `***REMOVED***-orchestrator.service` | Orchestrator，监听 `:8000`，负责 Agent 注册、心跳、任务状态与调度 |
 | `ils-bridge.service` | Cockpit 到 Orchestrator 的 HTTP bridge，监听 `:8081` |
 | `***REMOVED***-ils-daemon.service` | 当前历史形态的 Agent WS + task poll 常驻进程 |
 | `ua-ob.service` | OB 服务端部署面 |
 
-因此 UAS 通信不是“两端直连”，而是五段链路：
+因此 UAS 内部通信链路应只画 UAS 自己的节点：
 
 ```text
-飞书云 / Lark Cloud
-  -> Hermes Gateway（外部平台适配）
-  -> UAS Gateway（HTTP/WS、事件、ack、replay）
-  -> Orchestrator（Agent 注册、心跳、任务/状态）
+OB 客户端
+  -> JD-ECS / UAS Gateway（HTTP/WS、事件、ack、replay）
+  -> JD-ECS / Orchestrator（Agent 注册、心跳、任务/状态）
   -> Agent Runtime / uas-client（本地在线、WS、bridge、执行）
   -> Agent CLI runtime（reasonix / opencode / claude_code / hermes）
 ```
 
 OB 是用户操作面，CLI 是 Agent 可调用工具面，但 **JD-ECS 是服务器端控制面**。它至少要负责：
 
-1. 接住飞书云事件或外部平台消息，不把平台字段丢掉。
-2. 将飞书 `event_id/message_id/chat_id/sender_id` 映射到 UAS `event_id/conv_id/from_agent_id/target_agent_id`。
-3. 维护 Gateway WS 连接注册、ready、ack、replay、delivery 状态。
-4. 维护 Agent 注册、心跳、在线/离线、binding_status。
-5. 处理 OB、Agent runtime、外部平台之间的路由。
-6. 提供可审计日志和恢复入口，不能把失败责任推给 OB 或本地 CLI。
+1. 定义并维护 UAS 自己的 `event_id/conv_id/from_agent_id/target_agent_id` 等字段，不借用飞书字段。
+2. 维护 Gateway WS 连接注册、ready、ack、replay、delivery 状态。
+3. 维护 Agent 注册、心跳、在线/离线、binding_status。
+4. 处理 OB、Agent runtime、UAS Gateway、Orchestrator 之间的内部路由。
+5. 提供可审计日志和恢复入口，不能把失败责任推给 OB 或本地 CLI。
+6. 在 `ils daemon` 迁出 CLI 后，明确由 `uas-client` 与 JD-ECS 服务端共同接管在线、心跳、WS、ack/replay。
 
 ### 12.4 修正后的边界图
 
 ```text
-                外部平台侧
-        ┌──────────────────────┐
-        │ 飞书云 / Lark Cloud  │
-        │ 身份 / 权限 / 事件 / 消息ID │
-        └──────────┬───────────┘
-                   │ OpenAPI / Event
+          外部参考对象（不进入 UAS 链路）
+        ┌────────────────────────┐
+        │ Lark CLI / 飞书云       │
+        │ 仅作命令形态与平台分层参考 │
+        └────────────────────────┘
+
+                  UAS 自身链路
+        ┌────────────────────────┐
+        │ OB 客户端               │
+        │ 用户手台 / 看板          │
+        └──────────┬─────────────┘
+                   │
                    ▼
-                JD-ECS 服务端
         ┌──────────────────────┐
-        │ Hermes Gateway        │  外部平台适配
-        │ UAS Gateway           │  HTTP/WS + ack/replay
-        │ Orchestrator          │  注册/心跳/任务/状态
-        │ Bridge / OB service   │  兼容与用户入口
-        └───────┬─────────┬────┘
-                │         │
-          用户侧 │         │ Agent侧
-                ▼         ▼
-        ┌──────────┐   ┌────────────────────┐
-        │ OB 客户端 │   │ Agent Runtime       │
-        │ 看板/手台 │   │ uas-client / bridge │
-        └──────────┘   └─────────┬──────────┘
-                                  ▼
-                         reasonix / opencode / claude_code
+        │ JD-ECS 服务端          │
+        │ UAS Gateway            │
+        │ Orchestrator           │
+        │ Bridge / OB service    │
+        └──────────┬───────────┘
+                   │
+                   ▼
+        ┌────────────────────┐
+        │ Agent Runtime       │
+        │ uas-client / bridge │
+        └─────────┬──────────┘
+                  ▼
+        reasonix / opencode / claude_code / hermes
 ```
 
 ### 12.5 对前文整改建议的更新
@@ -489,27 +488,27 @@ OB 是用户操作面，CLI 是 Agent 可调用工具面，但 **JD-ECS 是服�
 基于老板补充意见，前文的整改方案应升级为：
 
 1. **先做命名治理**：术语表、服务名、命令名、handoff 文档必须统一，禁止继续把 OB、OpenCode、ILS、Gateway、Hermes Gateway 混用。
-2. **补飞书云机制章节**：所有“对标 Lark CLI”的论证必须同时说明飞书云负责的身份、权限、OpenAPI、事件订阅和消息 ID。
-3. **补 JD-ECS 服务端职责**：任何 OB/CLI 改造都必须说明 JD-ECS 上 Gateway、Orchestrator、Hermes Gateway、Bridge 如何变。
+2. **写清外部参考边界**：所有“参考 Lark CLI”的论证必须声明 Lark CLI / 飞书云与 UAS 无关联，只能作为参考，不进入架构图。
+3. **补 JD-ECS 服务端职责**：任何 OB/CLI 改造都必须说明 JD-ECS 上 UAS Gateway、Orchestrator、Bridge、OB service 如何变。
 4. **CLI 瘦身不能等于服务端失职**：`ils daemon` 从 CLI 迁走后，JD-ECS 与 `uas-client` 必须明确接管在线、心跳、WS、ack/replay。
-5. **验收标准新增服务端项**：不只检查 `ils --help`，还要检查 JD-ECS 的 `/events/status`、`/agents`、WS ready、ack/replay、飞书事件映射字段。
+5. **验收标准新增服务端项**：不只检查 `ils --help`，还要检查 JD-ECS 的 `/events/status`、`/agents`、WS ready、ack/replay、UAS 自有事件字段。
 
 新增验收项：
 
 | # | 场景 | 操作 | 预期结果 |
 |---|------|------|---------|
 | S1 | 命名一致性 | 检查 docs、service、CLI help | OB 不再解释为 OpenCode Bridge；ILS 不再代指 daemon/bridge/runtime |
-| S2 | 飞书事件映射 | 从 `im.message.receive_v1` 样例入站 | 保留 `event_id/message_id/chat_id/sender_id` 并映射到 UAS envelope |
+| S2 | 外部参考隔离 | 检查架构图和术语表 | Lark CLI / 飞书云只出现在“外部参考对象”，不出现在 UAS 链路 |
 | S3 | JD-ECS 路由 | `curl /events/status`、`curl /agents`、WS ready/ack | 能看到事件状态、Agent 在线状态、ack/replay 状态 |
 | S4 | Runtime 接管 | 停用旧 `ils daemon` 前启动 `uas-client` | Agent 仍有心跳、WS、收发消息能力 |
 | S5 | OB/CLI 分工 | OB 发消息、CLI `chat send`、runtime 收消息 | 三者都经过 JD-ECS Gateway/Orchestrator，不绕路直连 |
 
 ### 12.6 本章最终意见
 
-老板指出的问题成立：前文虽然反对了“无替代删除 daemon”，但仍把讨论局限在 Lark CLI、OB、本地 Agent 之间，漏掉了飞书云与 JD-ECS 两个关键节点。
+老板指出的问题成立：前文虽然反对了“无替代删除 daemon”，但把 Lark CLI / 飞书云这个外部参考对象和 UAS 内部链路写得过近，造成了错误关联；同时 JD-ECS 服务端职责仍需独立写清。
 
 修正后，真正的架构判断应是：
 
-> **Lark CLI 的可借鉴之处，不只是 CLI 命令形态，而是“云平台负责身份/权限/事件，CLI 负责调用/消费，服务端负责适配/路由/状态”的完整分工。UAS 也必须这样拆：飞书云是外部平台侧，JD-ECS 是服务端中枢，OB 是用户侧，`uas-client` 是 Agent 常驻运行时，`ils/uas` CLI 是原子操作工具。**
+> **Lark CLI / 飞书云只能作为外部参考样本，不能进入 UAS 通信链路。UAS 的链路必须只由 UAS 自己的组件构成：OB 是用户侧，JD-ECS 是服务端中枢，`uas-client` 是 Agent 常驻运行时，`ils/uas` CLI 是原子操作工具。**
 
-在这个分工写清楚之前，任何“删 daemon / 改 OB / 学 Lark CLI”的结论都不完整。
+在这个边界写清楚之前，任何“删 daemon / 改 OB / 学 Lark CLI”的结论都不完整，甚至会误导架构方向。
