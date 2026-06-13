@@ -253,6 +253,7 @@
 | **论证人** | **小寇** | **待填** | ⬜ | **需完成第六章、第七章论证** |
 | Agent 代表 | R3 (无影01) | 待填 | ⬜ | |
 | Agent 代表 | O4 (无影02) | 待填 | ⬜ | |
+| 代码审查/边界论证 | Codex | 2026-06-13 | ✅ | 已按 Lark CLI 通信机制与 UAS CodeGraph 对照发表意见，见第十一章 |
 
 ---
 
@@ -273,3 +274,86 @@
 | CLI | Command Line Interface，`ils` 命令行工具 |
 | ILS | Iron Law System，铁律系统，任务合规检查 |
 | UAS | UnionAgents System，整体系统代号 |
+
+---
+
+## 十一、Codex 署名意见：支持边界修正，但反对无替代删除常驻传输层
+
+> **发表人**: Codex
+> **日期**: 2026-06-13
+> **结论**: 方向正确，动作需改为“分层 + 改名分离 + 渐进迁移”，不应直接删除 `ils daemon` / `ils bridge` / `ils event consume`。
+
+### 11.1 论证方法
+
+我没有按概念直觉判断，而是做了两组对照：
+
+1. 对 `lark-cli` 安装包建立 CodeGraph 索引：`C:\Users\turan\AppData\Roaming\npm\node_modules\@larksuite\cli`，结果为 3 files / 71 nodes / 121 edges。该 npm 层只包含 `scripts/run.js`、`install.js`、`install-wizard.js`，其中 `run.js` 负责恢复/安装二进制并 `execFileSync(bin,args)` 转发到 `lark-cli.exe`。
+2. 对 UAS Go worktree 建立 CodeGraph 索引：`D:\ua-workspaces\_review_go_migration`，结果为 30 files / 554 nodes / 1087 edges。关键符号包括 `sendGatewayChat`、`consumeGatewayEvents`、`daemonRun`、`wsLoopWithTasks`、`handleChatEvent`、`heartbeatLoop`。
+
+同时用 `lark-cli --dry-run` 和帮助命令核实公开通信契约：
+
+- `lark-cli im +messages-send --dry-run` 显示一次性 `POST /open-apis/im/v1/messages`。
+- `lark-cli im +chat-messages-list --dry-run` 显示一次性 `GET /open-apis/im/v1/messages`，必要时再调用 reactions batch。
+- `lark-cli event consume <EventKey>` 明确会连接或启动 event bus daemon，并将事件以 NDJSON 流输出。
+- `lark-cli event status --json` 在本机显示 event bus 可处于 `not_running`，说明 IM 原子命令不依赖全时常驻事件总线。
+
+### 11.2 与 Lark CLI 的真实差异
+
+Lark CLI 不是“所有能力都必须命令执行完即退出”。更准确的分层是：
+
+| 层级 | Lark CLI 表现 | UAS 当前对应 | 评价 |
+|------|---------------|--------------|------|
+| 原子 API 命令 | `im +messages-send`、`+chat-messages-list`，单次 HTTP 调用后退出 | `ils chat send` 的 `sendGatewayChat()` 单次 `POST /chat` | 可以对标，应保留 |
+| 事件消费命令 | `event consume`，连接 event bus daemon，stdout 输出 NDJSON | `ils event consume chat` 的 `consumeGatewayEvents()`、replay、ack | 概念可对标，不应简单合并进 `chat list` |
+| 常驻事件/连接层 | event bus daemon，仅在需要实时事件时运行 | `ils daemon` 同时承担 login、register、heartbeat、WS、dispatch | UAS 职责更重，应从 CLI 命名中分离 |
+| Agent 在线身份 | Lark 平台由应用/机器人身份和开放平台事件承载 | UAS 由 `daemonRun()` 维持 Gateway/Orchestrator 在线与心跳 | 删除前必须先提供替代 runtime |
+
+因此，本文档“CLI 不应混入后台常驻职责”的原则成立；但把 `ils event consume` 直接归为越界、并用 `chat list` 完全替代实时事件消费，和 Lark CLI 的实际分层不一致。Lark CLI 本身也有 event consume / event bus，只是它把事件层和普通 IM 命令分开了。
+
+### 11.3 对伤害程度的判定
+
+综合代码图、部署文档和实时状态，我判定“直接删除常驻传输层”的伤害等级为：**重伤，接近致命，但不是不可恢复**。
+
+依据如下：
+
+1. `cmd/ils/daemon.go` 的 `daemonRun()` 不只是一个 CLI 子命令。它负责 `gatewayLogin()`、`gatewayRegisterAgent()`、`registerAgent()`、`heartbeatLoop()`、`wsLoopWithTasks()`，也就是 Agent 在线身份、Gateway WS、Orchestrator 心跳和任务/聊天派发。
+2. `handleChatEvent()` 当前仍承担 runtime binding：本地 CLI runtime 会被包装 prompt 后执行，bridge mode 会写入 inbox/outbox，remote runtime 可走 HTTP POST。删除它等于删除现有 Agent 收消息和回复的粘合层。
+3. `cmd/ils/event.go` 已实现 replay、ack、ready handshake，说明我们已经在向 Lark CLI 的 event consume 形态靠拢，而不是单纯旧式 daemon。
+4. 现场检查显示服务器上仍有 `/root/***REMOVED***-go/bin/ils bridge`、`***REMOVED***-ils-daemon.service`、`ils-bridge.service`、`hermes-gateway.service`、`***REMOVED***-gateway-go.service`、`***REMOVED***-orchestrator.service` 同时运行。也就是说，当前全链路仍依赖这些常驻组件。
+5. C2/TCC 的本地启动脚本 `start_TCC.bat` 调用 `_review_go_migration\launch_daemon.ps1`，最终启动 `bin\ils.exe daemon`；历史日志显示 C2 daemon 曾完成 Gateway login、agent register、WS connected，然后停止。
+
+所以，若没有替代 `uas-client` / `uas-agent-runtime`，直接删除 `ils daemon` / `ils bridge` 会导致 R3/O4/C2 需要重新接入，不是“轻伤”。但因为可以通过改名分离、保留协议、渐进迁移恢复，所以我不把它判为永久“致命”。
+
+### 11.4 对三个替代方案的选择
+
+我选择：**C. 改名分离**，执行节奏采用 **B. 渐进式迁移**。
+
+具体建议：
+
+1. `ils` 保留为原子 CLI：`chat send`、`chat list`、`task receive`、`task submit`、`check`、`doctor`、`status`。
+2. 将当前 `ils daemon` 的常驻职责迁出 CLI 命名，形成独立二进制或独立入口：`uas-client` / `uas-agent-runtime`。
+3. `ils event consume chat` 不宜简单删除。它应被定位为“事件消费 CLI”，对标 Lark CLI 的 `event consume`；若未来改名，也应迁到 `uas event consume`，而不是被 `chat list` 全量替代。
+4. R3/O4/C2 暂不强制迁移。先保证现有链路可运行，再让新 Agent 按新边界接入，最后逐个替换旧启动脚本。
+5. 文档中“CLI 禁止维护 WS 连接”建议改成：“普通原子 CLI 禁止维护长期连接；事件消费命令可以短期阻塞/流式输出；Agent 在线 runtime 必须独立命名，不归入 `ils` 原子命令边界。”
+
+### 11.5 对本文档的修订建议
+
+建议把第四章“移除”改成“迁出”：
+
+| 当前写法 | 建议写法 |
+|----------|----------|
+| `ils daemon` -> 从 CLI 移除 | `ils daemon` -> 迁出为 `uas-client daemon`，旧命令保留兼容期 |
+| `ils bridge listen/auto` -> 从 CLI 移除 | bridge 能力迁到 `uas-client bridge` 或 runtime 配置，旧 O4/C2 不立即断 |
+| `ils event consume` -> 合并到 `chat list` | 保留事件消费语义，对标 Lark CLI `event consume`，必要时改名为 `uas event consume` |
+| Agent 自己选择维持连接方式 | 由 UAS 提供标准 runtime，Agent 不各自发明连接层 |
+
+### 11.6 最终签名意见
+
+我支持老何提出的边界纠偏：`ils` 不应继续膨胀成“什么都管”的后台系统入口；OB、原子 CLI、事件消费、Agent runtime 必须分层。
+
+但我不同意在 R3/O4/C2 尚未验证替代接入前，直接删除 `ils daemon` / `ils bridge` / `ils event consume`。这不是架构洁癖问题，而是会切断现有在线、心跳、WS、bridge、dispatch 的承载点。
+
+最终建议：**先跑通全链路，立即改文档边界和命名；代码上先保留兼容入口，同时新增或规划 `uas-client`；等 R3/O4/C2 分别完成替代启动方式后，再移除旧 `ils daemon` 入口。**
+
+签名：**Codex**
+日期：**2026-06-13**
