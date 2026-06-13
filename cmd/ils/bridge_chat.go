@@ -273,6 +273,21 @@ func cmdBridgeListen(args []string) {
 	defer conn.Close()
 
 	scanner := bufio.NewScanner(conn)
+
+	// Start stdin reader goroutine: lines from stdin → outbox.ndjson
+	// This makes `ils bridge listen | agent` bidirectional:
+	//   socket → stdout (messages to agent)
+	//   stdin  → outbox (replies from agent)
+	stdinCh := make(chan string, 64)
+	go func() {
+		stdinScan := bufio.NewScanner(os.Stdin)
+		for stdinScan.Scan() {
+			stdinCh <- stdinScan.Text()
+		}
+	}()
+
+	// Main loop: read from socket, write to stdout
+	// Also check for stdin input periodically
 	for scanner.Scan() {
 		line := scanner.Text()
 		var msg bridgeInboxMsg
@@ -282,6 +297,60 @@ func cmdBridgeListen(args []string) {
 		// Output raw JSON to stdout (matches Lark CLI `event consume chat` format)
 		fmt.Println(line)
 		os.Stdout.Sync()
+
+		// Drain any pending stdin input (non-blocking)
+		for {
+			select {
+			case stdinLine := <-stdinCh:
+				appendToOutbox(dir, stdinLine, &msg)
+			default:
+				goto doneDrain
+			}
+		}
+	doneDrain:
+	}
+
+	// After socket EOF, continue reading stdin until pipe closes
+	fmt.Fprintf(os.Stderr, "[bridge] inbox socket closed, listening on stdin only...\n")
+	for stdinLine := range stdinCh {
+		appendToOutbox(dir, stdinLine, nil)
+	}
+}
+
+// appendToOutbox writes a reply line to outbox.ndjson.
+// If stdinLine is valid JSON with "reply" + "conv_id", use as-is.
+// Otherwise, wrap as {"reply":"<line>","conv_id":"<from last msg>"}.
+func appendToOutbox(dir, stdinLine string, lastMsg *bridgeInboxMsg) {
+	outboxPath := filepath.Join(dir, "outbox.ndjson")
+	var entry map[string]interface{}
+	if err := json.Unmarshal([]byte(stdinLine), &entry); err == nil {
+		// Valid JSON — use as-is (must have "reply" field)
+		if _, ok := entry["reply"]; ok {
+			b, _ := json.Marshal(entry)
+			f, err := os.OpenFile(outboxPath, os.O_APPEND|os.O_WRONLY|os.O_CREATE, 0644)
+			if err == nil {
+				f.Write(append(b, '\n'))
+				f.Close()
+				fmt.Fprintf(os.Stderr, "[bridge] outbox written (json): %s\n", entry["reply"])
+			}
+			return
+		}
+	}
+	// Plain text — wrap with conv_id from last message if available
+	convID := ""
+	if lastMsg != nil {
+		convID = lastMsg.ConvID
+	}
+	reply := bridgeOutboxMsg{
+		Reply:  strings.TrimSpace(stdinLine),
+		ConvID: convID,
+	}
+	b, _ := json.Marshal(reply)
+	f, err := os.OpenFile(outboxPath, os.O_APPEND|os.O_WRONLY|os.O_CREATE, 0644)
+	if err == nil {
+		f.Write(append(b, '\n'))
+		f.Close()
+		fmt.Fprintf(os.Stderr, "[bridge] outbox written: %s\n", reply.Reply)
 	}
 }
 
