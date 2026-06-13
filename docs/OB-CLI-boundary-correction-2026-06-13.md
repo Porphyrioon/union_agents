@@ -547,7 +547,7 @@ OB 是用户操作面，CLI 是 Agent 可调用工具面，但 **JD-ECS 是服�
 | Orchestrator 边界 | `curl -s http://111.228.42.18:8000/boundary` | `component` 为 `orchestrator`，`uas_chain` 只包含 UAS 自有节点 |
 | 事件状态 | `curl -s http://111.228.42.18:8001/events/status` | 能看到 Gateway 事件状态、delivery/ack/replay 统计 |
 | Agent 状态 | `curl -s http://111.228.42.18:8000/agents` | 能看到 Agent 注册、心跳、在线/离线、binding_status |
-| 禁止错误关联 | 搜索 `/boundary` JSON | 不出现“Feishu Cloud -> Hermes Gateway -> UAS Gateway”链路 |
+| 禁止错误关联 | 搜索 `/boundary` JSON | “Feishu Cloud -> Hermes Gateway -> UAS Gateway”只允许出现在 `forbidden_mappings`，不得出现在 `uas_chain` |
 
 **本轮已完成的代码交付**
 
@@ -597,7 +597,11 @@ OB 是用户操作面，CLI 是 Agent 可调用工具面，但 **JD-ECS 是服�
 
 **本轮代码边界**
 
-OB 客户端当前工作区存在大量既有未提交改动，本轮不直接修改 OB 文件，避免覆盖他人工作。服务器 `/boundary` 已准备好，下一步 OB 审查/实施时直接接入该接口。
+OB 客户端当前工作区存在大量既有未提交改动，本轮只做窄接入，不把 OB 工作区混入 `union_agents` 发布分支提交：
+
+- `omima-cockpit/src/dashboard.js`: 通信链路改为 OB 操作台 -> JD-ECS Gateway -> Orchestrator -> Agent Runtime，并新增“边界清单”面板读取 Gateway/Orchestrator `/boundary`。
+- `omima-cockpit/src/chat.js`: 清理残留的 `lark-cli` 持久连接注释，改为 UAS 自身 persistent-receive 模型。
+- 验证方式：在 `omima-cockpit` 运行 `npm run build`；审查时以这两个源码文件的局部 diff 为准，避免把既有 UI 改造一起算入本轮。
 
 ### 13.3 CLI 改进
 
@@ -614,7 +618,7 @@ OB 客户端当前工作区存在大量既有未提交改动，本轮不直接�
 4. 暂不删除 `daemon` / `bridge` / `event consume`。
    - 它们进入兼容期。
    - 后续迁移到 `uas-client` 前，CLI 只做标注和诊断，不做破坏性删除。
-5. 后续补 `uas boundary status`，逐步把目标命令名从历史 `ils` 迁向 `uas`。
+5. 新增 `uas boundary status`，逐步把目标命令名从历史 `ils` 迁向 `uas`。
 
 **达到什么效果**
 
@@ -628,8 +632,9 @@ OB 客户端当前工作区存在大量既有未提交改动，本轮不直接�
 | 验证项 | 命令 | 通过标准 |
 |--------|------|----------|
 | CLI 边界状态 | `ils boundary status --json` | `status` 为 `ok`，包含 `gateway_boundary` 与 `orchestrator_boundary` |
+| UAS 运维入口 | `uas boundary status --json` | `status` 为 `ok`，包含 `gateway_boundary` 与 `orchestrator_boundary` |
 | Doctor | `ils doctor --json` | checks 中包含 `gateway_boundary`、`orchestrator_boundary`、`ws_ready` |
-| Help | `ils help` 或 `ils` | 用法中出现 `boundary status` |
+| Help | `ils help`、`uas help` | 用法中出现 `boundary status` |
 | 外部参考隔离 | `ils boundary status --json` 后搜索 | Lark CLI / 飞书云只在 `external_references` 中，`relation` 为 `reference_only` |
 | 兼容性 | `ils chat send`、`ils event consume chat --timeout 1s` | 现有命令仍可执行，不因本轮边界治理被删除 |
 
@@ -638,15 +643,18 @@ OB 客户端当前工作区存在大量既有未提交改动，本轮不直接�
 - 新增 `cmd/ils/boundary.go`。
 - `ils` 主入口新增 `boundary status`。
 - `ils doctor` 新增 Gateway/Orchestrator 边界检查。
+- 新增 `cmd/uas/boundary.go`。
+- `uas` 主入口新增 `boundary status`，作为后续标准运维入口。
 
 ### 13.4 第一批交付后的审查清单
 
 1. 审查文档第十章术语表、第十一章、第十二章、第十三章是否一致。
 2. 运行 `go test ./...`。
-3. 运行 `go build ./cmd/gateway ./cmd/orchestrator ./cmd/ils`。
+3. 运行 `go build ./cmd/gateway ./cmd/orchestrator ./cmd/ils ./cmd/uas`。
 4. 本地或部署后运行：
    - `ils boundary status --json`
+   - `uas boundary status --json`
    - `ils doctor --json`
    - `curl -s http://111.228.42.18:8001/boundary`
    - `curl -s http://111.228.42.18:8000/boundary`
-5. OB 客户端安排独立审查，确认接入 `/boundary` 前没有覆盖现有未提交 UI 改动。
+5. 在 `omima-cockpit` 运行 `npm run build`，并单独审查 `src/dashboard.js`、`src/chat.js` 的局部 diff。
