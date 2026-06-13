@@ -2,6 +2,7 @@ package main
 
 import (
 	"bufio"
+	"bytes"
 	"encoding/json"
 	"fmt"
 	"log/slog"
@@ -17,37 +18,40 @@ import (
 
 // bridgeInboxMsg is written by daemon to inbox.ndjson for each incoming chat.
 type bridgeInboxMsg struct {
-	EventID string `json:"event_id"`
-	From    string `json:"from"`
-	ConvID  string `json:"conv_id"`
-	Text    string `json:"text"`
-	Ts      string `json:"ts"`
+	EventID     string `json:"event_id"`
+	From        string `json:"from"`
+	FromAgentID string `json:"from_agent_id"`
+	ConvID      string `json:"conv_id"`
+	Text        string `json:"text"`
+	Ts          string `json:"ts"`
 }
 
 // bridgeOutboxMsg is written by agent to outbox.ndjson as a reply.
 // Daemon reads new lines and sends via sendGatewayChatReply.
 type bridgeOutboxMsg struct {
-	EventID string `json:"event_id"`
-	Reply   string `json:"reply"`
-	ConvID  string `json:"conv_id"`
-	Ts      string `json:"ts"`
+	EventID       string `json:"event_id"`
+	Reply         string `json:"reply"`
+	ConvID        string `json:"conv_id"`
+	TargetAgentID string `json:"target_agent_id"`
+	Ts            string `json:"ts"`
 }
 
 // ── Inbox (daemon writes, agent reads) ────────────────────────
 
 var inboxMu sync.Mutex
 
-func writeBridgeInbox(dir, eventID, from, convID, text string) error {
+func writeBridgeInbox(dir, eventID, from, fromAgentID, convID, text string) error {
 	if err := os.MkdirAll(dir, 0755); err != nil {
 		return fmt.Errorf("mkdir bridge dir: %w", err)
 	}
 	path := filepath.Join(dir, "inbox.ndjson")
 	msg := bridgeInboxMsg{
-		EventID: eventID,
-		From:    from,
-		ConvID:  convID,
-		Text:    text,
-		Ts:      time.Now().UTC().Format(time.RFC3339),
+		EventID:     eventID,
+		From:        from,
+		FromAgentID: fromAgentID,
+		ConvID:      convID,
+		Text:        text,
+		Ts:          time.Now().UTC().Format(time.RFC3339),
 	}
 	b, _ := json.Marshal(msg)
 
@@ -341,9 +345,14 @@ func appendToOutbox(dir, stdinLine string, lastMsg *bridgeInboxMsg) {
 	if lastMsg != nil {
 		convID = lastMsg.ConvID
 	}
+	targetAgentID := ""
+	if lastMsg != nil {
+		targetAgentID = lastMsg.FromAgentID
+	}
 	reply := bridgeOutboxMsg{
-		Reply:  strings.TrimSpace(stdinLine),
-		ConvID: convID,
+		Reply:         strings.TrimSpace(stdinLine),
+		ConvID:        convID,
+		TargetAgentID: targetAgentID,
 	}
 	b, _ := json.Marshal(reply)
 	f, err := os.OpenFile(outboxPath, os.O_APPEND|os.O_WRONLY|os.O_CREATE, 0644)
@@ -409,8 +418,9 @@ func (s *outboxState) pollOnce(cfg daemonCfg) {
 			continue // already consumed
 		}
 		// New reply line
+		raw := bytes.TrimPrefix(scanner.Bytes(), []byte{0xEF, 0xBB, 0xBF})
 		var msg bridgeOutboxMsg
-		if err := json.Unmarshal(scanner.Bytes(), &msg); err != nil {
+		if err := json.Unmarshal(raw, &msg); err != nil {
 			slog.Warn("bridge outbox parse", "err", err)
 			continue
 		}
@@ -422,10 +432,10 @@ func (s *outboxState) pollOnce(cfg daemonCfg) {
 		slog.Info("bridge outbox reply",
 			"event_id", msg.EventID[:min(len(msg.EventID), 12)],
 			"conv_id", msg.ConvID[:min(len(msg.ConvID), 12)],
+			"target_agent_id", msg.TargetAgentID,
 			"reply_len", len(reply))
 
-		// Default target is empty (broadcast to OB)
-		sendGatewayChatReply(cfg, "bridge", msg.ConvID, reply)
+		sendGatewayChatReply(cfg, "bridge", msg.ConvID, reply, msg.TargetAgentID)
 	}
 	s.lines = lineNum
 	s.saveCursor()
@@ -553,9 +563,10 @@ func cmdBridgeAuto(args []string) {
 		}
 		responded[msg.EventID] = true
 		replyBody := bridgeOutboxMsg{
-			EventID: msg.EventID,
-			Reply:   fmt.Sprintf("[auto] %s said: %s", msg.From, msg.Text),
-			ConvID:  msg.ConvID,
+			EventID:       msg.EventID,
+			Reply:         fmt.Sprintf("[auto] %s said: %s", msg.From, msg.Text),
+			ConvID:        msg.ConvID,
+			TargetAgentID: msg.FromAgentID,
 		}
 		b, _ := json.Marshal(replyBody)
 		f, err := os.OpenFile(outboxPath, os.O_APPEND|os.O_WRONLY|os.O_CREATE, 0644)

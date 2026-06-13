@@ -268,7 +268,7 @@ func cmdWS(args []string) {
 			payload := map[string]interface{}{
 				"from_agent_id":   cfg.AgentID,
 				"from":            cfg.AgentName,
-				"target_agent_id": "",
+				"target_agent_id": reply["target_agent_id"],
 				"text":            text,
 				"conv_id":         convID,
 			}

@@ -78,9 +78,11 @@ func daemonRun() {
 	slog.Info("gateway login ok")
 
 	// 1.5 Agent Binding Contract self-check — verify the runtime is available.
-	// If binding fails the daemon still starts (for task dispatch), but chat
-	// will return a structured error instead of silently failing.
-	if binding := agent.LookupRuntime(cfg.AgentType); binding.OK {
+	// Bridge mode is itself a valid resident runtime: the daemon writes inbox
+	// events and an external bridge agent writes outbox replies.
+	if cfg.BridgeDir != "" {
+		slog.Info("agent binding bridge mode", "type", cfg.AgentType, "dir", cfg.BridgeDir)
+	} else if binding := agent.LookupRuntime(cfg.AgentType); binding.OK {
 		slog.Info("agent binding ok", "type", cfg.AgentType, "exe", binding.ExePath)
 		if err := binding.Runtime.Doctor(); err != nil {
 			slog.Warn("agent doctor check failed", "type", cfg.AgentType, "err", err)
@@ -220,7 +222,9 @@ func gatewayRegisterAgent(cfg daemonCfg) (daemonGWIdentity, error) {
 func registerAgent(cfg daemonCfg) (string, error) {
 	// Determine binding status before registration
 	bindingStatus := "unknown"
-	if binding := agent.LookupRuntime(cfg.AgentType); binding.OK {
+	if cfg.BridgeDir != "" {
+		bindingStatus = "bridge"
+	} else if binding := agent.LookupRuntime(cfg.AgentType); binding.OK {
 		if err := binding.Runtime.Doctor(); err != nil {
 			bindingStatus = "degraded"
 		} else {
@@ -506,6 +510,7 @@ func sendGatewayEventAck(conn *websocket.Conn, writeMu *sync.Mutex, eventKey str
 // In bridge mode (BridgeDir != ""): writes to inbox.ndjson and lets the agent poll outbox.ndjson.
 func handleChatEvent(evt map[string]interface{}, cfg daemonCfg) {
 	from, _ := evt["from"].(string)
+	fromAgentID, _ := evt["from_agent_id"].(string)
 	text, _ := evt["text"].(string)
 	convID, _ := evt["conv_id"].(string)
 	targetAgentID, _ := evt["target_agent_id"].(string)
@@ -523,9 +528,9 @@ func handleChatEvent(evt map[string]interface{}, cfg daemonCfg) {
 
 	// ── Bridge mode: write to inbox, let agent process via file exchange ──
 	if cfg.BridgeDir != "" {
-		if err := writeBridgeInbox(cfg.BridgeDir, eventID, from, convID, text); err != nil {
+		if err := writeBridgeInbox(cfg.BridgeDir, eventID, from, fromAgentID, convID, text); err != nil {
 			slog.Error("bridge inbox write", "err", err)
-			sendGatewayChatReply(cfg, from, convID, "⚠️ bridge inbox error: "+err.Error())
+			sendGatewayChatReply(cfg, from, convID, "⚠️ bridge inbox error: "+err.Error(), fromAgentID)
 		}
 		// Start outbox watcher once (idempotent: no-op if already running)
 		startBridgeOutboxWatcher(cfg)
@@ -539,14 +544,14 @@ func handleChatEvent(evt map[string]interface{}, cfg daemonCfg) {
 		if !binding.OK {
 			reply := fmt.Sprintf("❌ Agent binding failed: %s\n\nPlease check AGENT_TYPE=%q is one of the supported runtimes and the CLI is installed.",
 				binding.Err, cfg.AgentType)
-			sendGatewayChatReply(cfg, from, convID, reply)
+			sendGatewayChatReply(cfg, from, convID, reply, fromAgentID)
 			return
 		}
 
 		// Run the doctor self-check before first use
 		if err := binding.Runtime.Doctor(); err != nil {
 			reply := fmt.Sprintf("⚠️ Agent doctor check failed: %v\n\nThe runtime is installed but may be misconfigured.", err)
-			sendGatewayChatReply(cfg, from, convID, reply)
+			sendGatewayChatReply(cfg, from, convID, reply, fromAgentID)
 			return
 		}
 
@@ -562,7 +567,7 @@ func handleChatEvent(evt map[string]interface{}, cfg daemonCfg) {
 			if len(reply) > 4000 {
 				reply = reply[:4000] + "\n...(truncated)"
 			}
-			sendGatewayChatReply(cfg, from, convID, reply)
+			sendGatewayChatReply(cfg, from, convID, reply, fromAgentID)
 			return
 		}
 
@@ -594,7 +599,7 @@ func handleChatEvent(evt map[string]interface{}, cfg daemonCfg) {
 		if len(reply) > 4000 {
 			reply = reply[:4000] + "\n...(truncated)"
 		}
-		sendGatewayChatReply(cfg, from, convID, reply)
+		sendGatewayChatReply(cfg, from, convID, reply, fromAgentID)
 	}()
 }
 
@@ -647,8 +652,8 @@ func triggerSelfPoll(cfg daemonCfg) {
 }
 
 // sendGatewayChatReply posts the agent reply back through Gateway POST /chat.
-// Empty target_agent_id → Gateway BroadcastToAllClients → all OB clients receive it.
-func sendGatewayChatReply(cfg daemonCfg, replyTo, convID, text string) {
+// Empty targetAgentID broadcasts to OB clients; non-empty targetAgentID routes A2A.
+func sendGatewayChatReply(cfg daemonCfg, replyTo, convID, text, targetAgentID string) {
 	gwHTTP := strings.Replace(cfg.GatewayURL, "ws://", "http://", 1)
 	gwHTTP = strings.Replace(gwHTTP, "wss://", "https://", 1)
 	// Strip /ws path suffix (GATEWAY_URL is ws://host:port/ws)
@@ -660,7 +665,7 @@ func sendGatewayChatReply(cfg daemonCfg, replyTo, convID, text string) {
 	body := map[string]interface{}{
 		"from_agent_id":   cfg.AgentID,
 		"from":            cfg.AgentName,
-		"target_agent_id": "", // empty → Gateway BroadcastToAllClients → OB receives
+		"target_agent_id": targetAgentID,
 		"text":            text,
 		"conv_id":         convID,
 	}

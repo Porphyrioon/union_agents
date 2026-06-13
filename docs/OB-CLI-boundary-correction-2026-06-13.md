@@ -637,6 +637,7 @@ OB 客户端当前工作区存在大量既有未提交改动，本轮只做窄�
 | Help | `ils help`、`uas help` | 用法中出现 `boundary status` |
 | 外部参考隔离 | `ils boundary status --json` 后搜索 | Lark CLI / 飞书云只在 `external_references` 中，`relation` 为 `reference_only` |
 | 兼容性 | `ils chat send`、`ils event consume chat --timeout 1s` | 现有命令仍可执行，不因本轮边界治理被删除 |
+| A2A 自动回话 | `ils bridge auto --dir <bridge-dir>` + 对 Codex Agent 发送 chat | inbox 含 `from_agent_id`，outbox 含 `target_agent_id`，Gateway 回传 `delivered/acked` 增长且 `pending=0` |
 
 **本轮已完成的代码交付**
 
@@ -647,6 +648,7 @@ OB 客户端当前工作区存在大量既有未提交改动，本轮只做窄�
 - `uas` 主入口新增 `boundary status`，作为后续标准运维入口。
 - 新增 `internal/boundary/client.go`，复用 `/boundary` 拉取、WS->HTTP 地址转换、状态格式化逻辑，避免 `ils` / `uas` 重复实现。
 - `boundary status` 的 `--json` 参数已生效：不加时输出简明状态，加 `--json` 时输出完整 JSON。
+- bridge A2A 自动回话已收口：inbox 记录 `from_agent_id`，outbox 支持 `target_agent_id`，daemon 回包优先定向来源 Agent；outbox parser 兼容 Windows UTF-8 BOM。
 
 ### 13.4 第一批交付后的审查清单
 
