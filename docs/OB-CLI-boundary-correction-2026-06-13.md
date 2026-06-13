@@ -512,3 +512,141 @@ OB 是用户操作面，CLI 是 Agent 可调用工具面，但 **JD-ECS 是服�
 > **Lark CLI / 飞书云只能作为外部参考样本，不能进入 UAS 通信链路。UAS 的链路必须只由 UAS 自己的组件构成：OB 是用户侧，JD-ECS 是服务端中枢，`uas-client` 是 Agent 常驻运行时，`ils/uas` CLI 是原子操作工具。**
 
 在这个边界写清楚之前，任何“删 daemon / 改 OB / 学 Lark CLI”的结论都不完整，甚至会误导架构方向。
+
+---
+
+## 十三、下一步行动计划：服务器、OB 客户端、CLI 三块并行收口
+
+> **执行原则**: 先建立可验证边界，再迁移实现。代码改造优先交付“审查抓手”：接口、命令、状态、验收项，而不是先大拆现有链路。
+
+### 13.1 服务器 / JD-ECS 改进
+
+**要做什么**
+
+1. 新增 UAS 边界清单接口：`GET /boundary`。
+   - UAS Gateway 返回自身作为 HTTP/WS、chat、ack、replay、event status 的职责边界。
+   - Orchestrator 返回自身作为 Agent 注册、心跳、任务租约、任务状态、调度的职责边界。
+   - 返回值必须明确：`Lark CLI / 飞书云` 只能是 `reference_only`，不得进入 `uas_chain`。
+2. 保持现有 `/health`、`/events/status`、`/events/replay`、`/events/ack`、`/agents`，把它们纳入服务器验收组合。
+3. 在服务器侧保留 UAS 自有字段体系：`event_id`、`conv_id`、`from_agent_id`、`target_agent_id`、`delivery`，不借外部平台字段命名。
+4. 为未来 `uas-client` 迁移预留职责边界：服务器负责状态与路由，`uas-client` 负责本地常驻在线、WS、bridge、dispatch。
+5. 后续部署时将 `***REMOVED***-ils-daemon.service` 的定位改为兼容期 runtime，不再称为 CLI 核心能力。
+
+**达到什么效果**
+
+- JD-ECS 不再是文档里的“背景机器”，而是可被查询、可被审查的 UAS 服务端控制面。
+- OB 和 CLI 都能从服务器拿到同一份边界定义，避免各说各话。
+- 审查人可以直接判断有没有把 Lark/飞书错误接入 UAS 架构。
+- 未来迁出 `ils daemon` 时，服务器职责不会跟着 CLI 名称一起漂移。
+
+**如何验证**
+
+| 验证项 | 命令 / 操作 | 通过标准 |
+|--------|-------------|----------|
+| Gateway 边界 | `curl -s http://111.228.42.18:8001/boundary` | `component` 为 `uas-gateway`，`external_references[].relation` 为 `reference_only` |
+| Orchestrator 边界 | `curl -s http://111.228.42.18:8000/boundary` | `component` 为 `orchestrator`，`uas_chain` 只包含 UAS 自有节点 |
+| 事件状态 | `curl -s http://111.228.42.18:8001/events/status` | 能看到 Gateway 事件状态、delivery/ack/replay 统计 |
+| Agent 状态 | `curl -s http://111.228.42.18:8000/agents` | 能看到 Agent 注册、心跳、在线/离线、binding_status |
+| 禁止错误关联 | 搜索 `/boundary` JSON | 不出现“Feishu Cloud -> Hermes Gateway -> UAS Gateway”链路 |
+
+**本轮已完成的代码交付**
+
+- 新增 `internal/boundary` 边界清单包。
+- Gateway 新增 `GET /boundary`。
+- Orchestrator 新增 `GET /boundary`。
+- Gateway auth whitelist 放行 `/boundary`，供 OB/CLI 做只读诊断。
+
+### 13.2 OB 客户端改进
+
+**要做什么**
+
+1. OB 启动或打开诊断面板时读取 `GET /boundary`。
+2. UI 命名统一：
+   - OB 显示为 **Omima Beside / UAS Operation Bridge**。
+   - 禁止显示 “OpenCode Bridge”。
+   - 禁止把 Lark CLI / 飞书云显示为 UAS 链路节点。
+3. 通信状态面板拆成三段：
+   - 客户端：OB 自己的 WS/HTTP 连接状态。
+   - 服务端：JD-ECS / UAS Gateway / Orchestrator 状态。
+   - Agent：Agent Runtime / CLI runtime 在线与回复状态。
+4. OB 发送消息后展示 Gateway 返回的真实投递字段：
+   - `event_id`
+   - `message_id`
+   - `conversation_id` / `conv_id`
+   - `route`
+   - `delivered_to_connections`
+   - `ack_required`
+5. OB 中的“参考对象”区域只允许出现在文档/帮助/架构说明里，且标注为外部参考，不进入实时链路图。
+
+**达到什么效果**
+
+- 用户看到的 OB 不再混淆 OpenCode、ILS、Gateway、Hermes Gateway。
+- 当消息失败时，用户能判断失败发生在 OB、JD-ECS 服务端、Agent Runtime 还是 CLI runtime。
+- OB 与服务器使用同一份 `/boundary` 定义，减少 UI 文案漂移。
+- 审查时能用界面截图证明“外部参考隔离”和“JD-ECS 服务端中枢”已经落到产品层。
+
+**如何验证**
+
+| 验证项 | 操作 | 通过标准 |
+|--------|------|----------|
+| 命名 | 打开 OB 主界面与诊断面板 | 不出现 “OpenCode Bridge” 作为 OB 展开名 |
+| 边界读取 | 打开诊断面板，观察 Network 或日志 | 成功请求 `/boundary`，失败时有明确错误态 |
+| 链路图 | 查看 OB 通信状态图 | 只显示 OB、JD-ECS/UAS Gateway、Orchestrator、Agent Runtime、Agent CLI runtime |
+| 消息投递 | OB 发消息给任一 Agent | UI 展示 Gateway 返回的 `event_id`、`route`、`delivered_to_connections` |
+| 外部参考隔离 | 搜索 UI 文案 | Lark CLI / 飞书云只出现在“外部参考”说明，不出现在实时通信链路 |
+
+**本轮代码边界**
+
+OB 客户端当前工作区存在大量既有未提交改动，本轮不直接修改 OB 文件，避免覆盖他人工作。服务器 `/boundary` 已准备好，下一步 OB 审查/实施时直接接入该接口。
+
+### 13.3 CLI 改进
+
+**要做什么**
+
+1. 新增 `ils boundary status`。
+   - 同时读取 Gateway `/boundary` 和 Orchestrator `/boundary`。
+   - 输出合并 JSON，作为审查命令。
+2. 增强 `ils doctor`。
+   - 增加 `gateway_boundary` 检查。
+   - 增加 `orchestrator_boundary` 检查。
+   - 保留 `gateway_health`、`event_status`、`ws_ready`。
+3. CLI help 中明确 `boundary status` 的用途：查询 UAS 边界清单，确认 Lark/飞书仅为外部参考。
+4. 暂不删除 `daemon` / `bridge` / `event consume`。
+   - 它们进入兼容期。
+   - 后续迁移到 `uas-client` 前，CLI 只做标注和诊断，不做破坏性删除。
+5. 后续补 `uas boundary status`，逐步把目标命令名从历史 `ils` 迁向 `uas`。
+
+**达到什么效果**
+
+- Agent 或审查人不用打开文档，也能用 CLI 查询当前边界定义。
+- `doctor` 不只证明“WS 通”，还证明“边界定义正确”。
+- CLI 的第一步不是删命令，而是先建立清晰诊断和迁移护栏。
+- 后续迁移 `ils daemon` 时有可回归验证命令。
+
+**如何验证**
+
+| 验证项 | 命令 | 通过标准 |
+|--------|------|----------|
+| CLI 边界状态 | `ils boundary status --json` | `status` 为 `ok`，包含 `gateway_boundary` 与 `orchestrator_boundary` |
+| Doctor | `ils doctor --json` | checks 中包含 `gateway_boundary`、`orchestrator_boundary`、`ws_ready` |
+| Help | `ils help` 或 `ils` | 用法中出现 `boundary status` |
+| 外部参考隔离 | `ils boundary status --json` 后搜索 | Lark CLI / 飞书云只在 `external_references` 中，`relation` 为 `reference_only` |
+| 兼容性 | `ils chat send`、`ils event consume chat --timeout 1s` | 现有命令仍可执行，不因本轮边界治理被删除 |
+
+**本轮已完成的代码交付**
+
+- 新增 `cmd/ils/boundary.go`。
+- `ils` 主入口新增 `boundary status`。
+- `ils doctor` 新增 Gateway/Orchestrator 边界检查。
+
+### 13.4 第一批交付后的审查清单
+
+1. 审查文档第十章术语表、第十一章、第十二章、第十三章是否一致。
+2. 运行 `go test ./...`。
+3. 运行 `go build ./cmd/gateway ./cmd/orchestrator ./cmd/ils`。
+4. 本地或部署后运行：
+   - `ils boundary status --json`
+   - `ils doctor --json`
+   - `curl -s http://111.228.42.18:8001/boundary`
+   - `curl -s http://111.228.42.18:8000/boundary`
+5. OB 客户端安排独立审查，确认接入 `/boundary` 前没有覆盖现有未提交 UI 改动。
