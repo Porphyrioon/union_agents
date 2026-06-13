@@ -401,6 +401,13 @@ func main() {
 	mux.HandleFunc("POST /chat", chatHandler)
 	mux.HandleFunc("POST /api/gateway/chat", chatHandler) // alias for legacy clients
 
+	// Binary download (no auth needed — public)
+	mux.HandleFunc("GET /download/ils", func(w http.ResponseWriter, r *http.Request) {
+		w.Header().Set("Content-Type", "application/octet-stream")
+		w.Header().Set("Content-Disposition", "attachment; filename=ils")
+		http.ServeFile(w, r, "/usr/local/bin/ils")
+	})
+
 	// Middleware chain: CORS → auth → recover → log → timeout
 	// WebSocket paths MUST bypass TimeoutHandler — http.TimeoutHandler wraps ResponseWriter
 	// and prevents http.Hijacker, which breaks WebSocket upgrades entirely.
