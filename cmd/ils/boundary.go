@@ -1,11 +1,12 @@
 package main
 
 import (
-	"encoding/json"
+	"context"
 	"flag"
 	"fmt"
 	"os"
-	"strings"
+
+	"github.com/konspace/***REMOVED***-go/internal/boundary"
 )
 
 func cmdBoundary(args []string) {
@@ -16,29 +17,20 @@ func cmdBoundary(args []string) {
 	fs := flag.NewFlagSet("boundary status", flag.ExitOnError)
 	gatewayURL := fs.String("gateway-url", envOr("GATEWAY_URL", "ws://111.228.42.18:8001"), "UAS Gateway base URL")
 	orchestratorURL := fs.String("orchestrator-url", envOr("ORCHESTRATOR_URL", "http://111.228.42.18:8000"), "UAS Orchestrator URL")
-	jsonOutput := fs.Bool("json", true, "print JSON output")
+	jsonOutput := fs.Bool("json", false, "print JSON output")
 	if err := fs.Parse(args[1:]); err != nil {
 		fmt.Fprintf(os.Stderr, "parse flags: %v\n", err)
 		os.Exit(2)
 	}
 
-	gatewayBoundary, gatewayOK := doctorGetJSON(gatewayHTTPBase(*gatewayURL) + "/boundary")
-	orchestratorBoundary, orchestratorOK := doctorGetJSON(strings.TrimRight(*orchestratorURL, "/") + "/boundary")
-	out := map[string]interface{}{
-		"status":                okStatus(gatewayOK && orchestratorOK),
-		"gateway_url":           *gatewayURL,
-		"orchestrator_url":      *orchestratorURL,
-		"gateway_boundary":      gatewayBoundary,
-		"orchestrator_boundary": orchestratorBoundary,
-	}
-	printBoundaryJSON(out, *jsonOutput)
-	if !gatewayOK || !orchestratorOK {
+	status := boundary.FetchCombinedStatus(context.Background(), *gatewayURL, *orchestratorURL)
+	out, err := boundary.FormatCombinedStatus(status, *jsonOutput)
+	if err != nil {
+		fmt.Fprintf(os.Stderr, "format boundary status: %v\n", err)
 		os.Exit(1)
 	}
-}
-
-func printBoundaryJSON(v interface{}, jsonOutput bool) {
-	_ = jsonOutput
-	out, _ := json.MarshalIndent(v, "", "  ")
-	fmt.Println(string(out))
+	fmt.Println(out)
+	if !status.GatewayOK || !status.OrchestratorOK {
+		os.Exit(1)
+	}
 }

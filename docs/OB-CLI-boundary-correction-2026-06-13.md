@@ -609,7 +609,7 @@ OB 客户端当前工作区存在大量既有未提交改动，本轮只做窄�
 
 1. 新增 `ils boundary status`。
    - 同时读取 Gateway `/boundary` 和 Orchestrator `/boundary`。
-   - 输出合并 JSON，作为审查命令。
+   - 默认输出人类可读摘要；加 `--json` 输出合并 JSON，作为自动化审查命令。
 2. 增强 `ils doctor`。
    - 增加 `gateway_boundary` 检查。
    - 增加 `orchestrator_boundary` 检查。
@@ -645,6 +645,8 @@ OB 客户端当前工作区存在大量既有未提交改动，本轮只做窄�
 - `ils doctor` 新增 Gateway/Orchestrator 边界检查。
 - 新增 `cmd/uas/boundary.go`。
 - `uas` 主入口新增 `boundary status`，作为后续标准运维入口。
+- 新增 `internal/boundary/client.go`，复用 `/boundary` 拉取、WS->HTTP 地址转换、状态格式化逻辑，避免 `ils` / `uas` 重复实现。
+- `boundary status` 的 `--json` 参数已生效：不加时输出简明状态，加 `--json` 时输出完整 JSON。
 
 ### 13.4 第一批交付后的审查清单
 
