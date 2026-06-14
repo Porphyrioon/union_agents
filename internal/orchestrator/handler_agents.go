@@ -16,6 +16,7 @@ type AgentRegisterRequest struct {
 	HostID         string                 `json:"host_id"`
 	OS             string                 `json:"os,omitempty"`
 	Shell          string                 `json:"shell,omitempty"`
+	BindingStatus  string                 `json:"binding_status,omitempty"` // ready | degraded | failed
 	Capabilities   map[string]interface{} `json:"capabilities,omitempty"`
 	MaxConcurrency int                    `json:"max_concurrency"`
 }
@@ -81,10 +82,11 @@ func AgentRegister(w http.ResponseWriter, r *http.Request) {
 		_, err = pool.Exec(ctx,
 			`UPDATE agents SET
 				agent_type = $1, os = $2, shell = $3,
-				capabilities = $4, max_concurrency = $5,
-				status = 'online', last_heartbeat_at = $6, updated_at = $6
-			 WHERE id = $7`,
-			req.AgentType, req.OS, req.Shell, capsJSON, req.MaxConcurrency, now, agentID,
+				binding_status = $4,
+				capabilities = $5, max_concurrency = $6,
+				status = 'online', last_heartbeat_at = $7, updated_at = $7
+			 WHERE id = $8`,
+			req.AgentType, req.OS, req.Shell, req.BindingStatus, capsJSON, req.MaxConcurrency, now, agentID,
 		)
 		if err != nil {
 			slog.Error("agent register update", "agent", agentID, "err", err)
@@ -95,10 +97,10 @@ func AgentRegister(w http.ResponseWriter, r *http.Request) {
 		// Agent does not exist → insert
 		isNew = true
 		err = pool.QueryRow(ctx,
-			`INSERT INTO agents (id, name, agent_type, host_id, os, shell, capabilities, max_concurrency, status, last_heartbeat_at, created_at, updated_at)
-			 VALUES (gen_random_uuid(), $1, $2, $3, $4, $5, $6, $7, 'online', $8, $8, $8)
+			`INSERT INTO agents (id, name, agent_type, host_id, os, shell, binding_status, capabilities, max_concurrency, status, last_heartbeat_at, created_at, updated_at)
+			 VALUES (gen_random_uuid(), $1, $2, $3, $4, $5, $6, $7, $8, 'online', $9, $9, $9)
 			 RETURNING id`,
-			req.Name, req.AgentType, req.HostID, req.OS, req.Shell, capsJSON, req.MaxConcurrency, now,
+			req.Name, req.AgentType, req.HostID, req.OS, req.Shell, req.BindingStatus, capsJSON, req.MaxConcurrency, now,
 		).Scan(&agentID)
 		if err != nil {
 			slog.Error("agent register insert", "err", err)
@@ -192,7 +194,7 @@ func AgentList(w http.ResponseWriter, r *http.Request) {
 	defer cancel()
 
 	rows, err := pool.Query(ctx,
-		`SELECT id, name, agent_type, host_id, os, shell, status, max_concurrency,
+		`SELECT id, name, agent_type, host_id, os, shell, binding_status, status, max_concurrency,
 		 last_heartbeat_at, created_at, updated_at
 		 FROM agents ORDER BY name`)
 	if err != nil {
@@ -209,6 +211,7 @@ func AgentList(w http.ResponseWriter, r *http.Request) {
 		HostID          string    `json:"host_id"`
 		OS              string    `json:"os"`
 		Shell           string    `json:"shell"`
+		BindingStatus   string    `json:"binding_status"`
 		Status          string    `json:"status"`
 		MaxConcurrency  int       `json:"max_concurrency"`
 		LastHeartbeatAt time.Time `json:"last_heartbeat_at"`
@@ -223,7 +226,7 @@ func AgentList(w http.ResponseWriter, r *http.Request) {
 	for rows.Next() {
 		var a AgentSummary
 		if err := rows.Scan(&a.ID, &a.Name, &a.AgentType, &a.HostID, &a.OS, &a.Shell,
-			&a.Status, &a.MaxConcurrency, &a.LastHeartbeatAt, &a.CreatedAt, &a.UpdatedAt); err != nil {
+			&a.BindingStatus, &a.Status, &a.MaxConcurrency, &a.LastHeartbeatAt, &a.CreatedAt, &a.UpdatedAt); err != nil {
 			continue
 		}
 		a.HeartbeatAgo = now.Sub(a.LastHeartbeatAt).Truncate(time.Second).String()
@@ -260,6 +263,7 @@ func AgentGet(w http.ResponseWriter, r *http.Request) {
 		HostID          string                 `json:"host_id"`
 		OS              string                 `json:"os"`
 		Shell           string                 `json:"shell"`
+		BindingStatus   string                 `json:"binding_status"`
 		Status          string                 `json:"status"`
 		Capabilities    map[string]interface{} `json:"capabilities"`
 		MaxConcurrency  int                    `json:"max_concurrency"`
@@ -271,11 +275,11 @@ func AgentGet(w http.ResponseWriter, r *http.Request) {
 	var a AgentDetail
 	var capsJSON []byte
 	err := pool.QueryRow(ctx,
-		`SELECT id, name, agent_type, host_id, os, shell, status,
+		`SELECT id, name, agent_type, host_id, os, shell, binding_status, status,
 		 capabilities, max_concurrency, last_heartbeat_at, created_at
 		 FROM agents WHERE id = $1`, agentID,
 	).Scan(&a.ID, &a.Name, &a.AgentType, &a.HostID, &a.OS, &a.Shell,
-		&a.Status, &capsJSON, &a.MaxConcurrency, &a.LastHeartbeatAt, &a.CreatedAt)
+		&a.BindingStatus, &a.Status, &capsJSON, &a.MaxConcurrency, &a.LastHeartbeatAt, &a.CreatedAt)
 	if err != nil {
 		http.Error(w, `{"error":"agent not found"}`, http.StatusNotFound)
 		return

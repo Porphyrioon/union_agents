@@ -2,16 +2,20 @@ package main
 
 import (
 	"context"
+	"crypto/rand"
+	"encoding/hex"
 	"encoding/json"
 	"log/slog"
 	"net/http"
 	"os"
 	"os/signal"
+	"strconv"
 	"strings"
 	"syscall"
 	"time"
 
 	"github.com/jackc/pgx/v5/pgxpool"
+	"github.com/konspace/unionagents-go/internal/boundary"
 	"github.com/konspace/unionagents-go/internal/db"
 	"github.com/konspace/unionagents-go/internal/gateway"
 )
@@ -20,11 +24,12 @@ func main() {
 	slog.SetDefault(slog.New(slog.NewTextHandler(os.Stderr, &slog.HandlerOptions{Level: slog.LevelInfo})))
 	slog.Info("UnionAgents Go — Gateway starting...")
 
-	// Auth init
+	// ── Auth init ────────────────────────────────────────────────
 	gateway.InitAuth()
 
-	// Database (optional)
+	// ── Database (optional — gateway can work without) ──────────
 	var pool *pgxpool.Pool
+
 	p, err := db.Connect(context.Background())
 	if err != nil {
 		slog.Warn("db connect failed (gateway will run without token persistence)", "err", err)
@@ -32,10 +37,14 @@ func main() {
 		pool = p
 		defer pool.Close()
 		db.RunMigrations(context.Background())
+		gateway.InitPool(pool)
+		gateway.LoadIdentitiesFromDB(context.Background())
 	}
 
+	// ── HTTP Router (stdlib) ─────────────────────────────────────
 	mux := http.NewServeMux()
 
+	// health
 	mux.HandleFunc("GET /health", func(w http.ResponseWriter, r *http.Request) {
 		writeJSON(w, http.StatusOK, map[string]string{
 			"status":  "ok",
@@ -44,6 +53,14 @@ func main() {
 		})
 	})
 
+	mux.HandleFunc("GET /boundary", func(w http.ResponseWriter, r *http.Request) {
+		writeJSON(w, http.StatusOK, boundary.NewSnapshot(
+			"uas-gateway",
+			"UAS-owned JD-ECS HTTP/WS relay for chat delivery, ready/ack/replay, and event status.",
+		))
+	})
+
+	// Auth
 	mux.HandleFunc("POST /auth/login", func(w http.ResponseWriter, r *http.Request) {
 		var req struct {
 			Username string `json:"username"`
@@ -67,21 +84,91 @@ func main() {
 		writeJSON(w, http.StatusOK, map[string]string{"status": "ok"})
 	})
 
-	// Client WebSocket (for OB / Cockpit / Launchers)
-	mux.HandleFunc("GET /ws", func(w http.ResponseWriter, r *http.Request) {
-		token := gateway.ExtractToken(r)
-		if !gateway.VerifyToken(r.Context(), pool, token) {
-			http.Error(w, "unauthorized", http.StatusUnauthorized)
+	// Register client (for OB/Cockpit)
+	mux.HandleFunc("POST /register/client", func(w http.ResponseWriter, r *http.Request) {
+		var req struct {
+			Type    string `json:"type"`
+			Name    string `json:"name"`
+			Version string `json:"version"`
+		}
+		if err := json.NewDecoder(r.Body).Decode(&req); err != nil {
+			writeJSON(w, http.StatusBadRequest, map[string]string{"error": "invalid body"})
 			return
 		}
-		gateway.HandleClientWS(w, r)
+
+		identity, token, err := gateway.RegisterClient(req.Name)
+		if err != nil {
+			writeJSON(w, http.StatusInternalServerError, map[string]string{"error": err.Error()})
+			return
+		}
+
+		writeJSON(w, http.StatusOK, map[string]interface{}{
+			"app_id":     identity.AppID,
+			"secret":     identity.Secret,
+			"expires_at": identity.ExpiresAt.Format(time.RFC3339),
+			"token":      token,
+		})
 	})
 
+	// Register agent (for UAS-CLI)
+	mux.HandleFunc("POST /register/agent", func(w http.ResponseWriter, r *http.Request) {
+		var req struct {
+			Type      string `json:"type"`
+			AgentID   string `json:"agent_id"`
+			AgentName string `json:"agent_name"`
+			Version   string `json:"version"`
+		}
+		if err := json.NewDecoder(r.Body).Decode(&req); err != nil {
+			writeJSON(w, http.StatusBadRequest, map[string]string{"error": "invalid body"})
+			return
+		}
+
+		identity, token, err := gateway.RegisterAgent(req.AgentID, req.AgentName)
+		if err != nil {
+			writeJSON(w, http.StatusInternalServerError, map[string]string{"error": err.Error()})
+			return
+		}
+
+		writeJSON(w, http.StatusOK, map[string]interface{}{
+			"app_id":     identity.AppID,
+			"secret":     identity.Secret,
+			"expires_at": identity.ExpiresAt.Format(time.RFC3339),
+			"token":      token,
+		})
+	})
+
+	// Client WebSocket (for OB / Cockpit) — authenticates with app_id + token
+	mux.HandleFunc("GET /ws", func(w http.ResponseWriter, r *http.Request) {
+		appID := r.URL.Query().Get("app_id")
+		token := r.URL.Query().Get("token")
+
+		if appID != "" {
+			// New app_id-based authentication (agents and registered clients)
+			if !gateway.VerifyAppIDToken(appID, token) {
+				http.Error(w, "unauthorized", http.StatusUnauthorized)
+				return
+			}
+		} else {
+			// Legacy: admin JWT token in query param or Authorization header
+			if token == "" {
+				token = gateway.ExtractToken(r)
+			}
+			if !gateway.VerifyToken(r.Context(), pool, token) {
+				http.Error(w, "unauthorized", http.StatusUnauthorized)
+				return
+			}
+		}
+
+		gateway.HandleClientWS(w, r, appID)
+	})
+
+	// Agent output WebSocket
 	mux.HandleFunc("GET /agents/{agentID}/output", func(w http.ResponseWriter, r *http.Request) {
 		agentID := r.PathValue("agentID")
 		gateway.HandleAgentOutput(w, r, pool, agentID)
 	})
 
+	// Dispatch endpoint (internal)
 	mux.HandleFunc("POST /tasks/dispatch", func(w http.ResponseWriter, r *http.Request) {
 		var req struct {
 			TaskID        string                 `json:"task_id"`
@@ -92,10 +179,12 @@ func main() {
 			writeJSON(w, http.StatusBadRequest, map[string]string{"error": "invalid body"})
 			return
 		}
+
 		if req.TargetAgentID == nil || *req.TargetAgentID == "" {
 			writeJSON(w, http.StatusBadRequest, map[string]string{"error": "target_agent_id is required"})
 			return
 		}
+
 		if err := gateway.DispatchTask(*req.TargetAgentID, req.Task); err != nil {
 			writeJSON(w, http.StatusOK, map[string]string{
 				"status":  "queued",
@@ -103,42 +192,250 @@ func main() {
 			})
 			return
 		}
+
 		writeJSON(w, http.StatusOK, map[string]string{"status": "dispatched"})
 	})
 
-	// Broadcast endpoint
+	// Broadcast endpoint — receives events from orchestrator, routes by event type
 	mux.HandleFunc("POST /broadcast", func(w http.ResponseWriter, r *http.Request) {
 		var evt map[string]interface{}
 		if err := json.NewDecoder(r.Body).Decode(&evt); err != nil {
 			writeJSON(w, http.StatusBadRequest, map[string]string{"error": "invalid body"})
 			return
 		}
+
 		taskID, _ := evt["task_id"].(string)
 		eventType, _ := evt["type"].(string)
+
 		if taskID == "" {
 			writeJSON(w, http.StatusBadRequest, map[string]string{"error": "task_id required"})
 			return
 		}
+
 		payload, _ := json.Marshal(evt)
-		// Broadcast to agents (task dispatch, completion)
-		gateway.BroadcastToAllAgents(payload)
-		// Also broadcast to OB/Cockpit clients (chat:reply, task events)
-		gateway.BroadcastToAllClients(payload)
-		slog.Info("broadcast event", "type", eventType, "task", taskID)
+
+		// Route by event type
+		if eventType == "task:dispatch" {
+			// Send to target Agent via app_id mapping
+			agentID, _ := evt["agent_id"].(string)
+			if agentID == "" {
+				agentID, _ = evt["target_agent_id"].(string)
+			}
+			if agentID != "" {
+				// Try new identity-based routing first
+				appID := gateway.GetAgentAppID(agentID)
+				if appID != "" {
+					gateway.BroadcastToApp(appID, payload)
+					slog.Info("broadcast task:dispatch to agent (via app_id)", "agent", agentID, "app_id", appID, "task", taskID)
+				} else {
+					// Fallback to old connection-based routing for backward compatibility
+					gateway.BroadcastToAgent(agentID, payload)
+					slog.Info("broadcast task:dispatch to agent (legacy)", "agent", agentID, "task", taskID)
+				}
+			}
+		} else {
+			// task:complete, task:failed, etc. — send to all OB clients
+			gateway.BroadcastToAllClients(payload)
+			slog.Info("broadcast event to clients", "type", eventType, "task", taskID)
+		}
 		writeJSON(w, http.StatusOK, map[string]string{"status": "ok"})
 	})
 
-	// Start agent name → UUID cache (for chat routing by name)
-	go gateway.SyncAgentNameCache(context.Background(), "http://127.0.0.1:8000")
+	mux.HandleFunc("GET /events/status", func(w http.ResponseWriter, r *http.Request) {
+		writeJSON(w, http.StatusOK, gateway.EventStatusSnapshot())
+	})
 
-	// Middleware chain
+	mux.HandleFunc("GET /events/replay", func(w http.ResponseWriter, r *http.Request) {
+		eventKey := r.URL.Query().Get("event_key")
+		sinceEventID := r.URL.Query().Get("since_event_id")
+		events := gateway.ReplayEventsSince(eventKey, sinceEventID)
+		writeJSON(w, http.StatusOK, map[string]interface{}{
+			"status":         "ok",
+			"event_key":      eventKey,
+			"since_event_id": sinceEventID,
+			"events":         events,
+		})
+	})
+
+	mux.HandleFunc("POST /events/ack", func(w http.ResponseWriter, r *http.Request) {
+		var req struct {
+			EventID    string `json:"event_id"`
+			EventKey   string `json:"event_key"`
+			ConsumerID string `json:"consumer_id"`
+			Status     string `json:"status"`
+		}
+		if err := json.NewDecoder(r.Body).Decode(&req); err != nil {
+			writeJSON(w, http.StatusBadRequest, map[string]string{"error": "invalid body"})
+			return
+		}
+		if req.EventID == "" {
+			writeJSON(w, http.StatusBadRequest, map[string]string{"error": "event_id is required"})
+			return
+		}
+		if req.EventKey == "" {
+			req.EventKey = "chat"
+		}
+		if req.ConsumerID == "" {
+			req.ConsumerID = "http-replay-consumer"
+		}
+		if req.Status == "" {
+			req.Status = "ack"
+		}
+		gateway.RecordEventConsumerStatus(req.EventID, req.EventKey, req.ConsumerID, req.Status)
+		writeJSON(w, http.StatusOK, map[string]interface{}{
+			"status":   "ok",
+			"event_id": req.EventID,
+		})
+	})
+
+	// Chat endpoint — real-time conversation relay (event-stream model, like lark event bus).
+	// Bypasses the Orchestrator task table entirely: a message in → routed straight to the
+	// target consumer's live WebSocket. target_agent_id set → push to that agent;
+	// empty (an agent's reply) → broadcast to all OB clients.
+	chatHandler := func(w http.ResponseWriter, r *http.Request) {
+		var req struct {
+			EventType       string                 `json:"event_type"`
+			ClientMessageID string                 `json:"client_message_id"`
+			From            string                 `json:"from"`            // sender display name (user, or agent codename)
+			FromAgentID     string                 `json:"from_agent_id"`   // set by an agent when replying
+			TargetAgentID   string                 `json:"target_agent_id"` // set by OB when addressing an agent
+			Text            string                 `json:"text"`
+			ConvID          string                 `json:"conv_id"` // optional conversation id for multi-session routing
+			Source          map[string]interface{} `json:"source"`
+			Target          map[string]interface{} `json:"target"`
+			Delivery        map[string]interface{} `json:"delivery"`
+		}
+		if err := json.NewDecoder(r.Body).Decode(&req); err != nil {
+			writeJSON(w, http.StatusBadRequest, map[string]string{"error": "invalid body"})
+			return
+		}
+		if req.Text == "" {
+			writeJSON(w, http.StatusBadRequest, map[string]string{"error": "text is required"})
+			return
+		}
+
+		now := time.Now().UTC()
+		eventID := newPrefixedID("evt")
+		messageID := newPrefixedID("msg")
+		convID := req.ConvID
+		if convID == "" {
+			convID = newPrefixedID("conv")
+		}
+
+		if req.EventType == "" {
+			req.EventType = "chat.message.created"
+		}
+		source := req.Source
+		if source == nil {
+			source = map[string]interface{}{
+				"kind":     chatSourceKind(req.FromAgentID),
+				"agent_id": req.FromAgentID,
+				"name":     req.From,
+			}
+		}
+		target := req.Target
+		if target == nil {
+			target = map[string]interface{}{
+				"kind":     chatTargetKind(req.TargetAgentID),
+				"agent_id": req.TargetAgentID,
+			}
+		}
+		deliveryMeta := req.Delivery
+		if deliveryMeta == nil {
+			deliveryMeta = map[string]interface{}{
+				"requires_ack": true,
+				"attempt":      1,
+			}
+		}
+		deliveryMeta["requires_ack"] = true
+
+		msg := map[string]interface{}{
+			"type":              "chat",
+			"event_id":          eventID,
+			"event_type":        req.EventType,
+			"message_id":        messageID,
+			"client_message_id": req.ClientMessageID,
+			"conversation_id":   convID,
+			"from":              req.From,
+			"from_agent_id":     req.FromAgentID,
+			"target_agent_id":   req.TargetAgentID,
+			"text":              req.Text,
+			"conv_id":           convID,
+			"ts":                now.Format(time.RFC3339),
+			"source":            source,
+			"target":            target,
+			"delivery":          deliveryMeta,
+		}
+		payload, _ := json.Marshal(msg)
+
+		var delivery gateway.DeliveryResult
+		route := "gateway.ws.clients"
+		if req.TargetAgentID != "" {
+			// OB → Agent: stream straight to the target agent's live connection.
+			appID := gateway.GetAgentAppID(req.TargetAgentID)
+			if appID != "" {
+				delivery = gateway.BroadcastToApp(appID, payload)
+				route = "gateway.ws.agent_app"
+				slog.Info("chat → agent (via app_id)", "agent", req.TargetAgentID, "app_id", appID, "event_id", eventID, "delivered", delivery.DeliveredToConnections)
+			} else {
+				delivery = gateway.BroadcastToAgent(req.TargetAgentID, payload)
+				route = "gateway.ws.agent_legacy"
+				slog.Info("chat → agent (legacy)", "agent", req.TargetAgentID, "event_id", eventID, "delivered", delivery.DeliveredToConnections)
+			}
+		} else {
+			// Agent → all: broadcast the reply to all connected clients (OB + agents).
+			delivery = gateway.BroadcastToAll(payload)
+			slog.Info("chat → all", "from_agent", req.FromAgentID, "event_id", eventID, "delivered", delivery.DeliveredToConnections)
+		}
+		gateway.StoreEventForReplay(eventID, "chat", payload)
+		gateway.RecordEventDelivery(eventID, "chat", delivery.DeliveredToConnections)
+		writeJSON(w, http.StatusOK, map[string]interface{}{
+			"status":                   "accepted",
+			"accepted":                 true,
+			"event_id":                 eventID,
+			"event_type":               req.EventType,
+			"message_id":               messageID,
+			"client_message_id":        req.ClientMessageID,
+			"conversation_id":          convID,
+			"conv_id":                  convID,
+			"target_connected":         delivery.TargetConnected,
+			"connection_count":         delivery.ConnectionCount,
+			"delivered_to_connections": delivery.DeliveredToConnections,
+			"failed_writes":            delivery.FailedWrites,
+			"ack_required":             true,
+			"route":                    route,
+		})
+	}
+	mux.HandleFunc("POST /chat", chatHandler)
+	mux.HandleFunc("POST /api/gateway/chat", chatHandler) // alias for legacy clients
+
+	// Binary download (no auth needed — public)
+	mux.HandleFunc("GET /download/ils", func(w http.ResponseWriter, r *http.Request) {
+		w.Header().Set("Content-Type", "application/octet-stream")
+		w.Header().Set("Content-Disposition", "attachment; filename=ils")
+		http.ServeFile(w, r, "/usr/local/bin/ils")
+	})
+
+	// Middleware chain: CORS → auth → recover → log → timeout
+	// WebSocket paths MUST bypass TimeoutHandler — http.TimeoutHandler wraps ResponseWriter
+	// and prevents http.Hijacker, which breaks WebSocket upgrades entirely.
 	var handler http.Handler = mux
 	handler = gateway.AuthMiddleware(pool)(handler)
 	handler = corsMiddleware(handler)
 	handler = recoverMiddleware(handler)
 	handler = loggingMiddleware(handler)
-	handler = wsTimeoutMiddleware(handler)
 
+	// Apply timeout only to non-WS paths
+	withTimeout := http.TimeoutHandler(handler, 60*time.Second, "")
+	rootHandler := http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+		if strings.HasPrefix(r.URL.Path, "/ws") || strings.HasPrefix(r.URL.Path, "/agents/") {
+			handler.ServeHTTP(w, r)
+		} else {
+			withTimeout.ServeHTTP(w, r)
+		}
+	})
+
+	// ── Start HTTP server ────────────────────────────────────────
 	port := os.Getenv("GATEWAY_PORT")
 	if port == "" {
 		port = "8001"
@@ -146,9 +443,9 @@ func main() {
 
 	srv := &http.Server{
 		Addr:         ":" + port,
-		Handler:      handler,
+		Handler:      rootHandler,
 		ReadTimeout:  15 * time.Second,
-		WriteTimeout: 60 * time.Second,
+		WriteTimeout: 0, // 0 = no timeout for WebSocket connections
 		IdleTimeout:  120 * time.Second,
 	}
 
@@ -178,6 +475,29 @@ func writeJSON(w http.ResponseWriter, status int, data interface{}) {
 	}
 }
 
+func newPrefixedID(prefix string) string {
+	var b [12]byte
+	if _, err := rand.Read(b[:]); err != nil {
+		return prefix + "_" + strconv.FormatInt(time.Now().UnixNano(), 36)
+	}
+	return prefix + "_" + hex.EncodeToString(b[:])
+}
+
+func chatSourceKind(fromAgentID string) string {
+	if fromAgentID != "" {
+		return "ils_daemon"
+	}
+	return "ob"
+}
+
+func chatTargetKind(targetAgentID string) string {
+	if targetAgentID != "" {
+		return "ils_daemon"
+	}
+	return "ob"
+}
+
+// corsMiddleware adds permissive CORS headers (replaces chi/cors).
 func corsMiddleware(next http.Handler) http.Handler {
 	return http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
 		w.Header().Set("Access-Control-Allow-Origin", "*")
@@ -185,6 +505,7 @@ func corsMiddleware(next http.Handler) http.Handler {
 		w.Header().Set("Access-Control-Allow-Headers", "Accept, Authorization, Content-Type")
 		w.Header().Set("Access-Control-Allow-Credentials", "true")
 		w.Header().Set("Access-Control-Max-Age", "300")
+
 		if r.Method == "OPTIONS" {
 			w.WriteHeader(http.StatusNoContent)
 			return
@@ -193,6 +514,7 @@ func corsMiddleware(next http.Handler) http.Handler {
 	})
 }
 
+// loggingMiddleware logs every request.
 func loggingMiddleware(next http.Handler) http.Handler {
 	return http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
 		start := time.Now()
@@ -205,6 +527,7 @@ func loggingMiddleware(next http.Handler) http.Handler {
 	})
 }
 
+// recoverMiddleware recovers from panics in handlers.
 func recoverMiddleware(next http.Handler) http.Handler {
 	return http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
 		defer func() {
@@ -214,18 +537,5 @@ func recoverMiddleware(next http.Handler) http.Handler {
 			}
 		}()
 		next.ServeHTTP(w, r)
-	})
-}
-
-// wsTimeoutMiddleware applies http.TimeoutHandler only to non-WebSocket requests.
-// This preserves http.Hijacker for WebSocket upgrades (broken by TimeoutHandler).
-func wsTimeoutMiddleware(next http.Handler) http.Handler {
-	timeout := http.TimeoutHandler(next, 60*time.Second, "")
-	return http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
-		if strings.EqualFold(r.Header.Get("Upgrade"), "websocket") {
-			next.ServeHTTP(w, r)
-			return
-		}
-		timeout.ServeHTTP(w, r)
 	})
 }
