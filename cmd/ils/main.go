@@ -31,6 +31,8 @@ func main() {
 		cmdGateway(os.Args[2:])
 	case "agent":
 		cmdAgent(os.Args[2:])
+	case "boundary":
+		cmdBoundary(os.Args[2:])
 	case "ws":
 		cmdWS(os.Args[2:])
 	case "bridge":
@@ -64,15 +66,16 @@ func printUsage() {
 
 用法:
   %[1]s daemon                   启动持久 worker 守护进程（Gateway WSS 事件驱动）
-  %[1]s event consume chat       以 Lark CLI 风格消费 chat 事件（stdout NDJSON）
+  %[1]s event consume chat       消费 UAS chat 事件（stdout NDJSON）
   %[1]s chat send                发送 chat 消息并输出 Gateway 真实投递字段
   %[1]s doctor                   检查 Gateway health、事件状态、WS ready
   %[1]s gateway status           查询 Gateway health、事件和 ready 状态
   %[1]s agent status             查询 Agent 注册/在线状态
+  %[1]s boundary status          查询 UAS 边界清单（Lark/飞书仅外部参考，不进入链路）
   %[1]s bridge                   启动 Cockpit HTTP 桥（补全 ILS 字段 → 编排器）
-  %[1]s bridge listen --dir <dir> 阻塞读取桥目录的 inbox socket（类似 Lark-CLI 的 stdin pipe）
+  %[1]s bridge listen --dir <dir> 阻塞读取桥目录的 inbox socket（UAS bridge pipe）
   %[1]s bridge auto --dir <dir>   自动桥模式：收 inbox 消息 → 自动回 outbox（压测/演示用）
-  %[1]s ws                       启动 WS ←→ stdio 双向中继（Lark CLI 兼容，pipe 给任意 Agent）
+  %[1]s ws                       启动 UAS WS ←→ stdio 双向中继（pipe 给任意 Agent）
   %[1]s start                    启动 daemon（alias）
   %[1]s check <task.json>        验证任务是否符合铁律
   %[1]s embed                    输出 AGENTS.md 内容（嵌入系统提示）
@@ -86,7 +89,7 @@ daemon 环境变量:
   AGENT_ID          Agent ID（空则自动注册）
   AGENT_NAME        Agent 显示名（默认 hostname-ils）
   ILS_BRIDGE_DIR    桥模式目录（设此值后 daemon 不 spawn 子进程，写 inbox.ndjson + inbox.sock）
-                    用 'ils bridge listen --dir <dir>' 阻塞读 inbox（类似 Lark-CLI 的 stdin pipe）
+                    用 'ils bridge listen --dir <dir>' 阻塞读 inbox（UAS bridge pipe）
 
 示例:
   GATEWAY_PASSWORD=*** %[1]s daemon

@@ -2,11 +2,13 @@ package main
 
 import (
 	"context"
+	"encoding/json"
 	"log/slog"
 	"net/http"
 	"os"
 	"time"
 
+	"github.com/konspace/***REMOVED***-go/internal/boundary"
 	"github.com/konspace/***REMOVED***-go/internal/db"
 	"github.com/konspace/***REMOVED***-go/internal/orchestrator"
 )
@@ -43,6 +45,14 @@ func main() {
 	mux.HandleFunc("GET /health", func(w http.ResponseWriter, r *http.Request) {
 		w.Header().Set("Content-Type", "application/json")
 		w.Write([]byte(`{"status":"ok","service":"***REMOVED***-go-orchestrator"}`))
+	})
+
+	mux.HandleFunc("GET /boundary", func(w http.ResponseWriter, r *http.Request) {
+		w.Header().Set("Content-Type", "application/json")
+		_ = json.NewEncoder(w).Encode(boundary.NewSnapshot(
+			"orchestrator",
+			"UAS-owned JD-ECS coordinator for agent registry, heartbeat, task lease, task state, and scheduling.",
+		))
 	})
 
 	mux.HandleFunc("POST /tasks", orchestrator.CreateTask)
