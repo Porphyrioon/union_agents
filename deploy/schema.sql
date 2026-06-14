@@ -101,6 +101,7 @@ CREATE TABLE public.agents (
     status text DEFAULT 'online'::text NOT NULL,
     os text,
     shell text,
+    binding_status text,
     python_version text,
     workspace_root text,
     available_commands jsonb DEFAULT '[]'::jsonb NOT NULL,
@@ -113,11 +114,16 @@ CREATE TABLE public.agents (
     updated_at timestamp with time zone DEFAULT now() NOT NULL,
     preferred_agent_id text,
     last_poll_at timestamp with time zone,
-    CONSTRAINT agents_agent_type_check CHECK ((agent_type = ANY (ARRAY['claude_code'::text, 'codex'::text, 'reasonix'::text, 'codewhile'::text, 'opencode'::text, 'generic'::text]))),
+    CONSTRAINT agents_agent_type_check CHECK ((agent_type = ANY (ARRAY['claude_code'::text, 'codex'::text, 'reasonix'::text, 'opencode'::text, 'hermes'::text]))),
     CONSTRAINT agents_max_concurrency_check CHECK ((max_concurrency > 0)),
     CONSTRAINT agents_os_check CHECK ((os = ANY (ARRAY['windows'::text, 'linux'::text, 'darwin'::text, 'unknown'::text]))),
     CONSTRAINT agents_status_check CHECK ((status = ANY (ARRAY['online'::text, 'offline'::text, 'draining'::text, '***REMOVED***d'::text, 'degraded'::text])))
 );
+
+-- Migration for existing databases (run manually if needed):
+-- ALTER TABLE public.agents ADD COLUMN IF NOT EXISTS binding_status text;
+-- ALTER TABLE public.agents DROP CONSTRAINT IF EXISTS agents_agent_type_check;
+-- ALTER TABLE public.agents ADD CONSTRAINT agents_agent_type_check CHECK ((agent_type = ANY (ARRAY['claude_code'::text, 'codex'::text, 'reasonix'::text, 'opencode'::text, 'hermes'::text])));
 
 
 --
