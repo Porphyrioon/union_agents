@@ -8,6 +8,7 @@ import (
 	"io"
 	"net/http"
 	"os"
+	"strings"
 	"time"
 
 	"github.com/gorilla/websocket"
@@ -16,6 +17,7 @@ import (
 func cmdDoctor(args []string) {
 	fs := flag.NewFlagSet("doctor", flag.ExitOnError)
 	gatewayURL := fs.String("gateway-url", envOr("GATEWAY_URL", "ws://111.228.42.18:8001"), "UAS Gateway base URL")
+	orchestratorURL := fs.String("orchestrator-url", envOr("ORCHESTRATOR_URL", "http://111.228.42.18:8000"), "UAS Orchestrator URL")
 	jsonOutput := fs.Bool("json", true, "print JSON output")
 	if err := fs.Parse(args); err != nil {
 		fmt.Fprintf(os.Stderr, "parse flags: %v\n", err)
@@ -23,9 +25,10 @@ func cmdDoctor(args []string) {
 	}
 
 	result := map[string]interface{}{
-		"status":      "ok",
-		"gateway_url": *gatewayURL,
-		"checks":      []map[string]interface{}{},
+		"status":           "ok",
+		"gateway_url":      *gatewayURL,
+		"orchestrator_url": *orchestratorURL,
+		"checks":           []map[string]interface{}{},
 	}
 	checks := make([]map[string]interface{}, 0)
 	ok := true
@@ -46,6 +49,12 @@ func cmdDoctor(args []string) {
 
 	status, statusOK := doctorGetJSON(gatewayHTTPBase(*gatewayURL) + "/events/status")
 	addCheck("event_status", statusOK, status)
+
+	gatewayBoundary, gatewayBoundaryOK := doctorGetJSON(gatewayHTTPBase(*gatewayURL) + "/boundary")
+	addCheck("gateway_boundary", gatewayBoundaryOK, gatewayBoundary)
+
+	orchestratorBoundary, orchestratorBoundaryOK := doctorGetJSON(strings.TrimRight(*orchestratorURL, "/") + "/boundary")
+	addCheck("orchestrator_boundary", orchestratorBoundaryOK, orchestratorBoundary)
 
 	identity, err := registerEventClient(eventConsumerCfg{GatewayURL: *gatewayURL})
 	addCheck("register_client", err == nil, doctorIdentityDetail(err, identity))

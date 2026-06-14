@@ -307,8 +307,8 @@ func heartbeatLoop(ctx context.Context, cfg daemonCfg) {
 }
 
 // ── Gateway WS — event-driven task delivery ────────────────────
-// Like lark-cli's event bus: persistent WebSocket connection receives
-// task:dispatch events and delivers them to the task channel.
+// Persistent UAS WebSocket connection receives task/chat events and delivers
+// them to the task channel or chat handler.
 
 func wsLoopWithTasks(ctx context.Context, cfg daemonCfg, taskChan chan map[string]interface{}, gwID daemonGWIdentity) {
 	buildURL := func(id daemonGWIdentity) string {
@@ -442,7 +442,7 @@ func handleGatewayEvent(evt map[string]interface{}, taskChan chan map[string]int
 			}
 		}
 	case "chat":
-		// Mirror lark-cli msgbridge.go: receive message → orchestrator task → poll → reply.
+		// UAS chat path: receive message → runtime/bridge handling → reply.
 		go handleChatEvent(evt, cfg)
 	case "server:welcome":
 		slog.Info("gateway welcomed")
@@ -566,15 +566,15 @@ func handleChatEvent(evt map[string]interface{}, cfg daemonCfg) {
 			return
 		}
 
-	// No runtime available — neither remote URL nor local CLI (e.g. hermes type).
-	// Silently return; the daemon itself handles the message via WS or bridge mode.
-	if binding.Runtime.RemoteURL == "" && binding.ExePath == "" {
-		slog.Debug("chat ignored — no subprocess or remote url",
-			"agent_type", cfg.AgentType)
-		return
-	}
+		// No runtime available — neither remote URL nor local CLI (e.g. hermes type).
+		// Silently return; the daemon itself handles the message via WS or bridge mode.
+		if binding.Runtime.RemoteURL == "" && binding.ExePath == "" {
+			slog.Debug("chat ignored — no subprocess or remote url",
+				"agent_type", cfg.AgentType)
+			return
+		}
 
-	// Local CLI runtime
+		// Local CLI runtime
 		wrappedPrompt := binding.Runtime.WrapChatPrompt(text)
 		args := binding.Runtime.BuildArgs(wrappedPrompt)
 		ctx, cancel := context.WithTimeout(context.Background(), binding.Runtime.Timeout)
@@ -602,10 +602,10 @@ func handleChatEvent(evt map[string]interface{}, cfg daemonCfg) {
 // and returns the reply text.
 func forwardToRemoteAgent(rt agent.RuntimeSchema, from, text, convID, agentID string) (string, error) {
 	payload, _ := json.Marshal(map[string]interface{}{
-		"from":      from,
-		"text":      text,
-		"conv_id":   convID,
-		"agent_id":  agentID,
+		"from":       from,
+		"text":       text,
+		"conv_id":    convID,
+		"agent_id":   agentID,
 		"agent_type": rt.Type,
 	})
 	client := &http.Client{Timeout: rt.Timeout}
@@ -647,7 +647,6 @@ func triggerSelfPoll(cfg daemonCfg) {
 }
 
 // sendGatewayChatReply posts the agent reply back through Gateway POST /chat.
-// Mirrors lark-cli sendReply but targets Gateway HTTP API instead of Feishu IM.
 // Empty target_agent_id → Gateway BroadcastToAllClients → all OB clients receive it.
 func sendGatewayChatReply(cfg daemonCfg, replyTo, convID, text string) {
 	gwHTTP := strings.Replace(cfg.GatewayURL, "ws://", "http://", 1)

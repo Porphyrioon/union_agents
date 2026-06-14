@@ -76,7 +76,7 @@ func writeBridgeInbox(dir, eventID, from, convID, text string) error {
 //
 // Instead of just writing to a regular file (which requires polling),
 // the daemon also broadcasts each message to all connected socket clients.
-// This mirrors Lark-CLI's stdin pipe: the agent opens the socket, blocks on
+// This is the UAS bridge pipe: the agent opens the socket, blocks on
 // readline, and gets every message instantly — zero polling, zero scripts.
 //
 // On Linux: Unix domain socket at {BridgeDir}/inbox.sock
@@ -294,7 +294,7 @@ func cmdBridgeListen(args []string) {
 		if err := json.Unmarshal([]byte(line), &msg); err != nil {
 			continue
 		}
-		// Output raw JSON to stdout (matches Lark CLI `event consume chat` format)
+		// Output raw UAS chat JSON to stdout for simple shell consumers.
 		fmt.Println(line)
 		os.Stdout.Sync()
 

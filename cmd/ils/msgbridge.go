@@ -12,7 +12,7 @@ import (
 )
 
 // createOrchestratorTask creates a task in the orchestrator for chat processing.
-// Mirrors lark-cli msgbridge.go handleInboundMessage → createOrchestratorTask.
+// Converts an inbound UAS chat message into an Orchestrator task.
 func createOrchestratorTask(orchURL, token, text, from, agentID string) (string, error) {
 	body, _ := json.Marshal(map[string]interface{}{
 		"title":           "chat: " + truncate(text, 80),
@@ -92,7 +92,10 @@ func pollOrchestratorResult(orchURL, token, taskID string, timeout time.Duration
 		respBody, _ := io.ReadAll(resp.Body)
 		resp.Body.Close()
 
-		logLen := len(respBody); if logLen > 200 { logLen = 200 }
+		logLen := len(respBody)
+		if logLen > 200 {
+			logLen = 200
+		}
 		var task map[string]interface{}
 		if json.Unmarshal(respBody, &task) != nil {
 			time.Sleep(pollInterval)

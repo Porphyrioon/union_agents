@@ -15,6 +15,7 @@ import (
 	"time"
 
 	"github.com/jackc/pgx/v5/pgxpool"
+	"github.com/konspace/unionagents-go/internal/boundary"
 	"github.com/konspace/unionagents-go/internal/db"
 	"github.com/konspace/unionagents-go/internal/gateway"
 )
@@ -50,6 +51,13 @@ func main() {
 			"service": "unionagents-go-gateway",
 			"time":    time.Now().UTC().Format(time.RFC3339),
 		})
+	})
+
+	mux.HandleFunc("GET /boundary", func(w http.ResponseWriter, r *http.Request) {
+		writeJSON(w, http.StatusOK, boundary.NewSnapshot(
+			"uas-gateway",
+			"UAS-owned JD-ECS HTTP/WS relay for chat delivery, ready/ack/replay, and event status.",
+		))
 	})
 
 	// Auth
