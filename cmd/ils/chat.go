@@ -1,26 +1,30 @@
 package main
 
 import (
-	"bytes"
+	"context"
 	"encoding/json"
 	"flag"
 	"fmt"
-	"io"
-	"net/http"
 	"os"
 	"strings"
 	"time"
+
+	"github.com/konspace/unionagents-go/internal/uasclient"
 )
 
-type chatSendCfg struct {
-	GatewayURL    string
-	From          string
-	FromAgentID   string
-	TargetAgentID string
-	Text          string
-	ConvID        string
-}
-
+// cmdChat implements `ils chat send` and `ils chat request` on top
+// of uasclient.Client. The library handles identity, dedupe, and
+// the request→reply correlation; the CLI is a thin adapter that
+// maps flags onto the Outgoing struct and prints a stable JSON
+// envelope on stdout.
+//
+// Backwards compatibility (legacy ILS shape, preserved):
+//
+//	chat send    -> JSON body of the Gateway's /chat response
+//	chat request -> {"status","accepted","reply"} envelope
+//
+// Existing scripts that grep "status" / "reply" / "target_connected"
+// keep working without change.
 func cmdChat(args []string) {
 	if len(args) < 1 {
 		printChatUsage()
@@ -29,8 +33,10 @@ func cmdChat(args []string) {
 	switch args[0] {
 	case "send":
 		cmdChatSend(args[1:])
+	case "request":
+		cmdChatRequest(args[1:])
 	default:
-		fmt.Fprintf(os.Stderr, "未知 chat 子命令: %s\n", args[0])
+		fmt.Fprintf(os.Stderr, "unknown chat subcommand: %s\n", args[0])
 		printChatUsage()
 		os.Exit(1)
 	}
@@ -38,71 +44,151 @@ func cmdChat(args []string) {
 
 func printChatUsage() {
 	bin := os.Args[0]
-	fmt.Fprintf(os.Stderr, `用法:
-  %s chat send --target-agent-id <id> --text "ping" [--conv-id conv_...]
-  %s chat send --from-agent-id <id> --from <name> --text "reply"
+	fmt.Fprintf(os.Stderr, `Usage:
+  %[1]s chat send --target-agent-id <id> --text "ping" [--conv-id conv_...]
+  %[1]s chat send --from-agent-id <id> --from <name> --text "reply"
+  %[1]s chat request --from-agent-id <id> --target-agent-id <id> --text "ping" [--timeout 60s]
 
-说明:
-  stdout 输出 UAS Gateway 的真实投递字段 JSON。
-`, bin, bin)
+Notes:
+  send prints the Gateway delivery JSON.
+  request sends an A2A chat message, waits for a matching reply
+  on the event WS, and prints {"status","accepted","reply"}.
+`, bin)
 }
 
 func cmdChatSend(args []string) {
 	fs := flag.NewFlagSet("chat send", flag.ExitOnError)
-	cfg := chatSendCfg{}
-	hostname, _ := os.Hostname()
-	fs.StringVar(&cfg.GatewayURL, "gateway-url", envOr("GATEWAY_URL", "ws://111.228.42.18:8001"), "UAS Gateway base URL")
-	fs.StringVar(&cfg.From, "from", envOr("AGENT_NAME", hostname+"-ils-cli"), "sender display name")
-	fs.StringVar(&cfg.FromAgentID, "from-agent-id", os.Getenv("AGENT_ID"), "sender agent id for agent replies")
-	fs.StringVar(&cfg.TargetAgentID, "target-agent-id", "", "target agent id; empty broadcasts to OB clients")
-	fs.StringVar(&cfg.Text, "text", "", "message text")
-	fs.StringVar(&cfg.ConvID, "conv-id", "", "conversation id")
+	gatewayURL := fs.String("gateway-url", envOr("GATEWAY_URL", "ws://111.228.42.18:8001"), "UAS Gateway base URL")
+	from := fs.String("from", envOr("AGENT_NAME", defaultHostName("-ils-cli")), "sender display name")
+	fromAgentID := fs.String("from-agent-id", os.Getenv("AGENT_ID"), "sender agent id for agent replies")
+	targetAgentID := fs.String("target-agent-id", "", "target agent id; empty broadcasts to OB clients")
+	text := fs.String("text", "", "message text")
+	convID := fs.String("conv-id", "", "conversation id")
 	if err := fs.Parse(args); err != nil {
 		fmt.Fprintf(os.Stderr, "parse flags: %v\n", err)
 		os.Exit(2)
 	}
-	if cfg.Text == "" && fs.NArg() > 0 {
-		cfg.Text = strings.Join(fs.Args(), " ")
+	if *text == "" && fs.NArg() > 0 {
+		*text = strings.Join(fs.Args(), " ")
 	}
-	if cfg.Text == "" {
+	if *text == "" {
 		fmt.Fprintln(os.Stderr, "chat send requires --text or trailing message text")
 		os.Exit(2)
 	}
 
-	out, err := sendGatewayChat(cfg)
+	cl := uasclient.New(uasclient.Config{
+		GatewayURL:  *gatewayURL,
+		AgentName:   "chat-send-onetime",
+		AgentType:   "client",
+		NoHeartbeat: true,
+		Stderr:      os.Stderr,
+	})
+	ctx, cancel := context.WithTimeout(context.Background(), 30*time.Second)
+	defer cancel()
+
+	var sr *uasclient.SendResult
+	err := cl.RunOnce(ctx, func() error {
+		var err error
+		sr, err = cl.Send(ctx, uasclient.Outgoing{
+			From:          *from,
+			FromAgentID:   *fromAgentID,
+			TargetAgentID: *targetAgentID,
+			Text:          *text,
+			ConvID:        *convID,
+		})
+		return err
+	})
 	if err != nil {
 		fmt.Fprintf(os.Stderr, "chat send failed: %v\n", err)
 		os.Exit(1)
 	}
+	out, _ := json.Marshal(sr)
 	fmt.Println(string(out))
 }
 
-func sendGatewayChat(cfg chatSendCfg) ([]byte, error) {
-	body, _ := json.Marshal(map[string]interface{}{
-		"from":            cfg.From,
-		"from_agent_id":   cfg.FromAgentID,
-		"target_agent_id": cfg.TargetAgentID,
-		"text":            cfg.Text,
-		"conv_id":         cfg.ConvID,
-	})
-	client := &http.Client{Timeout: 10 * time.Second}
-	req, err := http.NewRequest("POST", gatewayHTTPBase(cfg.GatewayURL)+"/chat", bytes.NewReader(body))
-	if err != nil {
-		return nil, err
+func cmdChatRequest(args []string) {
+	fs := flag.NewFlagSet("chat request", flag.ExitOnError)
+	gatewayURL := fs.String("gateway-url", envOr("GATEWAY_URL", "ws://111.228.42.18:8001"), "UAS Gateway base URL")
+	from := fs.String("from", envOr("AGENT_NAME", defaultHostName("-ils-cli")), "sender display name")
+	fromAgentID := fs.String("from-agent-id", os.Getenv("AGENT_ID"), "sender agent id for agent replies")
+	targetAgentID := fs.String("target-agent-id", "", "target agent id")
+	text := fs.String("text", "", "message text")
+	convID := fs.String("conv-id", "", "conversation id; auto-generated if empty")
+	timeout := fs.Duration("timeout", 60*time.Second, "wait duration for matching reply")
+	if err := fs.Parse(args); err != nil {
+		fmt.Fprintf(os.Stderr, "parse flags: %v\n", err)
+		os.Exit(2)
 	}
-	req.Header.Set("Content-Type", "application/json")
-	resp, err := client.Do(req)
-	if err != nil {
-		return nil, err
+	if *text == "" && fs.NArg() > 0 {
+		*text = strings.Join(fs.Args(), " ")
 	}
-	defer resp.Body.Close()
+	if *targetAgentID == "" || *text == "" {
+		fmt.Fprintln(os.Stderr, "chat request requires --target-agent-id and --text")
+		os.Exit(2)
+	}
+	if *convID == "" {
+		*convID = fmt.Sprintf("a2a_%d", time.Now().UnixNano())
+	}
 
-	out, err := io.ReadAll(resp.Body)
+	cl := uasclient.New(uasclient.Config{
+		GatewayURL:  *gatewayURL,
+		AgentName:   "chat-request-onetime",
+		AgentType:   "client",
+		NoHeartbeat: true,
+		Stderr:      os.Stderr,
+	})
+	ctx, cancel := context.WithTimeout(context.Background(), *timeout+5*time.Second)
+	defer cancel()
+
+	var (
+		accepted *uasclient.SendResult
+		reply    uasclient.Event
+	)
+	err := cl.RunOnce(ctx, func() error {
+		sr, err := cl.Send(ctx, uasclient.Outgoing{
+			From:          *from,
+			FromAgentID:   *fromAgentID,
+			TargetAgentID: *targetAgentID,
+			Text:          *text,
+			ConvID:        *convID,
+		})
+		if err != nil {
+			return fmt.Errorf("send: %w", err)
+		}
+		if !sr.TargetConnected {
+			return fmt.Errorf("target %s not connected", *targetAgentID)
+		}
+		accepted = sr
+		evt, err := cl.Request(ctx, uasclient.Outgoing{
+			From:          *from,
+			FromAgentID:   *fromAgentID,
+			TargetAgentID: *targetAgentID,
+			Text:          *text,
+			ConvID:        *convID,
+		}, *timeout)
+		if err != nil {
+			return err
+		}
+		reply = evt
+		return nil
+	})
 	if err != nil {
-		return nil, err
+		fmt.Fprintf(os.Stderr, "chat request failed: %v\n", err)
+		os.Exit(1)
 	}
-	if resp.StatusCode >= 300 {
-		return nil, fmt.Errorf("gateway returned HTTP %d: %s", resp.StatusCode, strings.TrimSpace(string(out)))
+	out := map[string]interface{}{
+		"status":   "ok",
+		"accepted": accepted,
+		"reply":    reply,
 	}
-	return out, nil
+	enc, _ := json.Marshal(out)
+	fmt.Println(string(enc))
+}
+
+func defaultHostName(suffix string) string {
+	host, _ := os.Hostname()
+	if host == "" {
+		host = "unknown"
+	}
+	return host + suffix
 }

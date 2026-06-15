@@ -1,6 +1,7 @@
 package main
 
 import (
+	"context"
 	"crypto/tls"
 	"encoding/json"
 	"flag"
@@ -12,8 +13,28 @@ import (
 	"time"
 
 	"github.com/gorilla/websocket"
+	"github.com/konspace/unionagents-go/internal/uasclient"
 )
 
+// cmdDoctor implements `ils doctor`. It exercises four things:
+//
+//  1. /health and /events/status over HTTP, so a CI/smoke run
+//     can confirm the Gateway process is up without standing up
+//     a WS client.
+//  2. /boundary on both Gateway and Orchestrator, since boundary
+//     drift is a common post-deploy footgun.
+//  3. The /register/client HTTP path (via uasclient.RegisterClient),
+//     which is what every long-lived ILS consumer (this very CLI,
+//     OB, and the eventual Agent runtimes) relies on for an
+//     app_id. If register is broken, doctor fails fast.
+//  4. A short WS dial + ready handshake, to catch the most common
+//     "I registered fine but the WS path is broken" failure mode
+//     (the original doctor did this and we keep it).
+//
+// doctor does NOT exercise reconnect, dedupe, or replay: those
+// paths are smoke-tested in the e2e suite, not in this one-shot
+// command. Keeping doctor fast and deterministic matters more
+// than covering every code path.
 func cmdDoctor(args []string) {
 	fs := flag.NewFlagSet("doctor", flag.ExitOnError)
 	gatewayURL := fs.String("gateway-url", envOr("GATEWAY_URL", "ws://111.228.42.18:8001"), "UAS Gateway base URL")
@@ -28,7 +49,14 @@ func cmdDoctor(args []string) {
 		"status":           "ok",
 		"gateway_url":      *gatewayURL,
 		"orchestrator_url": *orchestratorURL,
-		"checks":           []map[string]interface{}{},
+		"protocol": map[string]interface{}{
+			"ils_ws":            true,
+			"chat_endpoint":     "/api/gateway/chat",
+			"ack_replay":        true,
+			"http_timeout_sec":  int(ilsHTTPTimeout().Seconds()),
+			"short_timeout_sec": int(ilsShortHTTPTimeout().Seconds()),
+		},
+		"checks": []map[string]interface{}{},
 	}
 	checks := make([]map[string]interface{}, 0)
 	ok := true
@@ -56,13 +84,18 @@ func cmdDoctor(args []string) {
 	orchestratorBoundary, orchestratorBoundaryOK := doctorGetJSON(strings.TrimRight(*orchestratorURL, "/") + "/boundary")
 	addCheck("orchestrator_boundary", orchestratorBoundaryOK, orchestratorBoundary)
 
-	identity, err := registerEventClient(eventConsumerCfg{GatewayURL: *gatewayURL})
-	addCheck("register_client", err == nil, doctorIdentityDetail(err, identity))
+	// /register/client is the entry point for any long-lived ILS
+	// consumer. Test it directly so a regression there is loud.
+	hc := &http.Client{Timeout: ilsShortHTTPTimeout()}
+	ctx, cancel := context.WithTimeout(context.Background(), ilsShortHTTPTimeout())
+	defer cancel()
+	appID, token, regErr := uasclient.RegisterClient(ctx, hc, *gatewayURL, "ils-doctor", "uasclient/0.1")
+	addCheck("register_client", regErr == nil, doctorIdentityDetail(regErr, appID, token))
 
 	wsOK := false
 	wsDetail := interface{}("skipped because register_client failed")
-	if err == nil {
-		wsOK, wsDetail = doctorCheckWS(*gatewayURL, identity)
+	if regErr == nil {
+		wsOK, wsDetail = doctorCheckWS(*gatewayURL, appID, token)
 	}
 	addCheck("ws_ready", wsOK, wsDetail)
 
@@ -83,7 +116,7 @@ func cmdDoctor(args []string) {
 }
 
 func doctorGetJSON(url string) (interface{}, bool) {
-	client := &http.Client{Timeout: 5 * time.Second}
+	client := &http.Client{Timeout: ilsShortHTTPTimeout()}
 	resp, err := client.Get(url)
 	if err != nil {
 		return err.Error(), false
@@ -103,15 +136,20 @@ func doctorGetJSON(url string) (interface{}, bool) {
 	return decoded, true
 }
 
-func doctorCheckWS(gatewayURL string, identity eventClientIdentity) (bool, interface{}) {
+func doctorCheckWS(gatewayURL, appID, token string) (bool, interface{}) {
 	dialer := websocket.Dialer{TLSClientConfig: &tls.Config{InsecureSkipVerify: true}}
-	conn, _, err := dialer.Dial(gatewayWSURL(gatewayURL, identity), nil)
+	wsURL := strings.TrimRight(gatewayURL, "/")
+	if !strings.HasSuffix(wsURL, "/ws") {
+		wsURL += "/ws"
+	}
+	wsURL += "?app_id=" + appID + "&token=" + token
+	conn, _, err := dialer.Dial(wsURL, nil)
 	if err != nil {
 		return false, err.Error()
 	}
 	defer conn.Close()
 
-	conn.SetReadDeadline(time.Now().Add(3 * time.Second))
+	_ = conn.SetReadDeadline(time.Now().Add(3 * time.Second))
 	_, raw, err := conn.ReadMessage()
 	if err != nil {
 		return false, err.Error()
@@ -129,7 +167,7 @@ func doctorCheckWS(gatewayURL string, identity eventClientIdentity) (bool, inter
 		"connection_id": connectionID,
 		"ts":            time.Now().UTC().Format(time.RFC3339),
 	}
-	conn.SetWriteDeadline(time.Now().Add(3 * time.Second))
+	_ = conn.SetWriteDeadline(time.Now().Add(3 * time.Second))
 	if err := conn.WriteJSON(ready); err != nil {
 		return false, err.Error()
 	}
@@ -137,12 +175,12 @@ func doctorCheckWS(gatewayURL string, identity eventClientIdentity) (bool, inter
 	return true, evt
 }
 
-func doctorIdentityDetail(err error, identity eventClientIdentity) interface{} {
+func doctorIdentityDetail(err error, appID, token string) interface{} {
 	if err != nil {
 		return err.Error()
 	}
 	return map[string]interface{}{
-		"app_id":         identity.AppID,
-		"token_received": identity.Token != "",
+		"app_id":         appID,
+		"token_received": token != "",
 	}
 }
