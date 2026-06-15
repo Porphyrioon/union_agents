@@ -1,0 +1,331 @@
+<!doctype html>
+<html lang="zh-CN">
+<head>
+  <meta charset="utf-8">
+  <meta name="viewport" content="width=device-width, initial-scale=1">
+  <title>Zhangwo UAS Cockpit Prototype v1</title>
+  <style>
+    :root {
+      --bg: #0b0b0a;
+      --panel: rgba(18, 17, 20, .72);
+      --panel2: rgba(24, 22, 28, .78);
+      --panel3: rgba(35, 30, 48, .72);
+      --line: rgba(228, 218, 255, .10);
+      --line2: rgba(228, 218, 255, .18);
+      --text: #f3f0f8;
+      --muted: #aaa2ba;
+      --dim: #6b6378;
+      --cyan: #58e4d2;
+      --green: #53d18d;
+      --blue: #8ba8ff;
+      --amber: #f2be5c;
+      --red: #ff6b5f;
+      --violet: #9b6cff;
+      --violet2: #6f42ff;
+      --cream: #f4efe0;
+      --radius: 8px;
+      --font: "Inter", "Microsoft YaHei UI", "Segoe UI", system-ui, sans-serif;
+      --mono: "JetBrains Mono", "Cascadia Code", Consolas, monospace;
+    }
+    * { box-sizing: border-box; }
+    html, body { height: 100%; margin: 0; background: var(--bg); color: var(--text); font-family: var(--font); }
+    body { overflow: hidden; }
+    button, input { font: inherit; }
+    .app { height: 100%; display: grid; grid-template-columns: 232px minmax(640px, 1fr) 344px; grid-template-rows: 52px 1fr 64px; background: radial-gradient(circle at 52% 18%, rgba(111,66,255,.13), transparent 34%), radial-gradient(circle at 78% 66%, rgba(85,228,210,.055), transparent 28%), #090908; }
+    .topbar { grid-column: 1 / 4; display: flex; align-items: center; gap: 16px; padding: 0 16px; border-bottom: 1px solid var(--line); background: rgba(7,7,7,.82); backdrop-filter: blur(18px); }
+    .brand { display: flex; align-items: baseline; gap: 10px; min-width: 226px; }
+    .brand b { font-size: 15px; letter-spacing: .01em; font-weight: 740; }
+    .brand span { color: var(--muted); font-size: 12px; font-family: var(--mono); }
+    .env { height: 24px; padding: 0 8px; display: inline-flex; align-items: center; border: 1px solid var(--line2); border-radius: 999px; color: var(--muted); font: 700 11px var(--mono); }
+    .status-strip { display: flex; gap: 8px; flex: 1; min-width: 0; }
+    .chip { height: 28px; display: inline-flex; align-items: center; gap: 7px; padding: 0 10px; border: 1px solid var(--line); border-radius: 999px; background: rgba(16,15,18,.54); color: var(--muted); font-size: 11px; white-space: nowrap; }
+    .dot { width: 7px; height: 7px; border-radius: 50%; background: var(--dim); }
+    .ok .dot { background: var(--green); box-shadow: 0 0 12px rgba(83, 209, 141, .35); }
+    .live .dot { background: var(--cyan); box-shadow: 0 0 12px rgba(66, 199, 217, .35); }
+    .warn .dot { background: var(--amber); }
+    .law .dot { background: var(--violet); }
+    .top-actions { display: flex; gap: 8px; }
+    .icon-btn { height: 32px; min-width: 32px; padding: 0 10px; border-radius: 7px; border: 1px solid var(--line); background: var(--panel); color: var(--muted); cursor: pointer; }
+    .icon-btn:hover { border-color: var(--line2); color: var(--text); }
+    .rail { grid-row: 2 / 4; border-right: 1px solid var(--line); background: rgba(9,9,9,.72); backdrop-filter: blur(16px); display: flex; flex-direction: column; min-height: 0; }
+    .nav-section { padding: 14px 10px 4px; color: var(--dim); font: 700 10px var(--mono); letter-spacing: .08em; text-transform: uppercase; }
+    .nav { display: grid; gap: 3px; padding: 0 8px 8px; }
+    .nav button { height: 32px; border: 0; border-radius: 6px; background: transparent; color: var(--muted); display: flex; align-items: center; justify-content: space-between; padding: 0 10px; cursor: pointer; font-size: 13px; }
+    .nav button:hover { background: rgba(255,255,255,.035); color: var(--text); }
+    .nav button.active { background: rgba(155,108,255,.10); color: var(--text); box-shadow: inset 2px 0 0 rgba(155,108,255,.9); }
+    .nav .count { color: var(--dim); font: 700 11px var(--mono); }
+    .rail-foot { margin-top: auto; border-top: 1px solid var(--line); padding: 12px; display: grid; gap: 8px; }
+    .mini-health { display: grid; gap: 6px; color: var(--muted); font-size: 12px; }
+    .mini-row { display: flex; justify-content: space-between; gap: 10px; }
+    .main { grid-column: 2; grid-row: 2; min-width: 0; min-height: 0; overflow: auto; padding: 18px; }
+    .main::-webkit-scrollbar, .inspector::-webkit-scrollbar { width: 5px; }
+    .main::-webkit-scrollbar-thumb, .inspector::-webkit-scrollbar-thumb { background: var(--line2); border-radius: 5px; }
+    .page-head { display: flex; align-items: flex-end; justify-content: space-between; gap: 16px; margin-bottom: 18px; }
+    .kicker { color: var(--violet); font: 760 10px var(--mono); letter-spacing: .12em; text-transform: uppercase; }
+    h1 { margin: 6px 0 0; font-size: 21px; font-weight: 720; letter-spacing: 0; line-height: 1.18; }
+    .sub { margin-top: 7px; color: var(--muted); font-size: 12px; max-width: 760px; line-height: 1.5; }
+    .seg { display: inline-flex; border: 1px solid var(--line); border-radius: 7px; overflow: hidden; background: rgba(12,12,13,.56); }
+    .seg button { height: 32px; padding: 0 12px; color: var(--muted); border: 0; border-right: 1px solid var(--line); background: transparent; cursor: pointer; font-size: 12px; }
+    .seg button:last-child { border-right: 0; }
+    .seg button.active { color: var(--text); background: var(--panel3); }
+    .grid4 { display: grid; grid-template-columns: repeat(4, minmax(0, 1fr)); gap: 12px; }
+    .grid2 { display: grid; grid-template-columns: 1.12fr .88fr; gap: 12px; margin-top: 12px; }
+    .grid3 { display: grid; grid-template-columns: repeat(3, minmax(0, 1fr)); gap: 12px; margin-top: 12px; }
+    .card { border: 1px solid var(--line); border-radius: var(--radius); background: var(--panel); min-width: 0; box-shadow: inset 0 1px 0 rgba(255,255,255,.025), 0 18px 40px rgba(0,0,0,.16); }
+    .card.pad { padding: 13px; }
+    .card-title { display: flex; align-items: center; justify-content: space-between; gap: 8px; margin-bottom: 12px; }
+    .card-title b { font-size: 13px; }
+    .card-title span { color: var(--dim); font: 700 11px var(--mono); }
+    .metric { display: flex; align-items: flex-end; justify-content: space-between; gap: 8px; }
+    .metric strong { font: 760 23px var(--mono); letter-spacing: -.02em; text-shadow: 0 0 18px currentColor; }
+    .metric small { color: var(--muted); font-size: 11px; }
+    .healthy { color: var(--green); }
+    .cyan { color: var(--cyan); }
+    .amber { color: var(--amber); }
+    .red { color: var(--red); }
+    .violet { color: var(--violet); }
+    .rows { display: grid; gap: 8px; }
+    .row { display: grid; grid-template-columns: auto 1fr auto; gap: 10px; align-items: center; padding: 8px 10px; border: 1px solid var(--line); border-radius: 7px; background: rgba(10,10,11,.44); min-width: 0; }
+    .row .title { font-size: 12px; font-weight: 680; white-space: nowrap; overflow: hidden; text-overflow: ellipsis; }
+    .row .meta { color: var(--muted); font: 700 11px var(--mono); margin-top: 2px; white-space: nowrap; overflow: hidden; text-overflow: ellipsis; }
+    .pill { height: 22px; display: inline-flex; align-items: center; border-radius: 999px; padding: 0 8px; font: 760 10px var(--mono); border: 1px solid var(--line); color: var(--muted); background: rgba(8,8,9,.62); }
+    .pill.green { color: var(--green); border-color: rgba(83,209,141,.28); background: rgba(83,209,141,.08); }
+    .pill.cyan { color: var(--cyan); border-color: rgba(66,199,217,.28); background: rgba(66,199,217,.08); }
+    .pill.amber { color: var(--amber); border-color: rgba(242,190,92,.28); background: rgba(242,190,92,.08); }
+    .pill.red { color: var(--red); border-color: rgba(240,111,116,.28); background: rgba(240,111,116,.08); }
+    .pill.violet { color: var(--violet); border-color: rgba(168,140,242,.28); background: rgba(168,140,242,.08); }
+    .flow {
+      padding: 26px;
+      min-height: 318px;
+      background-color: #07060b;
+      background-image:
+        radial-gradient(circle at 58% 42%, rgba(111,66,255,.22), transparent 28%),
+        radial-gradient(circle at center, rgba(201,179,255,.14) 0 1px, transparent 1.4px),
+        linear-gradient(rgba(201,179,255,.045) 1px, transparent 1px),
+        linear-gradient(90deg, rgba(201,179,255,.045) 1px, transparent 1px),
+        linear-gradient(rgba(201,179,255,.018) 1px, transparent 1px),
+        linear-gradient(90deg, rgba(201,179,255,.018) 1px, transparent 1px);
+      background-size: auto, 32px 32px, 32px 32px, 32px 32px, 8px 8px, 8px 8px;
+      background-position: 0 0, 0 0, 0 0, 0 0, 0 0;
+      display: flex;
+      align-items: center;
+      overflow: hidden;
+      box-shadow: inset 0 0 0 1px rgba(201,179,255,.035), inset 0 22px 64px rgba(0,0,0,.62);
+    }
+    .nodes { display: grid; grid-template-columns: repeat(3, minmax(0, 124px)); gap: 13px; width: 100%; align-content: center; }
+    .node { min-height: 78px; border: 1px solid rgba(201,179,255,.15); border-radius: 10px; background: linear-gradient(180deg, rgba(22,19,32,.82), rgba(10,9,14,.88)); padding: 10px; position: relative; box-shadow: 0 18px 38px rgba(0,0,0,.34), inset 0 1px 0 rgba(255,255,255,.035); }
+    .node::before { content: ""; position: absolute; inset: -1px; border-radius: inherit; pointer-events: none; background: linear-gradient(135deg, rgba(155,108,255,.32), transparent 38%, rgba(85,228,210,.10)); opacity: .22; }
+    .node small { display: block; color: var(--dim); font: 760 9px var(--mono); margin-bottom: 7px; }
+    .node b { display: block; font-size: 12px; font-weight: 690; line-height: 1.28; }
+    .node .pill { margin-top: 9px; }
+    .inspector { grid-column: 3; grid-row: 2; min-height: 0; overflow: auto; border-left: 1px solid var(--line); background: rgba(9,9,9,.72); backdrop-filter: blur(16px); padding: 14px; }
+    .inspect-head { padding: 4px 2px 14px; border-bottom: 1px solid var(--line); margin-bottom: 12px; }
+    .inspect-head .type { color: var(--violet); font: 800 11px var(--mono); text-transform: uppercase; letter-spacing: .08em; }
+    .inspect-head h2 { margin: 6px 0 4px; font-size: 18px; }
+    .inspect-head p { margin: 0; color: var(--muted); font-size: 12px; line-height: 1.5; }
+    .field { display: flex; justify-content: space-between; gap: 12px; padding: 8px 0; border-bottom: 1px solid rgba(228,218,255,.08); font-size: 12px; }
+    .field span:first-child { color: var(--muted); }
+    .field span:last-child { text-align: right; font-family: var(--mono); }
+    .actions { display: grid; grid-template-columns: 1fr 1fr; gap: 8px; margin-top: 12px; }
+    .action { height: 32px; border-radius: 7px; border: 1px solid var(--line2); background: var(--panel2); color: var(--text); cursor: pointer; font-weight: 650; font-size: 11px; }
+    .action.primary { border-color: rgba(85,228,210,.34); color: var(--cyan); background: rgba(85,228,210,.075); box-shadow: 0 0 22px rgba(85,228,210,.06); }
+    .command { grid-column: 2 / 4; grid-row: 3; border-top: 1px solid var(--line); background: rgba(7,7,7,.86); backdrop-filter: blur(18px); display: flex; align-items: center; gap: 10px; padding: 9px 14px; }
+    .cmd-input { flex: 1; height: 40px; border: 1px solid var(--line2); border-radius: 8px; background: rgba(14,13,16,.7); color: var(--text); padding: 0 14px; outline: none; min-width: 0; }
+    .cmd-select { height: 36px; border: 1px solid var(--line); border-radius: 7px; background: var(--panel); color: var(--muted); padding: 0 10px; }
+    @media (max-width: 1180px) {
+      .app { grid-template-columns: 220px minmax(520px, 1fr); }
+      .inspector { display: none; }
+      .topbar { grid-column: 1 / 3; }
+      .command { grid-column: 2 / 3; }
+      .grid4 { grid-template-columns: repeat(2, minmax(0, 1fr)); }
+      .grid2, .grid3 { grid-template-columns: 1fr; }
+    }
+  </style>
+</head>
+<body>
+  <div class="app">
+    <header class="topbar">
+      <div class="brand"><b>Zhangwo</b><span>UAS Cockpit</span><span class="env">local</span></div>
+      <div class="status-strip">
+        <div class="chip live"><span class="dot"></span>Gateway live</div>
+        <div class="chip ok"><span class="dot"></span>ILS healthy</div>
+        <div class="chip law"><span class="dot"></span>Iron Law guide</div>
+        <div class="chip warn"><span class="dot"></span>mem-mcp partial</div>
+      </div>
+      <div class="top-actions">
+        <button class="icon-btn">Search</button>
+        <button class="icon-btn">Diag</button>
+      </div>
+    </header>
+
+    <aside class="rail">
+      <div class="nav-section">System</div>
+      <div class="nav">
+        <button class="active"><span>Overview</span><span class="count">6</span></button>
+        <button><span>Workflows</span><span class="count">3</span></button>
+        <button><span>Events</span><span class="count">27</span></button>
+        <button><span>Tasks</span><span class="count">9</span></button>
+      </div>
+      <div class="nav-section">Operators</div>
+      <div class="nav">
+        <button><span>Agent Seats</span><span class="count">3</span></button>
+        <button><span>Sessions</span><span class="count">12</span></button>
+        <button><span>Files</span><span class="count">18</span></button>
+      </div>
+      <div class="nav-section">Differentiators</div>
+      <div class="nav">
+        <button><span>Iron Law</span><span class="count">4</span></button>
+        <button><span>Memory</span><span class="count">8</span></button>
+      </div>
+      <div class="rail-foot">
+        <div class="mini-health">
+          <div class="mini-row"><span>OB receive</span><b class="healthy">connected</b></div>
+          <div class="mini-row"><span>Last ack</span><b>14s</b></div>
+          <div class="mini-row"><span>Replay</span><b class="amber">ready</b></div>
+        </div>
+      </div>
+    </aside>
+
+    <main class="main">
+      <div class="page-head">
+        <div>
+          <div class="kicker">Operations Overview</div>
+          <h1>UAS 工作流驾驶面</h1>
+          <div class="sub">把 Gateway 事件、铁律约束、mem-mcp 记忆和 Agent 调度收束到一个可追踪的操作面里。</div>
+        </div>
+        <div class="seg">
+          <button class="active">Live</button>
+          <button>Run</button>
+          <button>Design</button>
+        </div>
+      </div>
+
+      <section class="grid4">
+        <div class="card pad">
+          <div class="card-title"><b>Gateway</b><span>WS</span></div>
+          <div class="metric"><strong class="cyan">Live</strong><small>last ping 2s</small></div>
+        </div>
+        <div class="card pad">
+          <div class="card-title"><b>Events</b><span>ack chain</span></div>
+          <div class="metric"><strong class="healthy">24</strong><small>acked today</small></div>
+        </div>
+        <div class="card pad">
+          <div class="card-title"><b>Iron Law</b><span>mode</span></div>
+          <div class="metric"><strong class="violet">Guide</strong><small>4 gates armed</small></div>
+        </div>
+        <div class="card pad">
+          <div class="card-title"><b>mem-mcp</b><span>context</span></div>
+          <div class="metric"><strong class="amber">Partial</strong><small>8 memories</small></div>
+        </div>
+      </section>
+
+      <section class="grid2">
+        <div class="card">
+          <div class="card pad" style="border:0;border-bottom:1px solid var(--line);border-radius:8px 8px 0 0;">
+            <div class="card-title"><b>Workflow Spine</b><span>Hermes-style canvas, UAS truth model</span></div>
+          </div>
+          <div class="flow">
+            <div class="nodes">
+              <div class="node"><small>01 INPUT</small><b>OB / User</b><span class="pill green">connected</span></div>
+              <div class="node"><small>02 GATEWAY</small><b>Receive Event</b><span class="pill cyan">live</span></div>
+              <div class="node"><small>03 ROUTE</small><b>Seat Assignment</b><span class="pill amber">pending 2</span></div>
+              <div class="node"><small>04 POLICY</small><b>Iron Law Gate</b><span class="pill violet">guide</span></div>
+              <div class="node"><small>05 MEMORY</small><b>mem-mcp Load</b><span class="pill amber">partial</span></div>
+              <div class="node"><small>06 AGENT</small><b>Agent Session</b><span class="pill green">running</span></div>
+              <div class="node"><small>07 CLOSE</small><b>Ack / Replay</b><span class="pill cyan">tracked</span></div>
+            </div>
+          </div>
+        </div>
+
+        <div class="card pad">
+          <div class="card-title"><b>Active Work</b><span>needs attention first</span></div>
+          <div class="rows">
+            <div class="row">
+              <span class="dot" style="background:var(--amber)"></span>
+              <div><div class="title">M1 任务未进入 session</div><div class="meta">route assigned · waiting invite</div></div>
+              <span class="pill amber">waiting</span>
+            </div>
+            <div class="row">
+              <span class="dot" style="background:var(--violet)"></span>
+              <div><div class="title">终端命令需要铁律确认</div><div class="meta">destructive shell gate</div></div>
+              <span class="pill violet">review</span>
+            </div>
+            <div class="row">
+              <span class="dot" style="background:var(--green)"></span>
+              <div><div class="title">聊天事件已闭环</div><div class="meta">sent -> delivered -> acked</div></div>
+              <span class="pill green">acked</span>
+            </div>
+          </div>
+        </div>
+      </section>
+
+      <section class="grid3">
+        <div class="card pad">
+          <div class="card-title"><b>Reliability</b><span>Gateway truth</span></div>
+          <div class="rows">
+            <div class="field"><span>Pending</span><span class="amber">3</span></div>
+            <div class="field"><span>Delivered</span><span>31</span></div>
+            <div class="field"><span>Acked</span><span class="healthy">24</span></div>
+            <div class="field"><span>Nacked</span><span class="red">1</span></div>
+          </div>
+        </div>
+        <div class="card pad">
+          <div class="card-title"><b>Iron Law</b><span>reserved surface</span></div>
+          <div class="rows">
+            <div class="row"><span class="dot" style="background:var(--violet)"></span><div><div class="title">Strong constraints</div><div class="meta">not weak reminders</div></div><span class="pill violet">guide</span></div>
+            <div class="row"><span class="dot" style="background:var(--amber)"></span><div><div class="title">Evidence required</div><div class="meta">files + events + commands</div></div><span class="pill amber">armed</span></div>
+          </div>
+        </div>
+        <div class="card pad">
+          <div class="card-title"><b>Memory</b><span>mem-mcp</span></div>
+          <div class="rows">
+            <div class="row"><span class="dot" style="background:var(--amber)"></span><div><div class="title">Project memory</div><div class="meta">UAS ack/replay policy</div></div><span class="pill amber">attached</span></div>
+            <div class="row"><span class="dot" style="background:var(--cyan)"></span><div><div class="title">Session recall</div><div class="meta">handoff + seat context</div></div><span class="pill cyan">8 refs</span></div>
+          </div>
+        </div>
+      </section>
+    </main>
+
+    <aside class="inspector">
+      <div class="inspect-head">
+        <div class="type">Inspector</div>
+        <h2>Iron Law Gate</h2>
+        <p>Selected workflow node. This panel explains the constraint, the evidence, and what the operator can safely do next.</p>
+      </div>
+      <div class="card pad">
+        <div class="card-title"><b>Status</b><span>live</span></div>
+        <div class="field"><span>Mode</span><span class="violet">Guide</span></div>
+        <div class="field"><span>Gate</span><span>destructive_shell</span></div>
+        <div class="field"><span>Event</span><span>evt_...611</span></div>
+        <div class="field"><span>Memory</span><span>3 refs</span></div>
+      </div>
+      <div class="card pad" style="margin-top:12px">
+        <div class="card-title"><b>Recommended Action</b><span>operator</span></div>
+        <p style="margin:0;color:var(--muted);font-size:13px;line-height:1.55">Ask the agent to summarize intended shell impact before allowing the command. Attach replay status if the action affects Gateway or OB state.</p>
+        <div class="actions">
+          <button class="action primary">Approve</button>
+          <button class="action">Request proof</button>
+          <button class="action">Open event</button>
+          <button class="action">Create handoff</button>
+        </div>
+      </div>
+      <div class="card pad" style="margin-top:12px">
+        <div class="card-title"><b>Evidence</b><span>trace</span></div>
+        <div class="rows">
+          <div class="field"><span>Delivery</span><span class="healthy">acked</span></div>
+          <div class="field"><span>Replay</span><span>available</span></div>
+          <div class="field"><span>Files</span><span>2 touched</span></div>
+          <div class="field"><span>Handoff</span><span>ready</span></div>
+        </div>
+      </div>
+    </aside>
+
+    <footer class="command">
+      <input class="cmd-input" placeholder="Send message, dispatch task, or run /command with @file and !terminal context">
+      <select class="cmd-select"><option>Ask</option><option>Auto</option><option>Guarded Full Auto</option></select>
+      <select class="cmd-select"><option>Target: Workflow</option><option>Target: Agent</option><option>Target: Event</option></select>
+      <button class="action primary" style="width:72px">Send</button>
+    </footer>
+  </div>
+</body>
+</html>

@@ -1,0 +1,28 @@
+[package]
+name = "omima-cockpit"
+version = "0.1.0"
+description = "掌斡 — 私人手台通讯器（本地私有化部署）"
+authors = ["Omima"]
+edition = "2021"
+
+[lib]
+name = "omima_cockpit_lib"
+crate-type = ["staticlib", "cdylib", "rlib"]
+
+[build-dependencies]
+tauri-build = { version = "2", features = [] }
+
+[dependencies]
+tauri = { version = "2", features = [] }
+tauri-plugin-shell = "2"
+serde = { version = "1", features = ["derive"] }
+serde_json = "1"
+reqwest = { version = "0.12", features = ["json"] }
+tokio = { version = "1", features = ["full"] }
+tokio-tungstenite = { version = "0.24", features = ["native-tls"] }
+futures-util = "0.3"
+
+[profile.release]
+strip = true
+lto = true
+codegen-units = 1

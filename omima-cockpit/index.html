@@ -1,0 +1,48 @@
+<!DOCTYPE html>
+<html lang="zh-CN" data-theme="zhangwo-dark">
+<head>
+  <meta charset="UTF-8" />
+  <meta name="viewport" content="width=device-width, initial-scale=1.0" />
+  <title>掌斡</title>
+  <link rel="stylesheet" href="https://cdn.jsdelivr.net/npm/xterm@4.19.0/css/xterm.css" />
+  <style>
+    :root{
+      --bg-deep:#05050a;--bg-base:#080817;--bg-panel:#11101d;--bg-raised:#181628;
+      --text-main:#f0f1f6;--text-muted:#a4a5b2;--text-dim:#696b78;
+      --accent:#9278f2;--accent-dim:rgba(146,120,242,0.12);--accent-mid:rgba(146,120,242,0.24);
+      --green:#79d69d;--amber:#d2aa62;--red:#e56d67;--violet:#9278f2;
+      --glass-bg:rgba(17,16,29,0.72);--glass-bg-hi:rgba(24,22,40,0.80);
+      --glass-border:rgba(196,199,211,0.12);--glass-border-lit:rgba(218,222,235,0.22);
+      --glass-highlight:rgba(255,255,255,0.03);
+      --font-sans:"Inter","Noto Sans SC","Segoe UI","Microsoft YaHei UI",system-ui,sans-serif;
+      --font-mono:"JetBrains Mono","Cascadia Code","Fira Code",monospace;
+      --radius-sm:10px;--radius-md:16px;--radius-lg:22px;
+    }
+    html,body{margin:0;padding:0;background:#05050a;overflow:hidden;
+      font-family:var(--font-sans);color:var(--text-main);-webkit-font-smoothing:antialiased;height:100%;width:100%}
+    #app{width:100%;height:100%;display:flex;flex-direction:column}
+    .ob-container{display:flex;width:100%;height:100%;flex-direction:column}
+    .ob-header{height:56px;background:var(--glass-bg);border-bottom:1px solid var(--glass-border);display:flex;align-items:center;padding:0 20px;gap:20px;flex-shrink:0}
+    .ob-header .title{font-size:16px;font-weight:700;color:var(--accent)}
+    .ob-header .status{font-size:12px;color:var(--text-dim);margin-left:auto}
+    .ob-body{flex:1;display:flex;gap:12px;padding:12px;overflow:hidden}
+    .ob-panel{background:var(--glass-bg);border:1px solid var(--glass-border);border-radius:var(--radius-md);display:flex;flex-direction:column;overflow:hidden;min-width:0}
+    .ob-panel.terminal{flex:1;position:relative}
+    .ob-panel .xterm{height:100%;width:100%}
+    .ob-sidebar{width:280px;flex-shrink:0;background:var(--bg-panel);border-radius:var(--radius-md);overflow-y:auto;padding:12px}
+    .ob-agent-list{font-size:12px}
+    .ob-agent-item{padding:8px;border-radius:6px;margin-bottom:4px;cursor:pointer;transition:all 0.2s;border-left:2px solid transparent}
+    .ob-agent-item:hover{background:var(--glass-bg);border-left-color:var(--accent)}
+    .ob-agent-item.active{background:var(--accent-dim);border-left-color:var(--accent);color:var(--accent)}
+    .ob-agent-name{font-weight:600;font-size:11px}
+    .ob-agent-status{font-size:10px;color:var(--text-dim);margin-top:2px}
+  </style>
+</head>
+<body>
+  <div id="app"></div>
+
+  <script src="https://cdn.jsdelivr.net/npm/xterm@4.19.0/lib/xterm.js"></script>
+  <script src="https://cdn.jsdelivr.net/npm/xterm-addon-fit@0.7.0/lib/xterm-addon-fit.js"></script>
+  <script type="module" src="./src/main.js"></script>
+</body>
+</html>

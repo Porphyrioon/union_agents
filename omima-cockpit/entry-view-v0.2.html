@@ -1,0 +1,612 @@
+<!DOCTYPE html>
+<html lang="zh-CN">
+<head>
+<meta charset="UTF-8">
+<meta name="viewport" content="width=device-width, initial-scale=1.0">
+<title>Omima Beside / UAS Cockpit — Entry View v0.2</title>
+<style>
+  *, *::before, *::after { margin:0; padding:0; box-sizing:border-box; }
+
+  :root {
+    /* Windsurf teal palette */
+    --bg-deep:    #08141b;
+    --bg-base:    #0d1c26;
+    --bg-panel:   #132b38;
+    --bg-raised:  #193644;
+    --bg-glass:   rgba(19,43,56,0.72);
+    --border-dim: rgba(76,201,216,0.10);
+    --border-mid: rgba(76,201,216,0.20);
+    --border-lit: rgba(76,201,216,0.32);
+    --text-main:  #e1ecf2;
+    --text-muted: #7ba0b2;
+    --text-dim:   #4d6b7a;
+    --accent:     #4cc9d8;
+    --accent-sub: #2d9dab;
+    --green:      #7ddc9a;
+    --amber:      #e8c36a;
+    --red:        #ef7d7d;
+    --violet:     #a88cf2;
+    --surface-highlight: rgba(255,255,255,0.04);
+
+    --font-sans: "Segoe UI", "Microsoft YaHei UI", "Noto Sans SC", system-ui, sans-serif;
+    --font-mono: "Cascadia Code", "JetBrains Mono", "Fira Code", monospace;
+    --perspective: 1100px;
+  }
+
+  html, body { height:100%; overflow:hidden; background:var(--bg-deep); font-family:var(--font-sans); color:var(--text-main); -webkit-font-smoothing:antialiased; }
+
+  /* Ambient light field */
+  .ambient {
+    position:fixed; inset:0; pointer-events:none; z-index:0;
+    background:
+      radial-gradient(ellipse 65% 45% at 50% 38%, rgba(76,201,216,0.045) 0%, transparent 70%),
+      radial-gradient(ellipse 40% 50% at 78% 65%, rgba(168,140,242,0.03) 0%, transparent 60%),
+      radial-gradient(ellipse 35% 35% at 22% 72%, rgba(125,220,154,0.025) 0%, transparent 60%);
+  }
+
+  /* Subtle dot grid */
+  .dot-grid {
+    position:fixed; inset:0; pointer-events:none; z-index:0; opacity:0.025;
+    background-image: radial-gradient(circle, rgba(76,201,216,0.8) 0.6px, transparent 0.6px);
+    background-size: 44px 44px;
+    mask-image: radial-gradient(ellipse 70% 55% at 50% 40%, black 25%, transparent 72%);
+    -webkit-mask-image: radial-gradient(ellipse 70% 55% at 50% 40%, black 25%, transparent 72%);
+  }
+
+  /* === SCENE === */
+  .scene {
+    position:relative; z-index:1;
+    width:100%; height:100%;
+    display:flex; align-items:center; justify-content:center;
+    perspective: var(--perspective);
+    perspective-origin: 50% 42%;
+  }
+
+  .stage {
+    width: 88%; max-width: 1240px;
+    display:flex; flex-direction:column; align-items:center;
+    transform-style: preserve-3d;
+    /* slight global tilt to reinforce the "looking at a physical installation" feel */
+    transform: rotateX(3deg);
+  }
+
+  /* ============================================ */
+  /* 1. TOP BEZEL — upper trapezoid frame         */
+  /* ============================================ */
+  .top-bezel {
+    width:88%; max-width:1090px; height:42px;
+    background: linear-gradient(180deg, var(--bg-raised) 0%, var(--bg-panel) 100%);
+    border: 1px solid var(--border-dim);
+    border-bottom: none;
+    border-radius: 14px 14px 0 0;
+    transform: translateZ(6px);
+    display:flex; align-items:center; justify-content:space-between;
+    padding: 0 28px;
+  }
+  .top-bezel .brand {
+    font-size:16px; font-weight:700; letter-spacing:0.02em; color:var(--accent);
+  }
+  .top-bezel .brand span { color:var(--text-muted); font-weight:400; margin-left:6px; font-size:13px; }
+  .top-bezel .stat-pills { display:flex; gap:20px; align-items:center; }
+  .top-bezel .stat-pill {
+    font-size:11px; color:var(--text-muted);
+    display:flex; align-items:center; gap:5px;
+  }
+  .dot { width:5px; height:5px; border-radius:50%; display:inline-block; flex-shrink:0; }
+  .dot.green  { background:var(--green); box-shadow:0 0 5px var(--green); }
+  .dot.cyan   { background:var(--accent); box-shadow:0 0 5px var(--accent); }
+  .dot.amber  { background:var(--amber); box-shadow:0 0 5px var(--amber); }
+
+  /* ============================================ */
+  /* 2. MIDDLE ROW — left wing + center + right   */
+  /* ============================================ */
+  .middle-row {
+    width:100%; max-width:1240px;
+    display:flex; align-items:stretch;
+    transform-style: preserve-3d;
+  }
+
+  /* --- LEFT WING (trapezoid, angles inward) --- */
+  .wing-left {
+    width:210px; min-width:210px;
+    display:flex; flex-direction:column;
+    background: linear-gradient(135deg, var(--bg-raised) 0%, var(--bg-panel) 100%);
+    border: 1px solid var(--border-dim);
+    border-right: 1px solid var(--border-mid);
+    padding: 18px 14px; gap:10px;
+    /* Angle inward toward center — the outer edge is further away */
+    transform: rotateY(5deg) translateZ(-20px);
+    transform-origin: right center;
+    position:relative;
+    overflow:hidden;
+  }
+  .wing-left::after {
+    content:'';
+    position:absolute; right:0; top:12%; bottom:12%; width:1px;
+    background: linear-gradient(180deg, transparent, var(--border-lit), transparent);
+  }
+  .wing-left .section-label {
+    font-size:9px; text-transform:uppercase; letter-spacing:0.16em;
+    color:var(--text-dim); margin-bottom:4px;
+    display:flex; align-items:center; gap:6px;
+  }
+  .wing-left .section-label::before { content:''; width:8px; height:1px; background:var(--border-mid); }
+
+  /* Static agent preview cards */
+  .agent-preview {
+    background: var(--bg-panel);
+    border: 1px solid var(--border-dim);
+    border-radius: 8px;
+    padding: 10px 12px;
+    font-size:11px;
+  }
+  .agent-preview .agent-row1 {
+    display:flex; align-items:center; gap:6px;
+    margin-bottom: 4px;
+  }
+  .agent-preview .agent-name { font-size:13px; font-weight:600; color:var(--text-main); }
+  .agent-preview .agent-meta { color:var(--text-dim); font-size:10px; line-height:1.5; }
+  .agent-preview .agent-tags {
+    display:flex; gap:4px; margin-top:5px; flex-wrap:wrap;
+  }
+  .agent-preview .tag {
+    font-size:9px; padding:1px 6px; border-radius:4px;
+    background: rgba(76,201,216,0.10); color:var(--accent);
+    border: 1px solid rgba(76,201,216,0.15);
+  }
+
+  /* --- CENTER DISPLAY (rectangle) --- */
+  .center-display {
+    flex:1;
+    display:flex; flex-direction:column; align-items:center; justify-content:center;
+    background: var(--bg-panel);
+    border-top: 1px solid var(--border-mid);
+    border-bottom: 1px solid var(--border-mid);
+    position:relative;
+    min-height: 380px;
+    transform: translateZ(8px);
+    box-shadow:
+      0 0 80px rgba(76,201,216,0.05),
+      inset 0 0 140px rgba(76,201,216,0.012);
+  }
+  .center-display::before {
+    content:'';
+    position:absolute; inset:0; pointer-events:none;
+    background:
+      radial-gradient(ellipse 55% 40% at 50% 42%, rgba(76,201,216,0.05) 0%, transparent 55%),
+      linear-gradient(180deg, rgba(76,201,216,0.015) 0%, transparent 30%, transparent 70%, rgba(76,201,216,0.015) 100%);
+  }
+  .center-display .brand-block {
+    text-align:center; position:relative; z-index:1;
+  }
+  .center-display .brand-block .wordmark {
+    font-size:44px; font-weight:700; letter-spacing:-0.01em;
+    color:var(--text-main); line-height:1.1;
+  }
+  .center-display .brand-block .wordmark .accent { color:var(--accent); }
+  .center-display .brand-block .tagline {
+    font-size:15px; color:var(--text-muted); margin-top:8px;
+    letter-spacing:0.05em;
+  }
+  .center-display .kpi-row {
+    display:flex; gap:44px; margin-top:38px; position:relative; z-index:1;
+  }
+  .center-display .kpi { text-align:center; }
+  .center-display .kpi .kpi-val {
+    font-size:30px; font-weight:700; font-family:var(--font-mono);
+  }
+  .center-display .kpi .kpi-lbl {
+    font-size:10px; color:var(--text-dim); text-transform:uppercase;
+    letter-spacing:0.1em; margin-top:4px;
+  }
+  .kpi-val.cyan  { color:var(--accent); }
+  .kpi-val.green { color:var(--green); }
+  .kpi-val.amber { color:var(--amber); }
+
+  /* --- RIGHT WING (trapezoid, angles inward) --- */
+  .wing-right {
+    width:210px; min-width:210px;
+    display:flex; flex-direction:column;
+    background: linear-gradient(225deg, var(--bg-raised) 0%, var(--bg-panel) 100%);
+    border: 1px solid var(--border-dim);
+    border-left: 1px solid var(--border-mid);
+    padding: 18px 14px; gap:10px;
+    transform: rotateY(-5deg) translateZ(-20px);
+    transform-origin: left center;
+    position:relative;
+    overflow:hidden;
+  }
+  .wing-right::after {
+    content:'';
+    position:absolute; left:0; top:12%; bottom:12%; width:1px;
+    background: linear-gradient(180deg, transparent, var(--border-lit), transparent);
+  }
+  .wing-right .section-label {
+    font-size:9px; text-transform:uppercase; letter-spacing:0.16em;
+    color:var(--text-dim); margin-bottom:4px;
+    display:flex; align-items:center; gap:6px;
+  }
+  .wing-right .section-label::after { content:''; flex:1; height:1px; background:var(--border-mid); }
+
+  /* Static flow chain preview */
+  .flow-step {
+    display:flex; align-items:center; gap:8px;
+    padding: 6px 8px;
+    border-radius: 6px;
+    background: var(--bg-panel);
+    border: 1px solid var(--border-dim);
+    font-size:11px;
+  }
+  .flow-step .step-dot {
+    width:6px; height:6px; border-radius:50%; flex-shrink:0;
+  }
+  .flow-step .step-role { color:var(--text-main); font-weight:500; }
+  .flow-step .step-state { color:var(--text-dim); font-size:10px; margin-left:auto; }
+  .flow-arrow { text-align:center; color:var(--text-dim); font-size:8px; line-height:1; }
+
+  .ils-preview {
+    margin-top:auto;
+    background: var(--bg-panel);
+    border: 1px solid rgba(168,140,242,0.18);
+    border-radius: 8px;
+    padding: 10px 12px;
+  }
+  .ils-preview .ils-title {
+    font-size:10px; text-transform:uppercase; letter-spacing:0.1em;
+    color:var(--violet); margin-bottom:5px;
+  }
+  .ils-preview .ils-bar {
+    height:3px; border-radius:2px;
+    background: linear-gradient(90deg, var(--violet) 0%, var(--violet) 70%, rgba(168,140,242,0.12) 70%, rgba(168,140,242,0.12) 100%);
+  }
+  .ils-preview .ils-val {
+    font-size:9px; color:var(--text-dim); margin-top:3px;
+    font-family:var(--font-mono);
+  }
+
+  /* ============================================ */
+  /* 3. CONSOLE DECK — isosceles trapezoid        */
+  /* ============================================ */
+  .console-wrapper {
+    width:100%; max-width:1240px;
+    position:relative;
+    transform-style: preserve-3d;
+    /* The wrapper tilts the entire console assembly forward */
+    transform: rotateX(-28deg) translateZ(-30px);
+    transform-origin: top center;
+  }
+
+  /* Console surface — the sloping desk top */
+  .console-surface {
+    width:100%; height:110px;
+    /* Clip to isosceles trapezoid: narrower top, wider bottom (desk sloping toward you) */
+    clip-path: polygon(6% 0%, 94% 0%, 100% 100%, 0% 100%);
+    background: linear-gradient(180deg, var(--bg-raised) 0%, #1a3a48 50%, var(--bg-panel) 100%);
+    border-left: 1px solid var(--border-mid);
+    border-right: 1px solid var(--border-mid);
+    position:relative;
+    display:flex; align-items:center; justify-content:center;
+    gap:28px; padding: 0 100px;
+  }
+  /* Subtle top-edge highlight line */
+  .console-surface::before {
+    content:'';
+    position:absolute; top:0; left:8%; right:8%; height:1px;
+    background: linear-gradient(90deg, transparent, var(--accent), transparent);
+    opacity:0.5;
+  }
+  /* Surface texture reflection */
+  .console-surface::after {
+    content:'';
+    position:absolute; inset:0; pointer-events:none;
+    background: linear-gradient(180deg, rgba(255,255,255,0.03) 0%, transparent 40%);
+    clip-path: polygon(6% 0%, 94% 0%, 100% 100%, 0% 100%);
+  }
+
+  /* Console front edge — the physical thickness */
+  .console-front-edge {
+    width:100%; height:8px;
+    /* Match the trapezoid bottom edge */
+    clip-path: polygon(6% 0%, 94% 0%, 100% 100%, 0% 100%);
+    transform: scaleY(-1);
+    /* The front edge is a thin metallic strip */
+    background: linear-gradient(180deg, #1f4050 0%, #132b38 100%);
+    border-bottom: 1px solid rgba(76,201,216,0.15);
+    box-shadow: 0 -1px 3px rgba(0,0,0,0.4);
+  }
+
+  /* Console buttons */
+  .console-btn {
+    padding: 8px 22px;
+    background: var(--bg-glass);
+    backdrop-filter: blur(8px);
+    -webkit-backdrop-filter: blur(8px);
+    border: 1px solid var(--border-mid);
+    border-radius: 8px;
+    font-size:12px; font-weight:600; color:var(--text-main);
+    cursor:pointer; letter-spacing:0.03em;
+    font-family:var(--font-sans); white-space:nowrap;
+    transition: all 0.3s ease;
+    position:relative; z-index:1;
+    /* Counter-rotate to keep text readable on tilted surface */
+    /* The button itself is on the tilted surface, but text stays roughly horizontal */
+  }
+  .console-btn:hover {
+    background: rgba(76,201,216,0.12);
+    border-color: var(--accent);
+    box-shadow: 0 0 22px rgba(76,201,216,0.14);
+    color: var(--accent);
+  }
+  .console-btn.primary {
+    background: rgba(76,201,216,0.14);
+    border-color: var(--accent);
+    color: var(--accent);
+    box-shadow: 0 0 16px rgba(76,201,216,0.08);
+  }
+  .console-sep {
+    width:1px; height:24px;
+    background: var(--border-dim);
+    flex-shrink:0;
+  }
+
+  /* ============================================ */
+  /* 4. CONSOLE SIDE BEVELS (left & right edges)  */
+  /* ============================================ */
+  .console-bevel-left {
+    position:absolute; left:0; top:0; bottom:0;
+    width: 6%;
+    /* A darker bevel on the left side for 3D edge feel */
+    background: linear-gradient(90deg, rgba(0,0,0,0.3) 0%, transparent 100%);
+    pointer-events:none; z-index:2;
+  }
+  .console-bevel-right {
+    position:absolute; right:0; top:0; bottom:0;
+    width: 6%;
+    background: linear-gradient(270deg, rgba(0,0,0,0.3) 0%, transparent 100%);
+    pointer-events:none; z-index:2;
+  }
+
+  /* ============================================ */
+  /* 5. FLOATING SIDE ELEMENTS (detached depth)    */
+  /* ============================================ */
+  /* Subtle floating panels behind side wings to add depth */
+  .depth-panel-left {
+    position:absolute;
+    left:-30px; top:50%; transform:translateY(-50%) translateZ(-60px);
+    width:160px; height:260px;
+    background: var(--bg-base);
+    border: 1px solid var(--border-dim);
+    border-radius: 12px;
+    opacity:0.35;
+    pointer-events:none;
+  }
+  .depth-panel-right {
+    position:absolute;
+    right:-30px; top:50%; transform:translateY(-50%) translateZ(-60px);
+    width:160px; height:260px;
+    background: var(--bg-base);
+    border: 1px solid var(--border-dim);
+    border-radius: 12px;
+    opacity:0.35;
+    pointer-events:none;
+  }
+
+  /* ============================================ */
+  /* 6. ENTER CUE                                 */
+  /* ============================================ */
+  .enter-cue {
+    position:absolute; bottom:32px; left:50%; transform:translateX(-50%);
+    font-size:11px; color:var(--text-dim); letter-spacing:0.1em;
+    display:flex; flex-direction:column; align-items:center; gap:5px;
+    z-index:2;
+    opacity:0.7;
+  }
+  .enter-cue .arrow-down {
+    width:16px; height:16px;
+    border-right:1.5px solid var(--text-dim);
+    border-bottom:1.5px solid var(--text-dim);
+    transform:rotate(45deg);
+    animation: cue-drift 2.2s ease-in-out infinite;
+  }
+  @keyframes cue-drift {
+    0%,100% { transform:rotate(45deg) translateY(0); opacity:0.5; }
+    50%     { transform:rotate(45deg) translateY(5px); opacity:1; }
+  }
+
+  /* ============================================ */
+  /* RESPONSIVE                                   */
+  /* ============================================ */
+  @media (max-width: 1100px) {
+    .wing-left, .wing-right { width:160px; min-width:160px; }
+    .center-display .brand-block .wordmark { font-size:34px; }
+    .center-display .kpi-row { gap:28px; }
+    .console-surface { gap:14px; padding:0 60px; }
+  }
+  @media (max-width: 800px) {
+    .wing-left, .wing-right { display:none; }
+    .center-display { min-height:260px; }
+    .center-display .brand-block .wordmark { font-size:26px; }
+    .console-surface { padding:0 30px; gap:8px; }
+    .console-btn { padding:6px 14px; font-size:11px; }
+  }
+</style>
+</head>
+<body>
+
+<div class="ambient"></div>
+<div class="dot-grid"></div>
+
+<div class="scene">
+  <div class="stage">
+
+    <!-- 1. TOP BEZEL -->
+    <div class="top-bezel">
+      <div class="brand">OMIMA BESIDE<span>/ UAS Cockpit</span></div>
+      <div class="stat-pills">
+        <span class="stat-pill"><span class="dot green"></span> System Ready</span>
+        <span class="stat-pill"><span class="dot cyan"></span> 12 Agents Standby</span>
+        <span class="stat-pill"><span class="dot amber"></span> Iron Law Active</span>
+        <span style="font-family:var(--font-mono);font-size:10px;color:var(--text-dim);">2026-06-06 12:30 +8</span>
+      </div>
+    </div>
+
+    <!-- 2. MIDDLE ROW -->
+    <div class="middle-row" style="position:relative;">
+
+      <!-- Depth ghost panels behind wings -->
+      <div class="depth-panel-left"></div>
+      <div class="depth-panel-right"></div>
+
+      <!-- LEFT WING — Presence Dock preview -->
+      <div class="wing-left">
+        <div class="section-label">可调度能力池</div>
+
+        <!-- Agent 1 -->
+        <div class="agent-preview">
+          <div class="agent-row1">
+            <span class="dot green"></span>
+            <span class="agent-name">老何</span>
+          </div>
+          <div class="agent-meta">ThinkBook · Reasonix · 官方订阅</div>
+          <div class="agent-tags">
+            <span class="tag">DeepSeek-V4-Pro</span>
+            <span class="tag">Coding</span>
+          </div>
+        </div>
+
+        <!-- Agent 2 -->
+        <div class="agent-preview">
+          <div class="agent-row1">
+            <span class="dot green"></span>
+            <span class="agent-name">二弟</span>
+          </div>
+          <div class="agent-meta">ECS · Hermes · Token Plan</div>
+          <div class="agent-tags">
+            <span class="tag">MIMO-2.5-Pro</span>
+            <span class="tag">Reasoning</span>
+          </div>
+        </div>
+
+        <!-- Agent 3 -->
+        <div class="agent-preview">
+          <div class="agent-row1">
+            <span class="dot amber"></span>
+            <span class="agent-name">欧二</span>
+          </div>
+          <div class="agent-meta">ECS · Claude Code · 第三方API</div>
+          <div class="agent-tags">
+            <span class="tag">Opus 4.7</span>
+            <span class="tag">Design</span>
+          </div>
+        </div>
+
+        <!-- Agent 4 -->
+        <div class="agent-preview">
+          <div class="agent-row1">
+            <span class="dot green"></span>
+            <span class="agent-name">老安</span>
+          </div>
+          <div class="agent-meta">Wuying · OpenCode · 官方订阅</div>
+          <div class="agent-tags">
+            <span class="tag">DeepSeek-V4-Pro</span>
+            <span class="tag">Testing</span>
+          </div>
+        </div>
+      </div>
+
+      <!-- CENTER DISPLAY -->
+      <div class="center-display">
+        <div class="brand-block">
+          <div class="wordmark">Omima <span class="accent">Beside</span></div>
+          <div class="tagline">第一人称 UAS 指挥舱</div>
+        </div>
+
+        <div class="kpi-row">
+          <div class="kpi">
+            <div class="kpi-val cyan">12</div>
+            <div class="kpi-lbl">Agents Online</div>
+          </div>
+          <div class="kpi">
+            <div class="kpi-val green">8</div>
+            <div class="kpi-lbl">Active Tasks</div>
+          </div>
+          <div class="kpi">
+            <div class="kpi-val amber">3</div>
+            <div class="kpi-lbl">Review Gates</div>
+          </div>
+        </div>
+      </div>
+
+      <!-- RIGHT WING — System Rail preview -->
+      <div class="wing-right">
+        <div class="section-label">可信过程证明</div>
+
+        <!-- Flow chain static preview -->
+        <div class="flow-step">
+          <span class="step-dot" style="background:var(--green);box-shadow:0 0 4px var(--green);"></span>
+          <span class="step-role">Leader</span>
+          <span class="step-state">active</span>
+        </div>
+        <div class="flow-arrow">▼</div>
+        <div class="flow-step">
+          <span class="step-dot" style="background:var(--accent);box-shadow:0 0 4px var(--accent);"></span>
+          <span class="step-role">Worker ×3</span>
+          <span class="step-state">working</span>
+        </div>
+        <div class="flow-arrow">▼</div>
+        <div class="flow-step">
+          <span class="step-dot" style="background:var(--amber);box-shadow:0 0 4px var(--amber);"></span>
+          <span class="step-role">Sandbox</span>
+          <span class="step-state">waiting</span>
+        </div>
+        <div class="flow-arrow">▼</div>
+        <div class="flow-step">
+          <span class="step-dot" style="background:var(--text-dim);"></span>
+          <span class="step-role">FBE [Leader]</span>
+          <span class="step-state">pending</span>
+        </div>
+        <div class="flow-arrow">▼</div>
+        <div class="flow-step">
+          <span class="step-dot" style="background:var(--text-dim);"></span>
+          <span class="step-role">User Review</span>
+          <span class="step-state">pending</span>
+        </div>
+
+        <!-- ILS Coverage -->
+        <div class="ils-preview">
+          <div class="ils-title">Iron Law Coverage</div>
+          <div class="ils-bar"></div>
+          <div class="ils-val">7 / 10 · L1-L4 Active</div>
+        </div>
+      </div>
+
+    </div>
+
+    <!-- 3. CONSOLE DECK -->
+    <div class="console-wrapper">
+      <div class="console-surface">
+        <button class="console-btn primary">Enter Cockpit</button>
+        <div class="console-sep"></div>
+        <button class="console-btn">Companion</button>
+        <button class="console-btn">Standard</button>
+        <button class="console-btn">Silent</button>
+        <div class="console-sep"></div>
+        <button class="console-btn">System Health</button>
+        <button class="console-btn">Last Session</button>
+      </div>
+      <div class="console-front-edge"></div>
+      <div class="console-bevel-left"></div>
+      <div class="console-bevel-right"></div>
+    </div>
+
+  </div>
+
+  <!-- Enter cue -->
+  <div class="enter-cue">
+    <span>ENTER COCKPIT</span>
+    <div class="arrow-down"></div>
+  </div>
+</div>
+
+</body>
+</html>

@@ -1,0 +1,56 @@
+@tailwind base;
+@tailwind components;
+@tailwind utilities;
+
+/* ── Design tokens (kept for JS-side reads) ── */
+:root {
+  --bg-deep:    #060f17;
+  --bg-base:    #0b1922;
+  --bg-panel:   #10242f;
+  --bg-raised:  #152f3c;
+  --accent:     #4cc9d8;
+  --accent-dim: rgba(76,201,216,0.12);
+  --accent-mid: rgba(76,201,216,0.22);
+  --green:  #7ddc9a;
+  --amber:  #e8c36a;
+  --red:    #ef7d7d;
+  --violet: #a88cf2;
+  --glass-bg:         rgba(16,36,47,0.72);
+  --glass-bg-hi:      rgba(21,47,60,0.80);
+  --glass-border:     rgba(76,201,216,0.10);
+  --glass-border-lit: rgba(76,201,216,0.24);
+  --text-main: #dfecf3;
+  --text-muted:#7aa5b8;
+  --text-dim:  #4b6d7e;
+  --font-sans: "Inter","Noto Sans SC","Segoe UI",system-ui,sans-serif;
+  --font-mono: "JetBrains Mono","Cascadia Code","Fira Code",monospace;
+  --radius-sm: 10px;
+  --radius-md: 16px;
+  --radius-lg: 22px;
+}
+
+/* ── Base resets ── */
+*, *::before, *::after { box-sizing: border-box; margin: 0; padding: 0; }
+html, body { height: 100%; overflow: hidden; background: var(--bg-deep);
+  font-family: var(--font-sans); color: var(--text-main);
+  -webkit-font-smoothing: antialiased; }
+#app { width: 100%; height: 100%; }
+
+/* ── Scrollbar ── */
+::-webkit-scrollbar       { width: 3px; height: 3px; }
+::-webkit-scrollbar-track { background: transparent; }
+::-webkit-scrollbar-thumb { background: rgba(76,201,216,0.18); border-radius: 3px; }
+
+/* ── Glass surface utility ── */
+@layer components {
+  .glass {
+    @apply backdrop-blur-xl;
+    background: var(--glass-bg);
+    border: 1px solid var(--glass-border);
+  }
+  .glass-hi {
+    @apply backdrop-blur-xl;
+    background: var(--glass-bg-hi);
+    border: 1px solid var(--glass-border);
+  }
+}
