@@ -26,6 +26,7 @@ type AppIdentity struct {
 	Secret       string // signing secret for JWT generation
 	Type         string // "client" or "agent"
 	AgentID      string // if type == "agent", the UUID of the agent
+	AgentType    string // runtime label supplied by agent, e.g. reasonix/hermes
 	Name         string // display name
 	RegisteredAt time.Time
 	ExpiresAt    time.Time
@@ -66,6 +67,7 @@ type ConnectionStatus struct {
 	AppID        string    `json:"app_id,omitempty"`
 	Kind         string    `json:"kind"`
 	AgentID      string    `json:"agent_id,omitempty"`
+	AgentType    string    `json:"agent_type,omitempty"`
 	Ready        bool      `json:"ready"`
 	ReadyType    string    `json:"ready_type,omitempty"`
 	ConnectedAt  time.Time `json:"connected_at"`
@@ -102,7 +104,8 @@ var (
 	activeConnections = &sync.Map{}
 
 	// Agent routing: agent_id → app_id
-	agentIDToAppID = &sync.Map{}
+	agentIDToAppID   = &sync.Map{}
+	agentNameToAppID = &sync.Map{}
 
 	// DB pool for identity persistence (set via InitPool)
 	gatewayPool *pgxpool.Pool
@@ -127,6 +130,8 @@ const (
 	maxBufferedEvents = 100
 	eventBufferTTL    = 5 * time.Minute
 )
+
+var connIDToConn = &sync.Map{} // connection_id -> *websocket.Conn
 
 func connMutex(c *websocket.Conn) *sync.Mutex {
 	mu, _ := connWriteMu.LoadOrStore(c, &sync.Mutex{})
@@ -165,10 +170,22 @@ func appIdentity(appID string) *AppIdentity {
 	return nil
 }
 
+func appIdentityAgentType(appID string) string {
+	if identity := appIdentity(appID); identity != nil {
+		return identity.AgentType
+	}
+	return ""
+}
+
 func registerConnection(conn *websocket.Conn, consumerID, appID, kind, agentID string) string {
 	connectionID := newConnectionID()
 	now := time.Now().UTC()
+	agentType := ""
+	if identity := appIdentity(appID); identity != nil {
+		agentType = identity.AgentType
+	}
 	connToID.Store(conn, connectionID)
+	connIDToConn.Store(connectionID, conn)
 	connectionMu.Lock()
 	connectionStatus[connectionID] = &ConnectionStatus{
 		ConnectionID: connectionID,
@@ -176,6 +193,7 @@ func registerConnection(conn *websocket.Conn, consumerID, appID, kind, agentID s
 		AppID:        appID,
 		Kind:         kind,
 		AgentID:      agentID,
+		AgentType:    agentType,
 		ConnectedAt:  now,
 		LastSeenAt:   now,
 	}
@@ -204,9 +222,64 @@ func markConnectionReady(connectionID, readyType string) {
 
 func removeConnectionStatus(conn *websocket.Conn) {
 	if val, ok := connToID.LoadAndDelete(conn); ok {
+		connIDToConn.Delete(val.(string))
 		connectionMu.Lock()
 		delete(connectionStatus, val.(string))
 		connectionMu.Unlock()
+	}
+}
+
+func StartConnectionSweeper(ctx context.Context, interval, staleAfter time.Duration) {
+	if interval <= 0 {
+		interval = 30 * time.Second
+	}
+	if staleAfter <= 0 {
+		staleAfter = 3 * time.Minute
+	}
+	ticker := time.NewTicker(interval)
+	go func() {
+		defer ticker.Stop()
+		for {
+			select {
+			case <-ctx.Done():
+				return
+			case <-ticker.C:
+				sweepStaleConnections(staleAfter)
+			}
+		}
+	}()
+}
+
+func sweepStaleConnections(staleAfter time.Duration) {
+	cutoff := time.Now().UTC().Add(-staleAfter)
+	type staleConn struct {
+		connectionID string
+		consumerID   string
+		conn         *websocket.Conn
+		lastSeenAt   time.Time
+	}
+	stale := make([]staleConn, 0)
+
+	connectionMu.Lock()
+	for connectionID, rec := range connectionStatus {
+		if rec.LastSeenAt.Before(cutoff) {
+			if val, ok := connIDToConn.Load(connectionID); ok {
+				stale = append(stale, staleConn{
+					connectionID: connectionID,
+					consumerID:   rec.ConsumerID,
+					conn:         val.(*websocket.Conn),
+					lastSeenAt:   rec.LastSeenAt,
+				})
+			}
+		}
+	}
+	connectionMu.Unlock()
+
+	for _, item := range stale {
+		slog.Warn("closing stale ws connection", "connection_id", item.connectionID, "consumer", item.consumerID, "last_seen_at", item.lastSeenAt)
+		item.conn.Close()
+		removeConnection(item.consumerID, item.conn)
+		removeConnectionStatus(item.conn)
 	}
 }
 
@@ -255,12 +328,14 @@ func LoadIdentitiesFromDB(ctx context.Context) {
 			Secret:       secret,
 			Type:         "agent",
 			AgentID:      agentID,
+			AgentType:    "unknown",
 			Name:         agentName,
 			RegisteredAt: registeredAt,
 			ExpiresAt:    expiresAt,
 		}
 		identityDB.Store(appID, identity)
 		agentIDToAppID.Store(agentID, appID)
+		agentNameToAppID.Store(agentName, appID)
 		count++
 	}
 	slog.Info("gateway identities loaded from db", "count", count)
@@ -393,6 +468,7 @@ func HandleAgentOutput(w http.ResponseWriter, r *http.Request, pool *pgxpool.Poo
 		"consumer_id":    agentID,
 		"kind":           "agent",
 		"agent_id":       agentID,
+		"agent_type":     appIdentityAgentType(""),
 		"ready_required": true,
 	})
 
@@ -407,6 +483,7 @@ func HandleAgentOutput(w http.ResponseWriter, r *http.Request, pool *pgxpool.Poo
 		conn.SetReadDeadline(time.Now().Add(60 * time.Second))
 		conn.SetPongHandler(func(string) error {
 			conn.SetReadDeadline(time.Now().Add(60 * time.Second))
+			markConnectionSeen(connectionID)
 			return nil
 		})
 
@@ -524,15 +601,17 @@ func RegisterClient(name string) (*AppIdentity, string, error) {
 }
 
 // RegisterAgent creates a new agent identity and returns app_id + secret + token
-func RegisterAgent(agentID, agentName string) (*AppIdentity, string, error) {
+func RegisterAgent(agentID, agentName, agentType string) (*AppIdentity, string, error) {
 	appID := "agent_" + randString(16)
 	secret := randString(32)
+	agentType = normalizeAgentType(agentType)
 
 	identity := &AppIdentity{
 		AppID:        appID,
 		Secret:       secret,
 		Type:         "agent",
 		AgentID:      agentID,
+		AgentType:    agentType,
 		Name:         agentName,
 		RegisteredAt: time.Now().UTC(),
 		ExpiresAt:    time.Now().UTC().Add(time.Duration(TokenTTL) * time.Second),
@@ -542,6 +621,9 @@ func RegisterAgent(agentID, agentName string) (*AppIdentity, string, error) {
 
 	// Record agent_id → app_id mapping for broadcast routing
 	agentIDToAppID.Store(agentID, appID)
+	if agentName != "" {
+		agentNameToAppID.Store(agentName, appID)
+	}
 
 	// Persist to DB so the mapping survives Gateway restarts
 	if gatewayPool != nil {
@@ -563,6 +645,27 @@ func RegisterAgent(agentID, agentName string) (*AppIdentity, string, error) {
 
 	token := generateTokenForAppID(appID, secret)
 	return identity, token, nil
+}
+
+func normalizeAgentType(agentType string) string {
+	agentType = strings.ToLower(strings.TrimSpace(agentType))
+	if agentType == "" || agentType == "agent" {
+		return "generic"
+	}
+	var b strings.Builder
+	for _, r := range agentType {
+		if (r >= 'a' && r <= 'z') || (r >= '0' && r <= '9') || r == '_' || r == '-' {
+			b.WriteRune(r)
+		}
+	}
+	out := b.String()
+	if out == "" {
+		return "generic"
+	}
+	if len(out) > 64 {
+		return out[:64]
+	}
+	return out
 }
 
 // VerifyAppIDToken verifies that a token is valid for the given app_id
@@ -705,6 +808,7 @@ func HandleClientWS(w http.ResponseWriter, r *http.Request, appID string) {
 		"app_id":         appID,
 		"kind":           kind,
 		"agent_id":       agentID,
+		"agent_type":     appIdentityAgentType(appID),
 		"ready_required": true,
 	})
 
@@ -720,6 +824,7 @@ func HandleClientWS(w http.ResponseWriter, r *http.Request, appID string) {
 		conn.SetReadDeadline(time.Now().Add(60 * time.Second))
 		conn.SetPongHandler(func(string) error {
 			conn.SetReadDeadline(time.Now().Add(60 * time.Second))
+			markConnectionSeen(connectionID)
 			return nil
 		})
 
@@ -797,10 +902,13 @@ func BroadcastToAll(message []byte) DeliveryResult {
 // GetAgentAppID retrieves the app_id for a given agent_id
 func GetAgentAppID(agentID string) string {
 	val, ok := agentIDToAppID.Load(agentID)
-	if !ok {
-		return ""
+	if ok {
+		return val.(string)
 	}
-	return val.(string)
+	if val, ok := agentNameToAppID.Load(agentID); ok {
+		return val.(string)
+	}
+	return ""
 }
 
 // BroadcastToApp sends a message to all WebSocket connections for a given app_id

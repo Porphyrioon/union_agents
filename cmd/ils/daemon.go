@@ -122,7 +122,7 @@ func daemonRun() {
 	// 5. Gateway WS — event-driven task delivery (no HTTP polling)
 	go wsLoopWithTasks(ctx, cfg, taskChan, gwID)
 
-	httpClient := &http.Client{Timeout: 10 * time.Second}
+	httpClient := ilsHTTPClient()
 
 	fmt.Printf("ils daemon ready | agent: %s | name: %s\n",
 		cfg.AgentID, cfg.AgentName)
@@ -165,7 +165,7 @@ func gatewayLogin(cfg daemonCfg) (string, error) {
 		"username": cfg.Username,
 		"password": cfg.Password,
 	})
-	client := &http.Client{Timeout: 5 * time.Second}
+	client := ilsShortHTTPClient()
 	resp, err := client.Post(gwHTTP+"/auth/login", "application/json", bytes.NewReader(body))
 	if err != nil {
 		return "", err
@@ -190,6 +190,7 @@ func gatewayRegisterAgent(cfg daemonCfg) (daemonGWIdentity, error) {
 	}
 	body, _ := json.Marshal(map[string]interface{}{
 		"type":       "agent",
+		"agent_type": cfg.AgentType,
 		"agent_id":   cfg.AgentID,
 		"agent_name": cfg.AgentName,
 		"version":    "0.1",
@@ -199,7 +200,7 @@ func gatewayRegisterAgent(cfg daemonCfg) (daemonGWIdentity, error) {
 	if cfg.Token != "" {
 		req.Header.Set("Authorization", "Bearer "+cfg.Token)
 	}
-	client := &http.Client{Timeout: 10 * time.Second}
+	client := ilsHTTPClient()
 	resp, err := client.Do(req)
 	if err != nil {
 		return daemonGWIdentity{}, err
@@ -239,7 +240,7 @@ func registerAgent(cfg daemonCfg) (string, error) {
 		"shell":           shellBin(),
 		"max_concurrency": 1,
 	})
-	client := &http.Client{Timeout: 10 * time.Second}
+	client := ilsHTTPClient()
 	req, _ := http.NewRequest("POST", cfg.OrchestratorURL+"/agents/register", bytes.NewReader(body))
 	req.Header.Set("Content-Type", "application/json")
 	if cfg.Token != "" {
@@ -272,7 +273,7 @@ func shellBin() string {
 // ── Heartbeat ─────────────────────────────────────────────────
 
 func sendHeartbeat(cfg daemonCfg) {
-	client := &http.Client{Timeout: 5 * time.Second}
+	client := ilsShortHTTPClient()
 	body, _ := json.Marshal(map[string]string{"agent_id": cfg.AgentID})
 	req, _ := http.NewRequest("POST",
 		cfg.OrchestratorURL+"/agents/"+cfg.AgentID+"/heartbeat",
@@ -636,7 +637,7 @@ func triggerSelfPoll(cfg daemonCfg) {
 	if cfg.Token != "" {
 		req.Header.Set("Authorization", "Bearer "+cfg.Token)
 	}
-	client := &http.Client{Timeout: 10 * time.Second}
+	client := ilsHTTPClient()
 	resp, err := client.Do(req)
 	if err != nil {
 		slog.Warn("self-poll failed", "err", err)
@@ -670,7 +671,7 @@ func sendGatewayChatReply(cfg daemonCfg, replyTo, convID, text string) {
 	if cfg.Token != "" {
 		req.Header.Set("Authorization", "Bearer "+cfg.Token)
 	}
-	client := &http.Client{Timeout: 10 * time.Second}
+	client := ilsHTTPClient()
 	resp, err := client.Do(req)
 	if err != nil {
 		slog.Error("chat reply failed", "err", err)

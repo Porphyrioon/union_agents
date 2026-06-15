@@ -26,6 +26,13 @@ func main() {
 
 	// ── Auth init ────────────────────────────────────────────────
 	gateway.InitAuth()
+	sweeperCtx, sweeperCancel := context.WithCancel(context.Background())
+	defer sweeperCancel()
+	gateway.StartConnectionSweeper(
+		sweeperCtx,
+		time.Duration(envInt("GATEWAY_CONNECTION_SWEEP_SECONDS", 30))*time.Second,
+		time.Duration(envInt("GATEWAY_CONNECTION_STALE_SECONDS", 180))*time.Second,
+	)
 
 	// ── Database (optional — gateway can work without) ──────────
 	var pool *pgxpool.Pool
@@ -114,6 +121,7 @@ func main() {
 	mux.HandleFunc("POST /register/agent", func(w http.ResponseWriter, r *http.Request) {
 		var req struct {
 			Type      string `json:"type"`
+			AgentType string `json:"agent_type"`
 			AgentID   string `json:"agent_id"`
 			AgentName string `json:"agent_name"`
 			Version   string `json:"version"`
@@ -123,7 +131,11 @@ func main() {
 			return
 		}
 
-		identity, token, err := gateway.RegisterAgent(req.AgentID, req.AgentName)
+		agentType := req.AgentType
+		if agentType == "" && req.Type != "agent" {
+			agentType = req.Type
+		}
+		identity, token, err := gateway.RegisterAgent(req.AgentID, req.AgentName, agentType)
 		if err != nil {
 			writeJSON(w, http.StatusInternalServerError, map[string]string{"error": err.Error()})
 			return
@@ -132,6 +144,7 @@ func main() {
 		writeJSON(w, http.StatusOK, map[string]interface{}{
 			"app_id":     identity.AppID,
 			"secret":     identity.Secret,
+			"agent_type": identity.AgentType,
 			"expires_at": identity.ExpiresAt.Format(time.RFC3339),
 			"token":      token,
 		})
@@ -454,6 +467,7 @@ func main() {
 		signal.Notify(sigCh, syscall.SIGINT, syscall.SIGTERM)
 		<-sigCh
 		slog.Info("Shutting down...")
+		sweeperCancel()
 		shutdownCtx, shutdownCancel := context.WithTimeout(context.Background(), 30*time.Second)
 		defer shutdownCancel()
 		srv.Shutdown(shutdownCtx)
@@ -495,6 +509,18 @@ func chatTargetKind(targetAgentID string) string {
 		return "ils_daemon"
 	}
 	return "ob"
+}
+
+func envInt(key string, fallback int) int {
+	raw := os.Getenv(key)
+	if raw == "" {
+		return fallback
+	}
+	n, err := strconv.Atoi(raw)
+	if err != nil || n <= 0 {
+		return fallback
+	}
+	return n
 }
 
 // corsMiddleware adds permissive CORS headers (replaces chi/cors).

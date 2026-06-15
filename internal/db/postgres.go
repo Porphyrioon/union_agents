@@ -132,6 +132,8 @@ $$ LANGUAGE plpgsql`,
 	`ALTER TABLE agents ADD CONSTRAINT agents_status_check CHECK (status = ANY (ARRAY[
 		'online','healthy','degraded','offline','unhealthy','dead','draining','***REMOVED***d'
 	]))`,
+	`ALTER TABLE agents DROP CONSTRAINT IF EXISTS agents_agent_type_check`,
+	`ALTER TABLE agents ADD CONSTRAINT agents_agent_type_check CHECK (agent_type ~ '^[a-z0-9_-]{1,64}$')`,
 
 	// Dead letter queue (v1.2 — P1-5)
 	`CREATE TABLE IF NOT EXISTS dead_letter (
