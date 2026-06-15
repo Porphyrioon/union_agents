@@ -22,7 +22,7 @@ set -euo pipefail
 # 配置区 — 按 agent 类型修改
 ###########################
 
-AGENT_NAME="${AGENT_NAME:-scc-jd-ecs}"
+AGENT_NAME="${AGENT_NAME:-He}"
 ORCHESTRATOR_URL="${ORCHESTRATOR_URL:-http://111.228.42.18:8000}"
 AGENT_PID_FILE="${AGENT_PID_FILE:-/var/run/unionagents-agent.pid}"
 AGENT_START_CMD="${AGENT_START_CMD:-}"

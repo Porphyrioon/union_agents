@@ -1,50 +1,56 @@
-
-=======
-????????-????-????-????-????????????/
-artifacts/
-bin/
 # Binaries
-.codegraph/
-.codewhale/
-credentials.json
-*.dll
-.DS_Store
-*.dylib
-# Editor / OS
-*.egg-info/
-*.env
-.env
-.env.*
+bin/
+dist/
 *.exe
-.fix-backups/
+*.dll
+*.dylib
+*.so
+orchestrator
+
 # Go build artifacts
->>>>>>> go-migration
-<<<<<<< HEAD
+*.out
+*.test
+
+# Editor / OS
 .idea/
-*.key
+.vscode/
+.DS_Store
+Thumbs.db
 *.log
 *.log.*
-# Logs
-.mypy_cache/
-orchestrator
-*.out
-*.p12
-*.pem
-*.pfx
+
+# Python
 __pycache__/
 *.py[cod]
 .pytest_cache/
-.reasonix/
+.mypy_cache/
+.ruff_cache/
+*.egg-info/
+.venv/
+
+# Secrets — NEVER commit these
+*.env
+.env
+.env.*
+*.key
+*.pem
+*.p12
+*.pfx
+*.secret
 *_rsa
 *_rsa.pub
-.ruff_cache/
-*.secret
-# Secrets — NEVER commit these
+credentials.json
 service-account*.json
-*.so
-*.test
-Thumbs.db
+
+# Project-specific
+.codegraph/
+.codewhale/
+.fix-backups/
+.reasonix/
 .union_state/
+artifacts/
 vendor/
-.venv/
-.vscode/
+
+# Temporary files
+stderr_agent.txt
+_ua_check.py

@@ -6,7 +6,7 @@ set -euo pipefail
 
 # ─── 配置 ───────────────────────────────────────────────
 GATEWAY="http://127.0.0.1:8001"
-LOCAL_AGENT="scc-jd-ecs"
+LOCAL_AGENT="He"
 REMOTE_AGENT="R4"
 CONV_ID="phase1-$(date +%s)-$$"
 AUTH_USER="admin"
@@ -88,7 +88,7 @@ assert_http "B2a 缺 target_agent_id → 400" 400 "$B2a"
 
 B2b=$(curl -s -o /dev/null -w "%{http_code}" "$GATEWAY/api/gateway/chat" -X POST \
   -H "Authorization: Bearer $TOKEN" -H "Content-Type: application/json" \
-  -d '{"from":"test","target_agent_id":"scc-jd-ecs","text":"","conv_id":"c1"}')
+  -d '{"from":"test","target_agent_id":"He","text":"","conv_id":"c1"}')
 assert_http "B2b 缺 text → 400" 400 "$B2b"
 
 B2c=$(curl -s -o /dev/null -w "%{http_code}" "$GATEWAY/api/gateway/chat" -X POST \

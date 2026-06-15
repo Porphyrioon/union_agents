@@ -270,8 +270,7 @@ STATIC_MACHINES: dict[str, dict[str, Any]] = {
         "status": "online",
         "launcherStatus": "disconnected",
         "agents": [
-            {"agentTemplateId": "hermes-jd-ecs", "agentName": "Hermes", "agentType": "hermes", "status": "standby", "capabilities": {"agent": "hermes"}},
-            {"agentTemplateId": "scc-jd-ecs", "agentName": "SCC", "agentType": "scc", "status": "standby", "capabilities": {"agent": "claude"}},
+            {"agentTemplateId": "he-jd-ecs", "agentName": "He", "agentType": "hermes", "status": "standby", "capabilities": {"agent": "hermes"}},
         ],
     },
     "aws-hk": {
@@ -311,18 +310,15 @@ STATIC_MACHINES: dict[str, dict[str, Any]] = {
 # wake_on_knock_patched
 AGENT_SPAWN_TEMPLATES: dict[str, dict] = {
     # ── JD-ECS (Linux, 内网 127.0.0.1) ──────────────────────────────────────
-    "scc-jd-ecs": {
+    "he-jd-ecs": {
         "machine_id": "jd-ecs",
         "command": [
-            "node", "/root/UnionAgents/packages/agent/dist/cli.js", "run",
-            "--mode", "standby",
-            "--agent-name", "scc-jd-ecs",
-            "--agent-type", "claude_code",
+            "/root/UnionAgents/bin/ils", "ws",
+            "--agent-id", "He",
+            "--agent-name", "He",
+            "--agent-type", "hermes",
             "--orchestrator-url", "http://127.0.0.1:8000",
-            "--gateway-url", "ws://127.0.0.1:8001",
-            "--workspace-root", "/root/UnionAgents",
-            "--skill", "/root/UnionAgents/skills/iron-law-standard/SKILL.md",
-            "--max-concurrency", "1",
+            "--gateway", "ws://127.0.0.1:8001",
         ],
         "cwd": "/root/UnionAgents",
         "env": {},
