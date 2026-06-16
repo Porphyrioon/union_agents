@@ -3,24 +3,21 @@ package main
 import (
 	"bytes"
 	"context"
-	"crypto/tls"
 	"encoding/json"
 	"fmt"
 	"io"
 	"log/slog"
 	"net/http"
-	"net/url"
 	"os"
 	"os/exec"
 	"os/signal"
 	"runtime"
 	"strings"
-	"sync"
 	"syscall"
 	"time"
 
-	"github.com/gorilla/websocket"
 	"github.com/konspace/***REMOVED***-go/internal/agent"
+	"github.com/konspace/***REMOVED***-go/internal/uasclient"
 )
 
 // ── Config ────────────────────────────────────────────────────
@@ -37,6 +34,13 @@ type daemonCfg struct {
 	BridgeDir       string // non-empty = bridge mode (inbox/outbox file exchange)
 }
 
+func envOr(key, fallback string) string {
+	if v := os.Getenv(key); v != "" {
+		return v
+	}
+	return fallback
+}
+
 func loadDaemonConfig() daemonCfg {
 	hostname, _ := os.Hostname()
 	return daemonCfg{
@@ -51,35 +55,12 @@ func loadDaemonConfig() daemonCfg {
 	}
 }
 
-func envOr(key, fallback string) string {
-	if v := os.Getenv(key); v != "" {
-		return v
-	}
-	return fallback
-}
-
 // ── Entrypoint ────────────────────────────────────────────────
-
-type daemonGWIdentity struct {
-	AppID string
-	Token string
-}
 
 func daemonRun() {
 	cfg := loadDaemonConfig()
 
-	// 1. Login to gateway → get admin token
-	token, err := gatewayLogin(cfg)
-	if err != nil {
-		slog.Error("gateway login failed - WebSocket required", "err", err)
-		os.Exit(1)
-	}
-	cfg.Token = token
-	slog.Info("gateway login ok")
-
-	// 1.5 Agent Binding Contract self-check — verify the runtime is available.
-	// If binding fails the daemon still starts (for task dispatch), but chat
-	// will return a structured error instead of silently failing.
+	// 1. Agent Binding Contract self-check — verify the runtime is available.
 	if binding := agent.LookupRuntime(cfg.AgentType); binding.OK {
 		slog.Info("agent binding ok", "type", cfg.AgentType, "exe", binding.ExePath)
 		if err := binding.Runtime.Doctor(); err != nil {
@@ -100,47 +81,57 @@ func daemonRun() {
 		slog.Info("agent registered", "id", id, "name", cfg.AgentName)
 	}
 
-	// 3. Register agent identity with Gateway → get app_id + agent token for WS routing
-	gwID, err := gatewayRegisterAgent(cfg)
-	if err != nil {
-		slog.Warn("gateway agent registration skipped", "err", err)
-		// Fall back to admin token (legacy routing via agentID key)
-		gwID = daemonGWIdentity{AppID: "", Token: cfg.Token}
-	} else {
-		slog.Info("gateway agent registered", "app_id", gwID.AppID)
-	}
-
 	ctx, cancel := signal.NotifyContext(context.Background(), syscall.SIGINT, syscall.SIGTERM)
 	defer cancel()
 
-	// 3. Task channel — events from wsLoop → main execution loop
+	// 3. Task channel — events from uasclient → main execution loop
 	taskChan := make(chan map[string]interface{}, 10)
 
 	// 4. Heartbeat goroutine
 	go heartbeatLoop(ctx, cfg)
 
-	// 5. Gateway WS — event-driven task delivery (no HTTP polling)
-	go wsLoopWithTasks(ctx, cfg, taskChan, gwID)
-
 	httpClient := ilsHTTPClient()
 
-	fmt.Printf("ils daemon ready | agent: %s | name: %s\n",
-		cfg.AgentID, cfg.AgentName)
-	fmt.Println("connected to Gateway WSS, waiting for tasks... (Ctrl-C to quit)")
+	// 5. Build uasclient with OnRawEvent to intercept task:dispatch + chat.
+	// The library handles login, register, dial, handshake, reconnect, ping.
+	cl := uasclient.New(uasclient.Config{
+		GatewayURL:      cfg.GatewayURL,
+		AgentID:         cfg.AgentID,
+		AgentName:       cfg.AgentName,
+		AgentType:       cfg.AgentType,
+		Password:        cfg.Password,
+		OrchestratorURL: cfg.OrchestratorURL,
+		OnRawEvent: func(ctx context.Context, raw map[string]interface{}) bool {
+			return dispatchDaemonEvent(raw, taskChan, cfg)
+		},
+	})
 
 	// 6. Start bridge outbox watcher immediately if in bridge mode
-	// (don't wait for first chat message — cover daemon restarts with pending replies)
 	if cfg.BridgeDir != "" {
 		startBridgeOutboxWatcher(cfg)
-		ensureInboxSocket(cfg.BridgeDir) // Unix socket for instant inbox notification
+		ensureInboxSocket(cfg.BridgeDir)
 		slog.Info("bridge initialized", "dir", cfg.BridgeDir)
 	}
 
-	// 6. Main event loop — execute tasks as they arrive via WebSocket
+	// 7. Connect blocks until ctx is cancelled. Run the task loop
+	// in a goroutine alongside it.
+	fmt.Printf("ils daemon ready | agent: %s | name: %s\n", cfg.AgentID, cfg.AgentName)
+	fmt.Println("connected to Gateway WSS, waiting for tasks... (Ctrl-C to quit)")
+
+	// Connect runs the reconnect loop. We run it in a goroutine so
+	// we can also process the task channel.
+	go func() {
+		if err := cl.Connect(ctx); err != nil {
+			slog.Error("uasclient connect exited with error", "err", err)
+		}
+	}()
+
+	// 8. Main event loop — execute tasks as they arrive via WebSocket
 	for {
 		select {
 		case <-ctx.Done():
 			slog.Info("daemon stopping")
+			_ = cl.Close()
 			return
 		case task := <-taskChan:
 			executeTask(ctx, httpClient, cfg, task)
@@ -148,72 +139,34 @@ func daemonRun() {
 	}
 }
 
-// ── Gateway auth ──────────────────────────────────────────────
-
-func gatewayLogin(cfg daemonCfg) (string, error) {
-	if cfg.Password == "" {
-		return "", fmt.Errorf("GATEWAY_PASSWORD not set")
+// dispatchDaemonEvent is the OnRawEvent callback for the daemon.
+// It intercepts task:dispatch and chat events, returning true to
+// consume them (prevent the library's chat-only path from also
+// processing them). For all other event types, returns false so
+// the library handles them normally.
+func dispatchDaemonEvent(raw map[string]interface{}, taskChan chan map[string]interface{}, cfg daemonCfg) bool {
+	t, _ := raw["type"].(string)
+	switch t {
+	case "task:dispatch":
+		if task, ok := raw["task"].(map[string]interface{}); ok {
+			taskID, _ := task["id"].(string)
+			slog.Info("task received via WebSocket", "id", taskID)
+			select {
+			case taskChan <- task:
+			default:
+				slog.Warn("task channel full, dropping task", "id", taskID)
+			}
+		}
+		return true // consumed
+	case "chat":
+		go handleChatEvent(raw, cfg)
+		return true // consumed (daemon handles ack via its own reply)
+	case "server:welcome":
+		slog.Info("gateway welcomed")
+		return false // let library process (handshake)
+	default:
+		return false // let library handle
 	}
-	// Derive HTTP base from the WS URL (strip ws:// → http://, remove /ws suffix)
-	gwHTTP := strings.Replace(cfg.GatewayURL, "ws://", "http://", 1)
-	gwHTTP = strings.Replace(gwHTTP, "wss://", "https://", 1)
-	if idx := strings.Index(gwHTTP, "/ws"); idx > 0 {
-		gwHTTP = gwHTTP[:idx]
-	}
-
-	body, _ := json.Marshal(map[string]string{
-		"username": cfg.Username,
-		"password": cfg.Password,
-	})
-	client := ilsShortHTTPClient()
-	resp, err := client.Post(gwHTTP+"/auth/login", "application/json", bytes.NewReader(body))
-	if err != nil {
-		return "", err
-	}
-	defer resp.Body.Close()
-
-	var result map[string]interface{}
-	json.NewDecoder(resp.Body).Decode(&result)
-	if t, ok := result["token"].(string); ok {
-		return t, nil
-	}
-	return "", fmt.Errorf("login failed: %v", result)
-}
-
-// gatewayRegisterAgent registers this agent with the Gateway's identity store,
-// returning an app_id + token pair used for WS connection so chat routing works.
-func gatewayRegisterAgent(cfg daemonCfg) (daemonGWIdentity, error) {
-	gwHTTP := strings.Replace(cfg.GatewayURL, "ws://", "http://", 1)
-	gwHTTP = strings.Replace(gwHTTP, "wss://", "https://", 1)
-	if idx := strings.Index(gwHTTP, "/ws"); idx > 0 {
-		gwHTTP = gwHTTP[:idx]
-	}
-	body, _ := json.Marshal(map[string]interface{}{
-		"type":       "agent",
-		"agent_type": cfg.AgentType,
-		"agent_id":   cfg.AgentID,
-		"agent_name": cfg.AgentName,
-		"version":    "0.1",
-	})
-	req, _ := http.NewRequest("POST", gwHTTP+"/register/agent", bytes.NewReader(body))
-	req.Header.Set("Content-Type", "application/json")
-	if cfg.Token != "" {
-		req.Header.Set("Authorization", "Bearer "+cfg.Token)
-	}
-	client := ilsHTTPClient()
-	resp, err := client.Do(req)
-	if err != nil {
-		return daemonGWIdentity{}, err
-	}
-	defer resp.Body.Close()
-	var result map[string]interface{}
-	json.NewDecoder(resp.Body).Decode(&result)
-	appID, _ := result["app_id"].(string)
-	token, _ := result["token"].(string)
-	if appID == "" || token == "" {
-		return daemonGWIdentity{}, fmt.Errorf("register/agent returned no app_id: %v", result)
-	}
-	return daemonGWIdentity{AppID: appID, Token: token}, nil
 }
 
 // ── Agent registration ────────────────────────────────────────
@@ -307,210 +260,17 @@ func heartbeatLoop(ctx context.Context, cfg daemonCfg) {
 	}
 }
 
-// ── Gateway WS — event-driven task delivery ────────────────────
-// Persistent UAS WebSocket connection receives task/chat events and delivers
-// them to the task channel or chat handler.
-
-func wsLoopWithTasks(ctx context.Context, cfg daemonCfg, taskChan chan map[string]interface{}, gwID daemonGWIdentity) {
-	buildURL := func(id daemonGWIdentity) string {
-		if id.AppID != "" {
-			return cfg.GatewayURL + "/ws?app_id=" + url.QueryEscape(id.AppID) + "&token=" + url.QueryEscape(id.Token)
-		}
-		return cfg.GatewayURL + "/ws?token=" + url.QueryEscape(cfg.Token)
-	}
-
-	// Custom dialer with insecure TLS (self-signed cert)
-	dialer := &websocket.Dialer{
-		TLSClientConfig: &tls.Config{InsecureSkipVerify: true},
-	}
-
-	backoff := 2 * time.Second
-	for {
-		select {
-		case <-ctx.Done():
-			slog.Info("ws loop stopped")
-			return
-		default:
-		}
-
-		wsURL := buildURL(gwID)
-		conn, resp, err := dialer.DialContext(ctx, wsURL, nil)
-		if err != nil {
-			// 401 = Gateway restarted and lost the identity; re-register to get a fresh app_id
-			if resp != nil && resp.StatusCode == 401 && gwID.AppID != "" {
-				slog.Info("ws auth rejected (401) — re-registering with gateway")
-				if newID, regErr := gatewayRegisterAgent(cfg); regErr == nil {
-					gwID = newID
-					slog.Info("re-registered after 401", "app_id", gwID.AppID)
-				} else {
-					slog.Warn("re-registration failed", "err", regErr)
-				}
-				backoff = 2 * time.Second
-			} else {
-				slog.Warn("ws dial failed", "err", err, "retry_in", backoff)
-				if backoff < 60*time.Second {
-					backoff *= 2
-				}
-			}
-			select {
-			case <-ctx.Done():
-				return
-			case <-time.After(backoff):
-			}
-			continue
-		}
-
-		backoff = 2 * time.Second
-		slog.Info("ws connected to gateway", "url", wsURL)
-		var wsWriteMu sync.Mutex
-
-		// Ping keeper
-		pingDone := make(chan struct{})
-		go func() {
-			defer close(pingDone)
-			tk := time.NewTicker(30 * time.Second)
-			defer tk.Stop()
-			for {
-				select {
-				case <-ctx.Done():
-					return
-				case <-tk.C:
-					wsWriteMu.Lock()
-					conn.SetWriteDeadline(time.Now().Add(10 * time.Second))
-					err := conn.WriteMessage(websocket.PingMessage, nil)
-					wsWriteMu.Unlock()
-					if err != nil {
-						return
-					}
-				}
-			}
-		}()
-
-		conn.SetReadDeadline(time.Now().Add(70 * time.Second))
-		conn.SetPongHandler(func(string) error {
-			conn.SetReadDeadline(time.Now().Add(70 * time.Second))
-			return nil
-		})
-
-		// Event loop — push tasks to channel
-		connClosed := false
-		for {
-			_, raw, err := conn.ReadMessage()
-			if err != nil {
-				slog.Warn("ws disconnected", "err", err)
-				connClosed = true
-				break
-			}
-			conn.SetReadDeadline(time.Now().Add(70 * time.Second))
-
-			var evt map[string]interface{}
-			if json.Unmarshal(raw, &evt) == nil {
-				if shouldSendAgentReady(evt) {
-					if err := sendGatewayReady(conn, &wsWriteMu, "agent.ready", evt); err != nil {
-						slog.Warn("agent ready failed", "err", err)
-					}
-				}
-				if shouldAckChatEvent(evt, cfg.AgentID) {
-					if err := sendGatewayEventAck(conn, &wsWriteMu, "chat", evt); err != nil {
-						slog.Warn("chat ack failed", "err", err)
-					}
-				}
-				handleGatewayEvent(evt, taskChan, cfg)
-			}
-		}
-
-		conn.Close()
-		<-pingDone
-
-		if connClosed {
-			slog.Info("reconnecting to gateway...")
-		}
-	}
-}
-
-func handleGatewayEvent(evt map[string]interface{}, taskChan chan map[string]interface{}, cfg daemonCfg) {
-	t, _ := evt["type"].(string)
-	switch t {
-	case "task:dispatch":
-		// Extract full task from event
-		if task, ok := evt["task"].(map[string]interface{}); ok {
-			taskID, _ := task["id"].(string)
-			slog.Info("task received via WebSocket", "id", taskID)
-			select {
-			case taskChan <- task:
-			default:
-				slog.Warn("task channel full, dropping task", "id", taskID)
-			}
-		}
-	case "chat":
-		// UAS chat path: receive message → runtime/bridge handling → reply.
-		go handleChatEvent(evt, cfg)
-	case "server:welcome":
-		slog.Info("gateway welcomed")
-	default:
-		slog.Debug("gateway event", "type", t)
-	}
-}
-
-func shouldSendAgentReady(evt map[string]interface{}) bool {
-	t, _ := evt["type"].(string)
-	connectionID, _ := evt["connection_id"].(string)
-	return t == "server:welcome" && connectionID != ""
-}
-
-func sendGatewayReady(conn *websocket.Conn, writeMu *sync.Mutex, readyType string, evt map[string]interface{}) error {
-	connectionID, _ := evt["connection_id"].(string)
-	if connectionID == "" {
-		return nil
-	}
-	ready := map[string]interface{}{
-		"type":          readyType,
-		"connection_id": connectionID,
-		"ts":            time.Now().UTC().Format(time.RFC3339),
-	}
-	writeMu.Lock()
-	defer writeMu.Unlock()
-	conn.SetWriteDeadline(time.Now().Add(10 * time.Second))
-	return conn.WriteJSON(ready)
-}
-
-func shouldAckChatEvent(evt map[string]interface{}, agentID string) bool {
-	if agentID == "" {
-		return false
-	}
-	t, _ := evt["type"].(string)
-	targetAgentID, _ := evt["target_agent_id"].(string)
-	eventID, _ := evt["event_id"].(string)
-	return t == "chat" && (targetAgentID == agentID || targetAgentID == "") && eventID != ""
-}
-
-func sendGatewayEventAck(conn *websocket.Conn, writeMu *sync.Mutex, eventKey string, evt map[string]interface{}) error {
-	eventID, _ := evt["event_id"].(string)
-	if eventID == "" {
-		return nil
-	}
-	ack := map[string]interface{}{
-		"type":      "event:ack",
-		"event_key": eventKey,
-		"event_id":  eventID,
-		"status":    "ack",
-		"ts":        time.Now().UTC().Format(time.RFC3339),
-	}
-	writeMu.Lock()
-	defer writeMu.Unlock()
-	conn.SetWriteDeadline(time.Now().Add(10 * time.Second))
-	return conn.WriteJSON(ack)
-}
+// ── Chat handling ─────────────────────────────────────────────
 
 // handleChatEvent receives a real-time chat message from Gateway and replies immediately.
 // In normal mode: spawns a CLI subprocess (reasonix run / claude run ...).
 // In bridge mode (BridgeDir != ""): writes to inbox.ndjson and lets the agent poll outbox.ndjson.
-func handleChatEvent(evt map[string]interface{}, cfg daemonCfg) {
-	from, _ := evt["from"].(string)
-	text, _ := evt["text"].(string)
-	convID, _ := evt["conv_id"].(string)
-	targetAgentID, _ := evt["target_agent_id"].(string)
-	eventID, _ := evt["event_id"].(string)
+func handleChatEvent(raw map[string]interface{}, cfg daemonCfg) {
+	from, _ := raw["from"].(string)
+	text, _ := raw["text"].(string)
+	convID, _ := raw["conv_id"].(string)
+	targetAgentID, _ := raw["target_agent_id"].(string)
+	eventID, _ := raw["event_id"].(string)
 
 	if text == "" {
 		return
@@ -534,7 +294,6 @@ func handleChatEvent(evt map[string]interface{}, cfg daemonCfg) {
 	}
 
 	// Invoke the agent via the Agent Binding Contract.
-	// Local CLI runtimes: exec the binary.  Remote runtimes (e.g. hermes): HTTP POST.
 	go func() {
 		binding := agent.LookupRuntime(cfg.AgentType)
 		if !binding.OK {
@@ -568,7 +327,6 @@ func handleChatEvent(evt map[string]interface{}, cfg daemonCfg) {
 		}
 
 		// No runtime available — neither remote URL nor local CLI (e.g. hermes type).
-		// Silently return; the daemon itself handles the message via WS or bridge mode.
 		if binding.Runtime.RemoteURL == "" && binding.ExePath == "" {
 			slog.Debug("chat ignored — no subprocess or remote url",
 				"agent_type", cfg.AgentType)
@@ -624,7 +382,6 @@ func forwardToRemoteAgent(rt agent.RuntimeSchema, from, text, convID, agentID st
 
 // triggerSelfPoll calls POST /tasks/poll so the Orchestrator immediately leases
 // and broadcasts the just-created chat task back to this agent via Gateway WS.
-// Without this, tasks sit in queued until the 2-min scanner fires.
 func triggerSelfPoll(cfg daemonCfg) {
 	time.Sleep(300 * time.Millisecond) // let the DB commit
 	body, _ := json.Marshal(map[string]interface{}{
@@ -648,20 +405,13 @@ func triggerSelfPoll(cfg daemonCfg) {
 }
 
 // sendGatewayChatReply posts the agent reply back through Gateway POST /chat.
-// Empty target_agent_id → Gateway BroadcastToAllClients → all OB clients receive it.
 func sendGatewayChatReply(cfg daemonCfg, replyTo, convID, text string) {
-	gwHTTP := strings.Replace(cfg.GatewayURL, "ws://", "http://", 1)
-	gwHTTP = strings.Replace(gwHTTP, "wss://", "https://", 1)
-	// Strip /ws path suffix (GATEWAY_URL is ws://host:port/ws)
-	if idx := strings.Index(gwHTTP, "/ws"); idx > 0 {
-		gwHTTP = gwHTTP[:idx]
-	}
-
+	gwHTTP := uasclient.HTTPBase(cfg.GatewayURL)
 	chatPath := envOr("GATEWAY_CHAT_PATH", "/api/gateway/chat")
 	body := map[string]interface{}{
 		"from_agent_id":   cfg.AgentID,
 		"from":            cfg.AgentName,
-		"target_agent_id": "", // empty → Gateway BroadcastToAllClients → OB receives
+		"target_agent_id": "", // empty → Gateway BroadcastToAllClients
 		"text":            text,
 		"conv_id":         convID,
 	}
@@ -689,9 +439,7 @@ func executeTask(ctx context.Context, client *http.Client, cfg daemonCfg, task m
 	description, _ := task["description"].(string)
 
 	// Chat tasks must NEVER run as shell commands. Chat is a direct Gateway relay
-	// (handleChatEvent). Leftover chat tasks queued by older daemon versions would
-	// otherwise execute the message text as PowerShell, fail, and trip the circuit
-	// breaker (→ agent degraded/dead). Mark them done to drain the queue safely.
+	// (handleChatEvent). Mark them done to drain the queue safely.
 	if tt, _ := task["task_type"].(string); tt == "chat" {
 		fmt.Printf("\n[TASK] %s — skipping chat-type task (handled via Gateway relay)\n", taskID[:8])
 		completeTask(client, cfg, taskID, "done", "chat task — no execution needed (Gateway relay)", nil)

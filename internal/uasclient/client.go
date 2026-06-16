@@ -362,6 +362,12 @@ func (c *Client) readLoop(ctx context.Context, conn *websocket.Conn) error {
 			// code does the same).
 			continue
 		}
+		// OnRawEvent hook: let callers (daemon) intercept any
+		// event type before the chat-only filter. Return true
+		// to consume the frame (no ack/dedupe/OnEvent).
+		if c.cfg.OnRawEvent != nil && c.cfg.OnRawEvent(ctx, evt.Raw) {
+			continue
+		}
 		if evt.Type != "chat" {
 			// We only care about chat. Other event types
 			// (e.g. server:welcome replay) are ignored.
