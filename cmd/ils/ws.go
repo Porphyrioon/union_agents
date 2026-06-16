@@ -17,24 +17,24 @@ import (
 // cmdWS implements `ils ws` on top of internal/uasclient. Behavior
 // preserved from the legacy file:
 //
-//	- Register as an agent, connect to the Gateway, complete the
-//	  ready handshake.
-//	- Receive chat events addressed to this agent; print each as a
-//	  NDJSON line on stdout.
-//	- Auto-ack every accepted event.
-//	- Read NDJSON reply lines from stdin, POST each as a chat
-//	  reply to the Gateway, preserving the original conv_id.
+//   - Register as an agent, connect to the Gateway, complete the
+//     ready handshake.
+//   - Receive chat events addressed to this agent; print each as a
+//     NDJSON line on stdout.
+//   - Auto-ack every accepted event.
+//   - Read NDJSON reply lines from stdin, POST each as a chat
+//     reply to the Gateway, preserving the original conv_id.
 //
 // What changed (and why this is now considered "production-ready"
 // per the hardening spec):
 //
-//	- The reconnect loop, the dedupe of replayed events, the
-//	  last_event_id cursor, and the auth + register handshake
-//	  all live in uasclient and are reused across all three
-//	  client commands. The CLI here is a thin adapter.
-//	- Stop conditions: SIGINT/SIGTERM. Pressing Ctrl-C in a
-//	  terminal cancels the context, the connect loop drains
-//	  pending work, and the process exits cleanly.
+//   - The reconnect loop, the dedupe of replayed events, the
+//     last_event_id cursor, and the auth + register handshake
+//     all live in uasclient and are reused across all three
+//     client commands. The CLI here is a thin adapter.
+//   - Stop conditions: SIGINT/SIGTERM. Pressing Ctrl-C in a
+//     terminal cancels the context, the connect loop drains
+//     pending work, and the process exits cleanly.
 func cmdWS(args []string) {
 	fs := flag.NewFlagSet("ws", flag.ExitOnError)
 	gatewayURL := fs.String("gateway", envOr("GATEWAY_URL", "ws://111.228.42.18:8001"), "Gateway WS URL")

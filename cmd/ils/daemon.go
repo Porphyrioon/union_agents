@@ -267,6 +267,7 @@ func heartbeatLoop(ctx context.Context, cfg daemonCfg) {
 // In bridge mode (BridgeDir != ""): writes to inbox.ndjson and lets the agent poll outbox.ndjson.
 func handleChatEvent(raw map[string]interface{}, cfg daemonCfg) {
 	from, _ := raw["from"].(string)
+	fromAgentID, _ := raw["from_agent_id"].(string)
 	text, _ := raw["text"].(string)
 	convID, _ := raw["conv_id"].(string)
 	targetAgentID, _ := raw["target_agent_id"].(string)
@@ -280,7 +281,7 @@ func handleChatEvent(raw map[string]interface{}, cfg daemonCfg) {
 		return
 	}
 
-	fmt.Printf("\n[chat] %s → me\n  text: %s\n", from, text)
+	fmt.Printf("\n[chat] %s → me\n  text: %s\n  from_agent_id: %s\n  conv_id: %s\n", from, text, fromAgentID, convID)
 
 	// ── Bridge mode: write to inbox, let agent process via file exchange ──
 	if cfg.BridgeDir != "" {
@@ -297,9 +298,18 @@ func handleChatEvent(raw map[string]interface{}, cfg daemonCfg) {
 	go func() {
 		binding := agent.LookupRuntime(cfg.AgentType)
 		if !binding.OK {
-			reply := fmt.Sprintf("❌ Agent binding failed: %s\n\nPlease check AGENT_TYPE=%q is one of the supported runtimes and the CLI is installed.",
-				binding.Err, cfg.AgentType)
-			sendGatewayChatReply(cfg, from, convID, reply)
+			// Echo fallback: always reply so the requester gets a response
+			// instead of silence. This is the key to bidirectional WS testing.
+			echoReply := fmt.Sprintf("[echo] %s received your message\n  text: %s\n  agent_type: %s\n  note: runtime not configured (%s)",
+				cfg.AgentName, text, cfg.AgentType, binding.Err)
+			if len(echoReply) > 4000 {
+				echoReply = echoReply[:4000] + "\n...(truncated)"
+			}
+			if fromAgentID != "" {
+				sendGatewayChatReply(cfg, from, convID, echoReply, fromAgentID)
+			} else {
+				sendGatewayChatReply(cfg, from, convID, echoReply)
+			}
 			return
 		}
 
@@ -326,10 +336,21 @@ func handleChatEvent(raw map[string]interface{}, cfg daemonCfg) {
 			return
 		}
 
-		// No runtime available — neither remote URL nor local CLI (e.g. hermes type).
+		// No runtime available — neither remote URL nor local CLI.
+		// Send an echo fallback so the requester always gets a reply
+		// (critical for ils chat request and bidirectional WS tests).
 		if binding.Runtime.RemoteURL == "" && binding.ExePath == "" {
-			slog.Debug("chat ignored — no subprocess or remote url",
-				"agent_type", cfg.AgentType)
+			echoReply := fmt.Sprintf("[echo] %s received your message (agent_type=%s, no runtime configured)\n  text: %s",
+				cfg.AgentName, cfg.AgentType, text)
+			if len(echoReply) > 4000 {
+				echoReply = echoReply[:4000] + "\n...(truncated)"
+			}
+			// Route reply back to the sender agent if known, else broadcast
+			if fromAgentID != "" {
+				sendGatewayChatReply(cfg, from, convID, echoReply, fromAgentID)
+			} else {
+				sendGatewayChatReply(cfg, from, convID, echoReply)
+			}
 			return
 		}
 
@@ -405,13 +426,20 @@ func triggerSelfPoll(cfg daemonCfg) {
 }
 
 // sendGatewayChatReply posts the agent reply back through Gateway POST /chat.
-func sendGatewayChatReply(cfg daemonCfg, replyTo, convID, text string) {
+// replyTo is the sender's display name. The reply is broadcast to all
+// connected clients (OB/Cockpit + CLI request callers) when targetAgentID
+// is empty, or routed to a specific agent when set.
+func sendGatewayChatReply(cfg daemonCfg, replyTo, convID, text string, targetAgentID ...string) {
 	gwHTTP := uasclient.HTTPBase(cfg.GatewayURL)
 	chatPath := envOr("GATEWAY_CHAT_PATH", "/api/gateway/chat")
+	tgt := ""
+	if len(targetAgentID) > 0 {
+		tgt = targetAgentID[0]
+	}
 	body := map[string]interface{}{
 		"from_agent_id":   cfg.AgentID,
 		"from":            cfg.AgentName,
-		"target_agent_id": "", // empty → Gateway BroadcastToAllClients
+		"target_agent_id": tgt, // empty → Gateway BroadcastToAllClients
 		"text":            text,
 		"conv_id":         convID,
 	}
