@@ -17,19 +17,22 @@ import (
 
 // bridgeInboxMsg is written by daemon to inbox.ndjson for each incoming chat.
 type bridgeInboxMsg struct {
-	EventID string `json:"event_id"`
-	From    string `json:"from"`
-	ConvID  string `json:"conv_id"`
+	EventID     string `json:"event_id"`
+	From        string `json:"from"`
+	FromAgentID string `json:"from_agent_id,omitempty"`
+	ConvID      string `json:"conv_id"`
 	Text    string `json:"text"`
 	Ts      string `json:"ts"`
 }
 
 // bridgeOutboxMsg is written by agent to outbox.ndjson as a reply.
 // Daemon reads new lines and sends via sendGatewayChatReply.
+// TargetAgentID must be set — empty target replies are dropped (Feishu bot model).
 type bridgeOutboxMsg struct {
-	EventID string `json:"event_id"`
-	Reply   string `json:"reply"`
-	ConvID  string `json:"conv_id"`
+	EventID       string `json:"event_id"`
+	Reply         string `json:"reply"`
+	ConvID        string `json:"conv_id"`
+	TargetAgentID string `json:"target_agent_id,omitempty"`
 	Ts      string `json:"ts"`
 }
 
@@ -37,15 +40,16 @@ type bridgeOutboxMsg struct {
 
 var inboxMu sync.Mutex
 
-func writeBridgeInbox(dir, eventID, from, convID, text string) error {
+func writeBridgeInbox(dir, eventID, from, fromAgentID, convID, text string) error {
 	if err := os.MkdirAll(dir, 0755); err != nil {
 		return fmt.Errorf("mkdir bridge dir: %w", err)
 	}
 	path := filepath.Join(dir, "inbox.ndjson")
 	msg := bridgeInboxMsg{
-		EventID: eventID,
-		From:    from,
-		ConvID:  convID,
+		EventID:     eventID,
+		From:        from,
+		FromAgentID: fromAgentID,
+		ConvID:      convID,
 		Text:    text,
 		Ts:      time.Now().UTC().Format(time.RFC3339),
 	}
@@ -422,10 +426,11 @@ func (s *outboxState) pollOnce(cfg daemonCfg) {
 		slog.Info("bridge outbox reply",
 			"event_id", msg.EventID[:min(len(msg.EventID), 12)],
 			"conv_id", msg.ConvID[:min(len(msg.ConvID), 12)],
+			"target_agent_id", msg.TargetAgentID,
 			"reply_len", len(reply))
 
-		// Default target is empty (broadcast to OB)
-		sendGatewayChatReply(cfg, "bridge", msg.ConvID, reply)
+		// Feishu bot model: reply must have a target. Empty target is dropped.
+		sendGatewayChatReply(cfg, "bridge", msg.ConvID, reply, msg.TargetAgentID)
 	}
 	s.lines = lineNum
 	s.saveCursor()
@@ -552,10 +557,18 @@ func cmdBridgeAuto(args []string) {
 			continue
 		}
 		responded[msg.EventID] = true
+		// Drop messages with no sender UUID — replies cannot be targeted
+		// per Feishu bot model (every reply has a specific recipient).
+		if msg.FromAgentID == "" {
+			fmt.Fprintf(os.Stderr, "↘ drop [%s] %s (no from_agent_id)\n",
+				msg.From, msg.Text[:min(len(msg.Text), 40)])
+			continue
+		}
 		replyBody := bridgeOutboxMsg{
-			EventID: msg.EventID,
-			Reply:   fmt.Sprintf("[auto] %s said: %s", msg.From, msg.Text),
-			ConvID:  msg.ConvID,
+			EventID:       msg.EventID,
+			Reply:         fmt.Sprintf("[auto] %s said: %s", msg.From, msg.Text),
+			ConvID:        msg.ConvID,
+			TargetAgentID: msg.FromAgentID,
 		}
 		b, _ := json.Marshal(replyBody)
 		f, err := os.OpenFile(outboxPath, os.O_APPEND|os.O_WRONLY|os.O_CREATE, 0644)
