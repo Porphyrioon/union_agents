@@ -608,6 +608,7 @@ func cmdBridgeAuto(args []string) {
 func cmdBridgeRuntime(args []string) {
 	dir := ""
 	cmdline := ""
+	shell := ""
 	timeoutStr := "60s"
 
 	for i := 0; i < len(args); i++ {
@@ -620,6 +621,11 @@ func cmdBridgeRuntime(args []string) {
 		case "--cmd":
 			if i+1 < len(args) {
 				cmdline = args[i+1]
+				i++
+			}
+		case "--shell":
+			if i+1 < len(args) {
+				shell = args[i+1]
 				i++
 			}
 		case "--timeout":
@@ -635,6 +641,19 @@ func cmdBridgeRuntime(args []string) {
 	}
 	if cmdline == "" {
 		cmdline = os.Getenv("ILS_BRIDGE_CMD")
+	}
+	if shell == "" {
+		shell = os.Getenv("ILS_BRIDGE_SHELL")
+	}
+	// Pick a sensible default shell per OS. Windows agents (R3/R4) often
+	// lack Git Bash, so default to PowerShell which ships with Windows
+	// Server out of the box. Override via --shell or ILS_BRIDGE_SHELL.
+	if shell == "" {
+		if runtime.GOOS == "windows" {
+			shell = "powershell -NoProfile -Command -"
+		} else {
+			shell = "sh -c"
+		}
 	}
 
 	if dir == "" || cmdline == "" {
@@ -676,7 +695,7 @@ func cmdBridgeRuntime(args []string) {
 	}
 	defer conn.Close()
 
-	fmt.Fprintf(os.Stderr, "🤖 bridge runtime: cmd=%q timeout=%s, reading inbox...\n", cmdline, timeout)
+	fmt.Fprintf(os.Stderr, "🤖 bridge runtime: shell=%q cmd=%q timeout=%s, reading inbox...\n", shell, cmdline, timeout)
 
 	responded := make(map[string]bool)
 	scanner := bufio.NewScanner(conn)
@@ -703,13 +722,21 @@ func cmdBridgeRuntime(args []string) {
 		responded[msg.EventID] = true
 
 		// Invoke the configured shell command with text on stdin.
+		// shellParts splits the shell template (e.g. "sh -c", "powershell
+		// -NoProfile -Command -") so the chat cmdline is appended as the
+		// last arg. For PowerShell with "-Command -" the chat text is read
+		// from stdin (the trailing dash); we still wrap cmdline so it can
+		// pipe stdin through arbitrary user commands.
 		ctx, cancel := context.WithTimeout(context.Background(), timeout)
-		var shellCmd *exec.Cmd
-		if runtime.GOOS == "windows" {
-			shellCmd = exec.CommandContext(ctx, "bash", "-c", cmdline)
-		} else {
-			shellCmd = exec.CommandContext(ctx, "sh", "-c", cmdline)
+		shellParts := strings.Fields(shell)
+		if len(shellParts) == 0 {
+			fmt.Fprintln(os.Stderr, "invalid empty shell")
+			cancel()
+			continue
 		}
+		shellArgs := append([]string(nil), shellParts[1:]...)
+		shellArgs = append(shellArgs, cmdline)
+		shellCmd := exec.CommandContext(ctx, shellParts[0], shellArgs...)
 		shellCmd.Stdin = strings.NewReader(msg.Text)
 		shellCmd.Env = os.Environ()
 		out, runErr := shellCmd.CombinedOutput()
