@@ -276,8 +276,12 @@ func handleChatEvent(raw map[string]interface{}, cfg daemonCfg) {
 	if text == "" {
 		return
 	}
-	// Handle messages explicitly addressed to this agent, or broadcast messages (empty target).
-	if targetAgentID != "" && targetAgentID != cfg.AgentID {
+	// Only handle messages explicitly addressed to this agent.
+	// Broadcast messages (empty target_agent_id) are for OB/Cockpit
+	// clients, NOT for agents. Processing broadcast messages causes
+	// agents to spam error replies that flood the Gateway and break
+	// other agents' bidirectional communication.
+	if targetAgentID == "" || targetAgentID != cfg.AgentID {
 		return
 	}
 
