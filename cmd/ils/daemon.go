@@ -289,9 +289,10 @@ func handleChatEvent(raw map[string]interface{}, cfg daemonCfg) {
 
 	// ── Bridge mode: write to inbox, let agent process via file exchange ──
 	if cfg.BridgeDir != "" {
-		if err := writeBridgeInbox(cfg.BridgeDir, eventID, from, convID, text); err != nil {
-			slog.Error("bridge inbox write", "err", err)
-			sendGatewayChatReply(cfg, from, convID, "⚠️ bridge inbox error: "+err.Error())
+		if err := writeBridgeInbox(cfg.BridgeDir, eventID, from, fromAgentID, convID, text); err != nil {
+			slog.Error("bridge inbox write", "err", err, "from_agent", fromAgentID)
+			// Don't put internal errors on the chat bus. Caller will see
+			// silence; ops sees the error via logs.
 		}
 		// Start outbox watcher once (idempotent: no-op if already running)
 		startBridgeOutboxWatcher(cfg)
@@ -309,18 +310,23 @@ func handleChatEvent(raw map[string]interface{}, cfg daemonCfg) {
 			if len(echoReply) > 4000 {
 				echoReply = echoReply[:4000] + "\n...(truncated)"
 			}
-			if fromAgentID != "" {
-				sendGatewayChatReply(cfg, from, convID, echoReply, fromAgentID)
-			} else {
-				sendGatewayChatReply(cfg, from, convID, echoReply)
-			}
+			// Feishu model: only reply if we know who to reply to.
+			// No sender UUID → silent drop (avoids broadcast spam).
+			sendGatewayChatReply(cfg, from, convID, echoReply, fromAgentID)
 			return
 		}
 
-		// Run the doctor self-check before first use
+		// Run the doctor self-check before first use.
+		// Per Feishu bot model: internal health failures MUST NOT enter the
+		// chat message bus. They go to logs/metrics. R5 self-bombed
+		// 240k events into Gateway on 2026-06-15 by sending doctor errors
+		// as chat replies, which broadcast back, which it auto-replied to.
 		if err := binding.Runtime.Doctor(); err != nil {
-			reply := fmt.Sprintf("⚠️ Agent doctor check failed: %v\n\nThe runtime is installed but may be misconfigured.", err)
-			sendGatewayChatReply(cfg, from, convID, reply)
+			slog.Error("agent doctor check failed — silent (not on chat bus)",
+				"agent_id", cfg.AgentID,
+				"agent_type", cfg.AgentType,
+				"runtime", binding.Runtime.Type,
+				"err", err)
 			return
 		}
 
@@ -328,6 +334,8 @@ func handleChatEvent(raw map[string]interface{}, cfg daemonCfg) {
 		if binding.Runtime.RemoteURL != "" {
 			reply, err := forwardToRemoteAgent(binding.Runtime, from, text, convID, cfg.AgentID)
 			if err != nil {
+				// Remote errors are user-facing in the conversation,
+				// but only if we know the sender. Drop otherwise.
 				reply = fmt.Sprintf("⚠️ %s remote error: %v\n%s", binding.Runtime.Type, err, reply)
 			}
 			if reply == "" {
@@ -336,7 +344,7 @@ func handleChatEvent(raw map[string]interface{}, cfg daemonCfg) {
 			if len(reply) > 4000 {
 				reply = reply[:4000] + "\n...(truncated)"
 			}
-			sendGatewayChatReply(cfg, from, convID, reply)
+			sendGatewayChatReply(cfg, from, convID, reply, fromAgentID)
 			return
 		}
 
@@ -349,12 +357,8 @@ func handleChatEvent(raw map[string]interface{}, cfg daemonCfg) {
 			if len(echoReply) > 4000 {
 				echoReply = echoReply[:4000] + "\n...(truncated)"
 			}
-			// Route reply back to the sender agent if known, else broadcast
-			if fromAgentID != "" {
-				sendGatewayChatReply(cfg, from, convID, echoReply, fromAgentID)
-			} else {
-				sendGatewayChatReply(cfg, from, convID, echoReply)
-			}
+			// Feishu model: silently drop if no sender to reply to.
+			sendGatewayChatReply(cfg, from, convID, echoReply, fromAgentID)
 			return
 		}
 
@@ -378,7 +382,7 @@ func handleChatEvent(raw map[string]interface{}, cfg daemonCfg) {
 		if len(reply) > 4000 {
 			reply = reply[:4000] + "\n...(truncated)"
 		}
-		sendGatewayChatReply(cfg, from, convID, reply)
+		sendGatewayChatReply(cfg, from, convID, reply, fromAgentID)
 	}()
 }
 
@@ -429,17 +433,21 @@ func triggerSelfPoll(cfg daemonCfg) {
 	slog.Info("self-poll triggered", "status", resp.StatusCode)
 }
 
-// sendGatewayChatReply posts the agent reply back through Gateway POST /chat.
-// replyTo is the sender's display name. The reply is broadcast to all
-// connected clients (OB/Cockpit + CLI request callers) when targetAgentID
-// is empty, or routed to a specific agent when set.
-func sendGatewayChatReply(cfg daemonCfg, replyTo, convID, text string, targetAgentID ...string) {
+// sendGatewayChatReply posts the agent reply back through Gateway POST /chat
+// to a SPECIFIC target agent. Feishu bot model: every reply has a recipient.
+// Empty targetAgentID is dropped silently (would otherwise broadcast and
+// cause feedback loops — see R5 240k-event self-bomb incident 2026-06-15).
+func sendGatewayChatReply(cfg daemonCfg, replyTo, convID, text, targetAgentID string) {
+	if targetAgentID == "" {
+		slog.Warn("chat reply dropped (no target)",
+			"from_agent", cfg.AgentID,
+			"conv_id", convID,
+			"reason", "feishu_model_requires_target")
+		return
+	}
 	gwHTTP := uasclient.HTTPBase(cfg.GatewayURL)
 	chatPath := envOr("GATEWAY_CHAT_PATH", "/api/gateway/chat")
-	tgt := ""
-	if len(targetAgentID) > 0 {
-		tgt = targetAgentID[0]
-	}
+	tgt := targetAgentID
 	body := map[string]interface{}{
 		"from_agent_id":   cfg.AgentID,
 		"from":            cfg.AgentName,
