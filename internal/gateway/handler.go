@@ -899,7 +899,7 @@ func BroadcastToAll(message []byte) DeliveryResult {
 	return result
 }
 
-// GetAgentAppID retrieves the app_id for a given agent_id
+// GetAgentAppID retrieves the app_id for a given agent_id or agent_name.
 func GetAgentAppID(agentID string) string {
 	val, ok := agentIDToAppID.Load(agentID)
 	if ok {
@@ -907,6 +907,25 @@ func GetAgentAppID(agentID string) string {
 	}
 	if val, ok := agentNameToAppID.Load(agentID); ok {
 		return val.(string)
+	}
+	return ""
+}
+
+// ResolveAgentID resolves an agent name or UUID to the canonical agent_id (UUID).
+// If the input is already a UUID (found in agentIDToAppID), it's returned as-is.
+// If it's a name (found in agentNameToAppID), the corresponding AppIdentity's
+// AgentID (UUID) is returned. Returns empty string if not found.
+func ResolveAgentID(nameOrUUID string) string {
+	// First check if it's already a UUID
+	if _, ok := agentIDToAppID.Load(nameOrUUID); ok {
+		return nameOrUUID
+	}
+	// Try name lookup → app_id → identity → agent_id
+	if val, ok := agentNameToAppID.Load(nameOrUUID); ok {
+		appID := val.(string)
+		if id := appIdentity(appID); id != nil {
+			return id.AgentID
+		}
 	}
 	return ""
 }
