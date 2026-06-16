@@ -26,9 +26,9 @@ type ScanResult struct {
 }
 
 var toolDefs = []struct {
-	name     string
-	bin      string
-	verFlag  string
+	name    string
+	bin     string
+	verFlag string
 }{
 	{"python3", "python3", "--version"},
 	{"python", "python", "--version"},
