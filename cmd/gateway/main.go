@@ -381,19 +381,31 @@ func main() {
 		}
 		payload, _ := json.Marshal(msg)
 
+		// Resolve target_agent_id to canonical UUID if it's a name.
+		// This ensures isReplyFor matching works: the delivered message
+		// carries the UUID, and the agent's reply from_agent_id matches.
+		resolvedTargetID := req.TargetAgentID
+		if resolvedTargetID != "" {
+			if uuid := gateway.ResolveAgentID(resolvedTargetID); uuid != "" {
+				resolvedTargetID = uuid
+				// Update the message payload with the resolved UUID
+				msg["target_agent_id"] = resolvedTargetID
+			}
+		}
+
 		var delivery gateway.DeliveryResult
 		route := "gateway.ws.clients"
 		if req.TargetAgentID != "" {
 			// OB → Agent: stream straight to the target agent's live connection.
-			appID := gateway.GetAgentAppID(req.TargetAgentID)
+			appID := gateway.GetAgentAppID(resolvedTargetID)
 			if appID != "" {
 				delivery = gateway.BroadcastToApp(appID, payload)
 				route = "gateway.ws.agent_app"
-				slog.Info("chat → agent (via app_id)", "agent", req.TargetAgentID, "app_id", appID, "event_id", eventID, "delivered", delivery.DeliveredToConnections)
+				slog.Info("chat → agent (via app_id)", "agent", req.TargetAgentID, "resolved", resolvedTargetID, "app_id", appID, "event_id", eventID, "delivered", delivery.DeliveredToConnections)
 			} else {
-				delivery = gateway.BroadcastToAgent(req.TargetAgentID, payload)
+				delivery = gateway.BroadcastToAgent(resolvedTargetID, payload)
 				route = "gateway.ws.agent_legacy"
-				slog.Info("chat → agent (legacy)", "agent", req.TargetAgentID, "event_id", eventID, "delivered", delivery.DeliveredToConnections)
+				slog.Info("chat → agent (legacy)", "agent", req.TargetAgentID, "resolved", resolvedTargetID, "event_id", eventID, "delivered", delivery.DeliveredToConnections)
 			}
 		} else {
 			// Agent → all: broadcast the reply to all connected clients (OB + agents).
