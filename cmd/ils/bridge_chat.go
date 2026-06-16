@@ -2,12 +2,15 @@ package main
 
 import (
 	"bufio"
+	"context"
 	"encoding/json"
 	"fmt"
 	"log/slog"
 	"net"
 	"os"
+	"os/exec"
 	"path/filepath"
+	"runtime"
 	"strings"
 	"sync"
 	"time"
@@ -579,5 +582,170 @@ func cmdBridgeAuto(args []string) {
 		f.Write(append(b, '\n'))
 		f.Close()
 		fmt.Fprintf(os.Stderr, "↻ auto-replied to [%s] %s\n", msg.From, msg.Text[:min(len(msg.Text), 40)])
+	}
+}
+
+// cmdBridgeRuntime replaces `bridge auto`'s canned echo with a real
+// command invocation. For each inbox chat message, it pipes the message
+// text into the configured shell command's stdin and uses its stdout as
+// the reply. Target is always the original sender's UUID (Feishu model).
+//
+// Usage:
+//   ils bridge runtime --dir <bridge-dir> --cmd "<shell-line>" [--timeout 60s]
+//
+// Env vars (used when flags are omitted):
+//   ILS_BRIDGE_DIR — same as --dir
+//   ILS_BRIDGE_CMD — same as --cmd
+//
+// Examples:
+//   --cmd "claude --print"                     # spawn a Claude Code subprocess
+//   --cmd "reasonix run --stdin"               # invoke Reasonix CLI
+//   --cmd "ollama run llama3"                  # call a local LLM via Ollama
+//   --cmd "python /opt/agent/main.py"          # custom Python adapter
+//
+// The command reads the chat text from stdin and must write its reply
+// to stdout. stderr is captured into the reply on non-zero exit.
+func cmdBridgeRuntime(args []string) {
+	dir := ""
+	cmdline := ""
+	timeoutStr := "60s"
+
+	for i := 0; i < len(args); i++ {
+		switch args[i] {
+		case "--dir":
+			if i+1 < len(args) {
+				dir = args[i+1]
+				i++
+			}
+		case "--cmd":
+			if i+1 < len(args) {
+				cmdline = args[i+1]
+				i++
+			}
+		case "--timeout":
+			if i+1 < len(args) {
+				timeoutStr = args[i+1]
+				i++
+			}
+		}
+	}
+
+	if dir == "" {
+		dir = os.Getenv("ILS_BRIDGE_DIR")
+	}
+	if cmdline == "" {
+		cmdline = os.Getenv("ILS_BRIDGE_CMD")
+	}
+
+	if dir == "" || cmdline == "" {
+		fmt.Fprintln(os.Stderr, "usage: ils bridge runtime --dir /path --cmd '<shell command>'")
+		fmt.Fprintln(os.Stderr, "       or: ILS_BRIDGE_DIR=... ILS_BRIDGE_CMD=... ils bridge runtime")
+		fmt.Fprintln(os.Stderr, "       --cmd reads chat text on stdin, writes reply on stdout")
+		os.Exit(1)
+	}
+
+	timeout, err := time.ParseDuration(timeoutStr)
+	if err != nil {
+		fmt.Fprintf(os.Stderr, "invalid --timeout %q: %v\n", timeoutStr, err)
+		os.Exit(1)
+	}
+
+	outboxPath := filepath.Join(dir, "outbox.ndjson")
+	sockPath := filepath.Join(dir, "inbox.sock")
+	for i := 0; i < 50; i++ {
+		if _, err := os.Stat(sockPath); err == nil {
+			break
+		}
+		time.Sleep(200 * time.Millisecond)
+	}
+
+	conn, err := net.Dial("unix", sockPath)
+	if err != nil {
+		portPath := filepath.Join(dir, "inbox.port")
+		portData, pErr := os.ReadFile(portPath)
+		if pErr != nil {
+			fmt.Fprintf(os.Stderr, "connect: %v / fallback: %v\n", err, pErr)
+			os.Exit(1)
+		}
+		port := strings.TrimSpace(string(portData))
+		conn, err = net.Dial("tcp", "***REMOVED***:"+port)
+		if err != nil {
+			fmt.Fprintf(os.Stderr, "connect tcp: %v\n", err)
+			os.Exit(1)
+		}
+	}
+	defer conn.Close()
+
+	fmt.Fprintf(os.Stderr, "🤖 bridge runtime: cmd=%q timeout=%s, reading inbox...\n", cmdline, timeout)
+
+	responded := make(map[string]bool)
+	scanner := bufio.NewScanner(conn)
+	scanner.Buffer(make([]byte, 64*1024), 1024*1024)
+
+	for scanner.Scan() {
+		line := scanner.Text()
+		var msg bridgeInboxMsg
+		if err := json.Unmarshal([]byte(line), &msg); err != nil {
+			continue
+		}
+		if responded[msg.EventID] {
+			continue
+		}
+		// Prevent runtime ↔ runtime loops: skip anything an auto-responder produced.
+		if strings.Contains(msg.Text, "[auto]") || strings.Contains(msg.Text, "[runtime]") {
+			continue
+		}
+		// Feishu model: cannot reply without a target — drop.
+		if msg.FromAgentID == "" {
+			fmt.Fprintf(os.Stderr, "↘ drop [%s] no from_agent_id\n", msg.From)
+			continue
+		}
+		responded[msg.EventID] = true
+
+		// Invoke the configured shell command with text on stdin.
+		ctx, cancel := context.WithTimeout(context.Background(), timeout)
+		var shellCmd *exec.Cmd
+		if runtime.GOOS == "windows" {
+			shellCmd = exec.CommandContext(ctx, "bash", "-c", cmdline)
+		} else {
+			shellCmd = exec.CommandContext(ctx, "sh", "-c", cmdline)
+		}
+		shellCmd.Stdin = strings.NewReader(msg.Text)
+		shellCmd.Env = os.Environ()
+		out, runErr := shellCmd.CombinedOutput()
+		cancel()
+
+		reply := strings.TrimSpace(string(out))
+		if runErr != nil {
+			reply = fmt.Sprintf("⚠️ runtime error: %v\n%s", runErr, reply)
+		}
+		if reply == "" {
+			reply = "(empty reply)"
+		}
+		// Mark replies so peers can dedupe and avoid runtime↔runtime echo.
+		reply = "[runtime] " + reply
+		if len(reply) > 4000 {
+			reply = reply[:4000] + "\n...(truncated)"
+		}
+
+		replyBody := bridgeOutboxMsg{
+			EventID:       msg.EventID,
+			Reply:         reply,
+			ConvID:        msg.ConvID,
+			TargetAgentID: msg.FromAgentID,
+		}
+		b, _ := json.Marshal(replyBody)
+		f, ferr := os.OpenFile(outboxPath, os.O_APPEND|os.O_WRONLY|os.O_CREATE, 0644)
+		if ferr != nil {
+			fmt.Fprintf(os.Stderr, "write outbox: %v\n", ferr)
+			continue
+		}
+		f.Write(append(b, '\n'))
+		f.Close()
+		preview := msg.Text
+		if len(preview) > 30 {
+			preview = preview[:30]
+		}
+		fmt.Fprintf(os.Stderr, "✓ runtime replied to [%s] %q → %d bytes\n", msg.From, preview, len(reply))
 	}
 }

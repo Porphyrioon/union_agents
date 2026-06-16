@@ -40,6 +40,8 @@ func main() {
 			cmdBridgeListen(os.Args[3:])
 		} else if len(os.Args) > 2 && os.Args[2] == "auto" {
 			cmdBridgeAuto(os.Args[3:])
+		} else if len(os.Args) > 2 && os.Args[2] == "runtime" {
+			cmdBridgeRuntime(os.Args[3:])
 		} else {
 			ilsBridgeRun()
 		}
@@ -75,6 +77,7 @@ func printUsage() {
   %[1]s bridge                   启动 Cockpit HTTP 桥（补全 ILS 字段 → 编排器）
   %[1]s bridge listen --dir <dir> 阻塞读取桥目录的 inbox socket（UAS bridge pipe）
   %[1]s bridge auto --dir <dir>   自动桥模式：收 inbox 消息 → 自动回 outbox（压测/演示用）
+  %[1]s bridge runtime --dir <dir> --cmd "<sh>"  真 AI 模式：管道 stdin 调用 CLI，stdout 当回复
   %[1]s ws                       启动 UAS WS ←→ stdio 双向中继（pipe 给任意 Agent）
   %[1]s start                    启动 daemon（alias）
   %[1]s check <task.json>        验证任务是否符合铁律
