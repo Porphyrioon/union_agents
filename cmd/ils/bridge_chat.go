@@ -744,9 +744,10 @@ func cmdBridgeRuntime(args []string) {
 		// with PowerShell's string parser — closing braces in script blocks
 		// get eaten, producing "Missing closing '}'" errors. Use base64
 		// UTF-16LE -EncodedCommand to sidestep all quoting issues.
-		isPowerShell := runtime.GOOS == "windows" &&
-			strings.EqualFold(filepath.Base(shellParts[0]), "powershell.exe") ||
-			strings.EqualFold(shellParts[0], "powershell")
+		shellBase := filepath.Base(shellParts[0])
+		shellBaseNoExt := strings.TrimSuffix(strings.ToLower(shellBase), ".exe")
+		isPowerShell := shellBaseNoExt == "powershell" || shellBaseNoExt == "pwsh"
+		fmt.Fprintf(os.Stderr, "[exec] shell0=%q base=%q isPowerShell=%v\n", shellParts[0], shellBase, isPowerShell)
 		if isPowerShell {
 			// Strip "-Command" if present at end; we replace with -EncodedCommand.
 			cleanArgs := make([]string, 0, len(shellArgs))
