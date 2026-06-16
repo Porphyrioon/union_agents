@@ -149,6 +149,14 @@ type Config struct {
 	// Use a buffer in tests to keep the test output clean.
 	Stderr io.Writer
 
+	// OnRawEvent is called for every parseable WS frame, BEFORE the
+	// type-based filter. The daemon uses this to intercept task:dispatch
+	// and other non-chat events. If the callback returns true, the
+	// frame is consumed (no further processing). Returning false lets
+	// the normal chat/dedupe/ack path handle it. If nil, all frames
+	// go through the normal path.
+	OnRawEvent func(ctx context.Context, raw map[string]interface{}) bool
+
 	// OnEvent is called for every accepted (post-dedupe) chat
 	// event. Returning a non-nil error does NOT prevent ack; ack
 	// always fires. The error is logged to Stderr. If nil, the
