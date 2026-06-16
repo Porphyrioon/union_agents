@@ -408,9 +408,12 @@ func main() {
 				slog.Info("chat → agent (legacy)", "agent", req.TargetAgentID, "resolved", resolvedTargetID, "event_id", eventID, "delivered", delivery.DeliveredToConnections)
 			}
 		} else {
-			// Agent → all: broadcast the reply to all connected clients (OB + agents).
-			delivery = gateway.BroadcastToAll(payload)
-			slog.Info("chat → all", "from_agent", req.FromAgentID, "event_id", eventID, "delivered", delivery.DeliveredToConnections)
+			// Agent → OB: broadcast the reply to connected OB/Cockpit clients only.
+			// Do NOT broadcast to agents — they only receive targeted messages.
+			// Broadcasting to agents caused R5 to spam error replies to every
+			// message, flooding the Gateway and breaking other agents' comms.
+			delivery = gateway.BroadcastToAllClients(payload)
+			slog.Info("chat → ob_clients", "from_agent", req.FromAgentID, "event_id", eventID, "delivered", delivery.DeliveredToConnections)
 		}
 		gateway.StoreEventForReplay(eventID, "chat", payload)
 		gateway.RecordEventDelivery(eventID, "chat", delivery.DeliveredToConnections)
