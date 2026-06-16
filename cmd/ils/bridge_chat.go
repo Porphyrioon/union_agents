@@ -3,6 +3,7 @@ package main
 import (
 	"bufio"
 	"context"
+	"encoding/base64"
 	"encoding/json"
 	"fmt"
 	"log/slog"
@@ -14,6 +15,7 @@ import (
 	"strings"
 	"sync"
 	"time"
+	"unicode/utf16"
 )
 
 // ── Bridge message formats ────────────────────────────────────
@@ -727,10 +729,9 @@ func cmdBridgeRuntime(args []string) {
 
 		// Invoke the configured shell command with text on stdin.
 		// shellParts splits the shell template (e.g. "sh -c", "powershell
-		// -NoProfile -Command -") so the chat cmdline is appended as the
-		// last arg. For PowerShell with "-Command -" the chat text is read
-		// from stdin (the trailing dash); we still wrap cmdline so it can
-		// pipe stdin through arbitrary user commands.
+		// -NoProfile -Command") so the chat cmdline is appended as the
+		// last arg. The user-supplied cmdline reads piped stdin to receive
+		// chat text (sh: stdin directly; PowerShell: $Input automatic var).
 		ctx, cancel := context.WithTimeout(context.Background(), timeout)
 		shellParts := strings.Fields(shell)
 		if len(shellParts) == 0 {
@@ -739,7 +740,34 @@ func cmdBridgeRuntime(args []string) {
 			continue
 		}
 		shellArgs := append([]string(nil), shellParts[1:]...)
-		shellArgs = append(shellArgs, cmdline)
+		// PowerShell on Windows: Windows command-line "\"" escaping conflicts
+		// with PowerShell's string parser — closing braces in script blocks
+		// get eaten, producing "Missing closing '}'" errors. Use base64
+		// UTF-16LE -EncodedCommand to sidestep all quoting issues.
+		isPowerShell := runtime.GOOS == "windows" &&
+			strings.EqualFold(filepath.Base(shellParts[0]), "powershell.exe") ||
+			strings.EqualFold(shellParts[0], "powershell")
+		if isPowerShell {
+			// Strip "-Command" if present at end; we replace with -EncodedCommand.
+			cleanArgs := make([]string, 0, len(shellArgs))
+			for _, a := range shellArgs {
+				if strings.EqualFold(a, "-Command") {
+					continue
+				}
+				cleanArgs = append(cleanArgs, a)
+			}
+			u16 := utf16.Encode([]rune(cmdline))
+			buf := make([]byte, len(u16)*2)
+			for i, r := range u16 {
+				buf[i*2] = byte(r & 0xff)
+				buf[i*2+1] = byte(r >> 8)
+			}
+			encoded := base64.StdEncoding.EncodeToString(buf)
+			cleanArgs = append(cleanArgs, "-EncodedCommand", encoded)
+			shellArgs = cleanArgs
+		} else {
+			shellArgs = append(shellArgs, cmdline)
+		}
 		shellCmd := exec.CommandContext(ctx, shellParts[0], shellArgs...)
 		shellCmd.Stdin = strings.NewReader(msg.Text)
 		shellCmd.Env = os.Environ()
