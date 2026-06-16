@@ -647,10 +647,14 @@ func cmdBridgeRuntime(args []string) {
 	}
 	// Pick a sensible default shell per OS. Windows agents (R3/R4) often
 	// lack Git Bash, so default to PowerShell which ships with Windows
-	// Server out of the box. Override via --shell or ILS_BRIDGE_SHELL.
+	// Server out of the box. For PowerShell, do NOT pass "-Command -"
+	// (that means "read command from stdin", which conflicts with our
+	// "append cmdline as a -Command argument" pattern). The user-supplied
+	// cmdline can still read piped stdin via the $Input automatic var.
+	// Override via --shell or ILS_BRIDGE_SHELL.
 	if shell == "" {
 		if runtime.GOOS == "windows" {
-			shell = "powershell -NoProfile -Command -"
+			shell = "powershell -NoProfile -Command"
 		} else {
 			shell = "sh -c"
 		}
