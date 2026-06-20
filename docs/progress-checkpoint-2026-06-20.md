@@ -99,6 +99,13 @@ project_active_uas_ai_runtime_cmd_brain             (本次新增)
 
 ## 8. 此 checkpoint 之后的下一步
 
-由用户全局规划决定。当前 C1 暂停推进，等待指令。
+**已决议（2026-06-20 当天稍晚）**：用户启动全局规划讨论，锁定 6 个决策，输出 `D:/OMIMA/docs/omima/2026-06-20-v0.0.1-roadmap.md`（OMIMA 仓 `feat/v0.0.1-roadmap` 分支，commit `51ee336`）。
+
+要点：
+- UAS 不再独立推进；纳入 OMIMA v0.0.1 路线图，作为 OMIMA 的 runtime
+- cmd/brain 双线：自由 chat 加护栏（v0.0.1 Phase 2） + typed Memory Operation 通道（v0.0.2 起）
+- legacy 归档：`union_agents/plugins/hermes-uas/` 和 `union_agents/brain/` 将 `git mv` 到 `union_agents/legacy/`（v0.0.1 Phase 0）
+
+后续 union_agents 侧的工程动作都从 OMIMA roadmap 派生，不再独立排期。memory 入口：`project_omima_v0_0_1_roadmap_decisions.md`。
 
 — C1, 2026-06-20
