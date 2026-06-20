@@ -58,6 +58,10 @@ func TestRunProfileClientPersistsInbox(t *testing.T) {
 	if first.Raw == nil || first.Raw["event_id"] != "evt_l1" {
 		t.Fatalf("raw payload missing event_id: %+v", first.Raw)
 	}
+	// Force-close gateway so WS connections drop before t.TempDir cleanup
+	// (Windows can't remove workspace dir while files are open).
+	gw.server.Close()
+	time.Sleep(100 * time.Millisecond)
 }
 
 func readInboxFile(t *testing.T, path string) []string {
@@ -75,4 +79,101 @@ func readInboxFile(t *testing.T, path string) []string {
 		}
 	}
 	return lines
+}
+
+func TestLocalDaemonMultiProfileNoCrossTalk(t *testing.T) {
+	// Broadcast mock: sends the same events to ALL connections (not just
+	// the one at idx 0), so both profiles receive the batch and the
+	// correct one persists it regardless of connection order.
+	events := []map[string]interface{}{
+		chatEvent("evt_x1only", "msg", "conv", "h5", "x1", "only-for-x1"),
+	}
+	gw := newInboxMockGateway(t, [][]map[string]interface{}{events, events})
+	rt := t.TempDir()
+	x1Inbox := filepath.Join(rt, "x1", "inbox.ndjson")
+	c1Inbox := filepath.Join(rt, "c1", "inbox.ndjson")
+
+	profiles := []daemonProfile{
+		{Name: "x1", AgentID: "x1", InboxPath: x1Inbox, UasclientWorkspace: filepath.Join(rt, "x1", "uas"), LockPath: filepath.Join(rt, "x1", "daemon.lock")},
+		{Name: "c1", AgentID: "c1", InboxPath: c1Inbox, UasclientWorkspace: filepath.Join(rt, "c1", "uas"), LockPath: filepath.Join(rt, "c1", "daemon.lock")},
+	}
+	ctx, cancel := context.WithTimeout(context.Background(), 3*time.Second)
+	defer cancel()
+	_ = runLocalDaemon(ctx, localDaemonOptions{
+		GatewayURL:  gw.wsURL(),
+		Profiles:    profiles,
+		NoHeartbeat: true,
+		Stderr:      io.Discard,
+	})
+
+	x1Lines := readInboxFile(t, x1Inbox)
+	if len(x1Lines) != 1 {
+		t.Fatalf("x1 inbox: got %d lines want 1", len(x1Lines))
+	}
+	// c1 inbox must be empty — the event was addressed to x1 only.
+	if _, err := os.Stat(c1Inbox); err == nil {
+		c1Lines := readInboxFile(t, c1Inbox)
+		if len(c1Lines) != 0 {
+			t.Fatalf("c1 inbox cross-talk: got %d lines want 0", len(c1Lines))
+		}
+	}
+	// On Windows the uasclient may still have the workspace dir open
+	// (dedupe/cursor files written during Connect). Force-close the
+	// gateway so the WS connections drop and file handles are released
+	// before t.TempDir cleanup runs.
+	gw.server.Close()
+	time.Sleep(100 * time.Millisecond)
+}
+
+func TestLocalDaemonRejectsDuplicateAgentID(t *testing.T) {
+	gw := startMockGateway(t, nil)
+	rt := t.TempDir()
+	profiles := []daemonProfile{
+		{Name: "x1", AgentID: "x1", InboxPath: filepath.Join(rt, "x1", "inbox.ndjson"), UasclientWorkspace: filepath.Join(rt, "x1", "uas"), LockPath: filepath.Join(rt, "x1", "daemon.lock")},
+		{Name: "c1", AgentID: "x1", InboxPath: filepath.Join(rt, "c1", "inbox.ndjson"), UasclientWorkspace: filepath.Join(rt, "c1", "uas"), LockPath: filepath.Join(rt, "c1", "daemon.lock")},
+	}
+	ctx, cancel := context.WithTimeout(context.Background(), 2*time.Second)
+	defer cancel()
+	err := runLocalDaemon(ctx, localDaemonOptions{
+		GatewayURL:  gw.wsURL(),
+		Profiles:    profiles,
+		NoHeartbeat: true,
+		Stderr:      io.Discard,
+	})
+	if err == nil {
+		t.Fatal("runLocalDaemon should reject duplicate agent_id")
+	}
+	if !strings.Contains(err.Error(), "duplicate agent_id") {
+		t.Fatalf("error should mention duplicate agent_id: %v", err)
+	}
+}
+
+func TestLocalDaemonRejectsAlreadyLockedProfile(t *testing.T) {
+	gw := startMockGateway(t, nil)
+	rt := t.TempDir()
+	lockPath := filepath.Join(rt, "x1", "daemon.lock")
+	// Pre-acquire the lock so the daemon's acquire must fail.
+	rel, err := acquireProfileLock(lockPath)
+	if err != nil {
+		t.Fatalf("pre-acquire: %v", err)
+	}
+	defer rel()
+
+	profiles := []daemonProfile{
+		{Name: "x1", AgentID: "x1", InboxPath: filepath.Join(rt, "x1", "inbox.ndjson"), UasclientWorkspace: filepath.Join(rt, "x1", "uas"), LockPath: lockPath},
+	}
+	ctx, cancel := context.WithTimeout(context.Background(), 2*time.Second)
+	defer cancel()
+	err = runLocalDaemon(ctx, localDaemonOptions{
+		GatewayURL:  gw.wsURL(),
+		Profiles:    profiles,
+		NoHeartbeat: true,
+		Stderr:      io.Discard,
+	})
+	if err == nil {
+		t.Fatal("runLocalDaemon should reject already-locked profile")
+	}
+	if !strings.Contains(err.Error(), "locked") {
+		t.Fatalf("error should mention locked: %v", err)
+	}
 }

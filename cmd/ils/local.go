@@ -3,6 +3,8 @@ package main
 import (
 	"context"
 	"encoding/json"
+	"fmt"
+	"io"
 	"os"
 	"path/filepath"
 	"sync"
@@ -106,4 +108,107 @@ func persistingInboxHandler(inboxPath, agentID string) func(ctx context.Context,
 		}
 		return app.append(eventToInboxRecord(e, agentID))
 	}
+}
+
+// daemonProfile is a resolved profile ready to run under the local
+// daemon. Fields are fully resolved (defaults applied) at daemon start
+// time, before any goroutine is launched.
+type daemonProfile struct {
+	Name               string
+	AgentID            string
+	InboxPath          string
+	UasclientWorkspace string
+	LockPath           string
+}
+
+// localDaemonOptions configures `ils local daemon`.
+type localDaemonOptions struct {
+	GatewayURL  string
+	Profiles    []daemonProfile
+	NoHeartbeat bool
+	Stderr      io.Writer
+}
+
+// validateProfiles runs the pre-flight guards BEFORE starting any
+// goroutine: (a) no duplicate agent_id across profiles, (b) every
+// profile's lock is acquirable. Returns the acquired release funcs in
+// order on success (caller defers them). On failure returns the error
+// and releases any locks already taken.
+func validateProfiles(profiles []daemonProfile) ([]func() error, error) {
+	seen := map[string]string{} // agent_id -> profile name
+	for _, p := range profiles {
+		if prev, ok := seen[p.AgentID]; ok {
+			return nil, fmt.Errorf("duplicate agent_id %q used by profiles %q and %q", p.AgentID, prev, p.Name)
+		}
+		seen[p.AgentID] = p.Name
+	}
+	var releases []func() error
+	for _, p := range profiles {
+		rel, err := acquireProfileLock(p.LockPath)
+		if err != nil {
+			// Roll back locks already taken.
+			for _, r := range releases {
+				_ = r()
+			}
+			return nil, fmt.Errorf("profile %q: %w", p.Name, err)
+		}
+		releases = append(releases, rel)
+	}
+	return releases, nil
+}
+
+// runLocalDaemon runs one client-mode subscription per profile until ctx
+// is cancelled. Guards (duplicate agent_id, per-profile lock) run first;
+// any failure aborts before any WS connection is opened.
+func runLocalDaemon(ctx context.Context, opts localDaemonOptions) error {
+	if len(opts.Profiles) == 0 {
+		return fmt.Errorf("no profiles")
+	}
+	if opts.Stderr == nil {
+		opts.Stderr = io.Discard
+	}
+	releases, err := validateProfiles(opts.Profiles)
+	if err != nil {
+		return err
+	}
+	defer func() {
+		for _, r := range releases {
+			_ = r()
+		}
+	}()
+
+	// Each profile gets its own goroutine. A single profile's error
+	// doesn't cancel the others; the parent ctx still governs shutdown.
+	type result struct {
+		name string
+		err  error
+	}
+	errCh := make(chan result, len(opts.Profiles))
+	for _, p := range opts.Profiles {
+		p := p
+		go func() {
+			err := runProfileClient(ctx, profileClientOptions{
+				GatewayURL:  opts.GatewayURL,
+				AgentID:     p.AgentID,
+				AgentName:   "ils-local-" + p.Name,
+				Workspace:   p.UasclientWorkspace,
+				NoHeartbeat: opts.NoHeartbeat,
+				Stderr:      opts.Stderr,
+				OnEvent:     persistingInboxHandler(p.InboxPath, p.AgentID),
+			})
+			errCh <- result{p.Name, err}
+		}()
+	}
+	// Wait for ctx cancellation (normal shutdown) or all profiles to exit.
+	for range opts.Profiles {
+		select {
+		case <-ctx.Done():
+			return nil
+		case r := <-errCh:
+			if r.err != nil {
+				fmt.Fprintf(opts.Stderr, "[local] profile %s exited: %v\n", r.name, r.err)
+			}
+		}
+	}
+	return nil
 }
