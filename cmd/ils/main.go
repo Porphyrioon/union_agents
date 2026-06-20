@@ -33,12 +33,19 @@ func main() {
 		cmdGateway(os.Args[2:])
 	case "agent":
 		cmdAgent(os.Args[2:])
-	case "profile":
-		if err := runProfileCmd(os.Args[2:], os.Stdout, os.Stderr); err != nil {
-			fmt.Fprintf(os.Stderr, "profile: %v\n", err)
-			os.Exit(1)
-		}
-	case "boundary":
+		case "profile":
+			if err := runProfileCmd(os.Args[2:], os.Stdout, os.Stderr); err != nil {
+				fmt.Fprintf(os.Stderr, "profile: %v\n", err)
+				os.Exit(1)
+			}
+		case "local":
+			if len(os.Args) > 2 && os.Args[2] == "daemon" {
+				cmdLocalDaemon(os.Args[3:])
+			} else {
+				fmt.Fprintf(os.Stderr, "用法: %s local daemon --profiles x1,c1,z1\n", os.Args[0])
+				os.Exit(1)
+			}
+		case "boundary":
 		cmdBoundary(os.Args[2:])
 	case "ws":
 		cmdWS(os.Args[2:])
