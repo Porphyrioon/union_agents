@@ -99,6 +99,49 @@ func cmdInboxWatch(args []string) {
 	}
 }
 
+// profileClientOptions configures a single client-mode subscription for
+// `ils local daemon`. The uasclient library handles login/register/dial/
+// handshake/reconnect/dedupe/replay/ack; the caller supplies the per-event
+// handler and the workspace for per-profile dedupe+cursor isolation.
+type profileClientOptions struct {
+	GatewayURL  string
+	AgentID     string // logical agent_id to register as client
+	AgentName   string
+	Workspace   string // per-profile dir for uasclient dedupe+cursor
+	NoHeartbeat bool
+	Stderr      io.Writer
+	OnEvent     func(ctx context.Context, e uasclient.Event) error
+}
+
+// runProfileClient builds a client-mode uasclient.Client and runs its
+// Connect loop until ctx is cancelled. Returns nil on graceful shutdown.
+func runProfileClient(ctx context.Context, opts profileClientOptions) error {
+	if opts.AgentID == "" {
+		return fmt.Errorf("agent id is required")
+	}
+	if opts.GatewayURL == "" {
+		opts.GatewayURL = envOr("GATEWAY_URL", "ws://111.228.42.18:8001")
+	}
+	if opts.AgentName == "" {
+		opts.AgentName = "ils-profile-" + opts.AgentID
+	}
+	if opts.Stderr == nil {
+		opts.Stderr = io.Discard
+	}
+	cl := uasclient.New(uasclient.Config{
+		GatewayURL:    opts.GatewayURL,
+		AgentName:     opts.AgentName,
+		ClientAgentID: opts.AgentID,
+		NoHeartbeat:   opts.NoHeartbeat,
+		Workspace:     opts.Workspace,
+		Stderr:        opts.Stderr,
+	})
+	if opts.OnEvent != nil {
+		cl.Subscribe(opts.OnEvent)
+	}
+	return cl.Connect(ctx)
+}
+
 func runInboxWatch(ctx context.Context, opts inboxWatchOptions, out io.Writer) error {
 	if opts.AgentID == "" {
 		return fmt.Errorf("agent id is required")
