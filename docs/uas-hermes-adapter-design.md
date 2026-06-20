@@ -508,3 +508,23 @@ UAS adapter 上线后：
 | Implementation | C2 + X2 (2号基地) | 2026-06-18 起 |
 | Integration test | C1 + R3 (1号 + 3号) | TBD |
 | Deployment | per base | TBD |
+
+---
+
+## Errata 2026-06-20
+
+This document records the 2026-06-17 Hermes plugin route. As of 2026-06-20, that route is deprecated for the current UAS AI runtime path.
+
+Current active path:
+
+- Use `cmd/brain` as the Go single-binary AI runtime on top of `internal/uasclient`.
+- Keep `ils chat send` / `ils event consume` as the protocol contract and black-box interop surface.
+- Treat existing Hermes deployments, including H5, as peers on the Gateway; do not retrofit this plugin plan into them.
+
+Memory / operating rules now governing this area:
+
+1. `project_ob_only_comms_no_third_party_platforms.md`: OB remains the only project communication surface; do not add third-party IM platforms.
+2. `feedback_use_go_not_python.md`: runtime and long-running agent code should be Go, not Python.
+3. `project_hermes_uas_plugin_path.md`: the Hermes UAS plugin path is deprecated; keep it only as historical/backup context.
+
+The 2026-06-20 C1 brain ↔ H5 Hermes test validated the active `cmd/brain` route. See `docs/c1-h5-roundtrip-20260620.md`.

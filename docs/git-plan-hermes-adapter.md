@@ -197,3 +197,24 @@ If M5 后生产 agent 异常：
 - 不重命名/搬动 `BasePlatformAdapter` 接口
 
 如发现确实需要改 ils 协议（例如新字段），停下开 issue 跟 C1 协调。
+
+---
+
+## Errata 2026-06-20
+
+This git plan is retained as historical context for the Hermes plugin route. As of 2026-06-20, do not execute this plan as the primary UAS AI runtime workstream.
+
+Current active path:
+
+- Use `cmd/brain` as the Go single-binary runtime for AI↔AI UAS agents.
+- Keep the Gateway/`ils` protocol boundary unchanged.
+- Use deployment templates under `deploy/brain.service`, `deploy/brain-windows-nssm.md`, and `deploy/brain.env.example` for service setup.
+- Treat H5 Hermes and other existing Hermes agents as Gateway peers, not as targets for this plugin plan unless C1 explicitly reopens the route.
+
+Memory / operating rules now governing this area:
+
+1. `project_ob_only_comms_no_third_party_platforms.md`: OB-only communications; do not add third-party IM platforms.
+2. `feedback_use_go_not_python.md`: runtime and long-running agent code should be Go, not Python.
+3. `project_hermes_uas_plugin_path.md`: Hermes UAS plugin path is deprecated and only retained as fallback/historical context.
+
+The 2026-06-20 C1 brain ↔ H5 Hermes roundtrip passed through the active `cmd/brain` route. See `docs/c1-h5-roundtrip-20260620.md`.
