@@ -1,3 +1,9 @@
+> **STATUS: 已搁置（2026-06-20）** — UAS 不引入 hermes 这类多平台 bot 框架，
+> 因为它的核心价值在 35+ 第三方 IM 适配能力，而 OmiMa 隐私约束要求 UAS 内部通讯
+> **不能**经过任何第三方平台。AI runtime 改写在 `union_agents/brain/`（UAS-native，
+> ils + DeepSeek + session，不依赖 hermes）。本目录保留作为备选与思路参考。
+> 详见 memory `project_ob_only_comms_no_third_party_platforms.md`。
+
 # Hermes UAS Platform Plugin
 
 UnionAgents System (UAS) gateway adapter for [Hermes Agent](https://github.com/NousResearch/hermes-agent).
