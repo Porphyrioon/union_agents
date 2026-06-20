@@ -139,6 +139,14 @@ func runProfileClient(ctx context.Context, opts profileClientOptions) error {
 	if opts.OnEvent != nil {
 		cl.Subscribe(opts.OnEvent)
 	}
+	// When the parent context is cancelled (SIGINT, test timeout, etc.),
+	// close the WS connection so Connect unblocks. Otherwise Connect's
+	// readLoop blocks on ReadMessage indefinitely even after ctx fires,
+	// because gorilla/websocket ReadMessage is not context-aware.
+	go func() {
+		<-ctx.Done()
+		_ = cl.Close()
+	}()
 	return cl.Connect(ctx)
 }
 
