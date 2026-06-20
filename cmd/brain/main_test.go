@@ -8,9 +8,16 @@ import (
 	"net/http/httptest"
 	"sync"
 	"testing"
+	"time"
 
 	"github.com/konspace/unionagents-go/internal/uasclient"
 )
+
+func resetConvState() {
+	stateMu.Lock()
+	defer stateMu.Unlock()
+	convMap = make(map[string]*convState)
+}
 
 func TestCallLLM_RequestShapeAndParse(t *testing.T) {
 	var got llmRequest
@@ -134,5 +141,181 @@ func TestHandleEvent_LLMFailureSwallowedNoSend(t *testing.T) {
 	})
 	if called {
 		t.Fatal("must not send when LLM fails")
+	}
+}
+
+func TestGuardrail_TurnLimitBlocksExcess(t *testing.T) {
+	resetConvState()
+	llmServer := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, _ *http.Request) {
+		_, _ = w.Write([]byte(`{"content":[{"type":"text","text":"ok"}],"stop_reason":"end_turn","usage":{"input_tokens":1,"output_tokens":1}}`))
+	}))
+	defer llmServer.Close()
+
+	cfg := runtimeConfig{
+		AgentID: "cc-c1-brain", AgentName: "C1",
+		LLMBaseURL: llmServer.URL, LLMAPIKey: "sk", LLMModel: "m",
+		MaxTokens: 100, Temperature: 0.5,
+		Guardrails: guardrailConfig{MaxTurnsPerConv: 2},
+	}
+
+	var sent int
+	send := func(_ context.Context, _ uasclient.Outgoing) (*uasclient.SendResult, error) {
+		sent++
+		return &uasclient.SendResult{DeliveredToConnections: 1}, nil
+	}
+
+	handleEvent(context.Background(), &http.Client{}, send, cfg, uasclient.Event{
+		Type: "chat", ConvID: "cv-limit", FromAgentID: "r3", Text: "m1",
+	})
+	handleEvent(context.Background(), &http.Client{}, send, cfg, uasclient.Event{
+		Type: "chat", ConvID: "cv-limit", FromAgentID: "r3", Text: "m2",
+	})
+	handleEvent(context.Background(), &http.Client{}, send, cfg, uasclient.Event{
+		Type: "chat", ConvID: "cv-limit", FromAgentID: "r3", Text: "m3",
+	})
+
+	if sent != 2 {
+		t.Errorf("expected 2 replies (turn limit), got %d", sent)
+	}
+}
+
+func TestGuardrail_PeerNotAllowedBlocksReply(t *testing.T) {
+	resetConvState()
+	llmServer := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, _ *http.Request) {
+		_, _ = w.Write([]byte(`{"content":[{"type":"text","text":"ok"}],"stop_reason":"end_turn","usage":{"input_tokens":1,"output_tokens":1}}`))
+	}))
+	defer llmServer.Close()
+
+	cfg := runtimeConfig{
+		AgentID: "cc-c1-brain", AgentName: "C1",
+		LLMBaseURL: llmServer.URL, LLMAPIKey: "sk", LLMModel: "m",
+		MaxTokens: 100, Temperature: 0.5,
+		Guardrails: guardrailConfig{AllowedPeers: map[string]bool{"trusted-r3": true}},
+	}
+
+	var called bool
+	send := func(_ context.Context, _ uasclient.Outgoing) (*uasclient.SendResult, error) {
+		called = true
+		return &uasclient.SendResult{}, nil
+	}
+
+	handleEvent(context.Background(), &http.Client{}, send, cfg, uasclient.Event{
+		Type: "chat", ConvID: "cv-peer", FromAgentID: "evil-r5", Text: "hack",
+	})
+	if called {
+		t.Error("must not reply to unallowed peer")
+	}
+
+	handleEvent(context.Background(), &http.Client{}, send, cfg, uasclient.Event{
+		Type: "chat", ConvID: "cv-peer", FromAgentID: "trusted-r3", Text: "hi",
+	})
+	if !called {
+		t.Error("must reply to allowed peer")
+	}
+}
+
+func TestGuardrail_CooldownPreventsBurstReplies(t *testing.T) {
+	resetConvState()
+	llmServer := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, _ *http.Request) {
+		_, _ = w.Write([]byte(`{"content":[{"type":"text","text":"ok"}],"stop_reason":"end_turn","usage":{"input_tokens":1,"output_tokens":1}}`))
+	}))
+	defer llmServer.Close()
+
+	cfg := runtimeConfig{
+		AgentID: "cc-c1-brain", AgentName: "C1",
+		LLMBaseURL: llmServer.URL, LLMAPIKey: "sk", LLMModel: "m",
+		MaxTokens: 100, Temperature: 0.5,
+		Guardrails: guardrailConfig{ReplyCooldown: 200 * time.Millisecond},
+	}
+
+	var sent int
+	send := func(_ context.Context, _ uasclient.Outgoing) (*uasclient.SendResult, error) {
+		sent++
+		return &uasclient.SendResult{DeliveredToConnections: 1}, nil
+	}
+
+	handleEvent(context.Background(), &http.Client{}, send, cfg, uasclient.Event{
+		Type: "chat", ConvID: "cv-cool", FromAgentID: "r3", Text: "m1",
+	})
+	handleEvent(context.Background(), &http.Client{}, send, cfg, uasclient.Event{
+		Type: "chat", ConvID: "cv-cool", FromAgentID: "r3", Text: "m2",
+	})
+
+	if sent != 1 {
+		t.Errorf("expected 1 reply during cooldown, got %d", sent)
+	}
+
+	time.Sleep(250 * time.Millisecond)
+	handleEvent(context.Background(), &http.Client{}, send, cfg, uasclient.Event{
+		Type: "chat", ConvID: "cv-cool", FromAgentID: "r3", Text: "m3",
+	})
+
+	if sent != 2 {
+		t.Errorf("expected 2nd reply after cooldown, got %d", sent)
+	}
+}
+
+func TestGuardrail_TokenLimitBlocksExcess(t *testing.T) {
+	resetConvState()
+	llmServer := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, _ *http.Request) {
+		_, _ = w.Write([]byte(`{"content":[{"type":"text","text":"ok"}],"stop_reason":"end_turn","usage":{"input_tokens":50,"output_tokens":50}}`))
+	}))
+	defer llmServer.Close()
+
+	cfg := runtimeConfig{
+		AgentID: "cc-c1-brain", AgentName: "C1",
+		LLMBaseURL: llmServer.URL, LLMAPIKey: "sk", LLMModel: "m",
+		MaxTokens: 100, Temperature: 0.5,
+		Guardrails: guardrailConfig{MaxTokensPerConv: 100}, // exactly 100 = 50+50
+	}
+
+	var sent int
+	send := func(_ context.Context, _ uasclient.Outgoing) (*uasclient.SendResult, error) {
+		sent++
+		return &uasclient.SendResult{DeliveredToConnections: 1}, nil
+	}
+
+	handleEvent(context.Background(), &http.Client{}, send, cfg, uasclient.Event{
+		Type: "chat", ConvID: "cv-tok", FromAgentID: "r3", Text: "m1",
+	})
+	handleEvent(context.Background(), &http.Client{}, send, cfg, uasclient.Event{
+		Type: "chat", ConvID: "cv-tok", FromAgentID: "r3", Text: "m2",
+	})
+
+	if sent != 1 {
+		t.Errorf("expected 1 reply (total 100 tok hits limit), got %d", sent)
+	}
+}
+
+func TestGuardrail_WallTimeLimitBlocksAfterTimeout(t *testing.T) {
+	resetConvState()
+	llmServer := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, _ *http.Request) {
+		_, _ = w.Write([]byte(`{"content":[{"type":"text","text":"ok"}],"stop_reason":"end_turn","usage":{"input_tokens":1,"output_tokens":1}}`))
+	}))
+	defer llmServer.Close()
+
+	cfg := runtimeConfig{
+		AgentID: "cc-c1-brain", AgentName: "C1",
+		LLMBaseURL: llmServer.URL, LLMAPIKey: "sk", LLMModel: "m",
+		MaxTokens: 100, Temperature: 0.5,
+		Guardrails: guardrailConfig{MaxWallTimePerConv: 100 * time.Millisecond},
+	}
+
+	var sent int
+	send := func(_ context.Context, _ uasclient.Outgoing) (*uasclient.SendResult, error) {
+		sent++
+		return &uasclient.SendResult{DeliveredToConnections: 1}, nil
+	}
+
+	handleEvent(context.Background(), &http.Client{}, send, cfg, uasclient.Event{
+		Type: "chat", ConvID: "cv-wall", FromAgentID: "r3", Text: "m1",
+	})
+	time.Sleep(150 * time.Millisecond)
+	handleEvent(context.Background(), &http.Client{}, send, cfg, uasclient.Event{
+		Type: "chat", ConvID: "cv-wall", FromAgentID: "r3", Text: "m2",
+	})
+
+	if sent != 1 {
+		t.Errorf("expected 1 reply before wall time expires, got %d", sent)
 	}
 }
