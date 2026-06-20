@@ -380,8 +380,6 @@ func main() {
 			"target":            target,
 			"delivery":          deliveryMeta,
 		}
-		payload, _ := json.Marshal(msg)
-
 		// Resolve target_agent_id to canonical UUID if it's a name.
 		// This ensures isReplyFor matching works: the delivered message
 		// carries the UUID, and the agent's reply from_agent_id matches.
@@ -393,12 +391,17 @@ func main() {
 				msg["target_agent_id"] = resolvedTargetID
 			}
 		}
+		payload, _ := json.Marshal(msg)
 
 		var delivery gateway.DeliveryResult
 		route := "gateway.ws.clients"
 		if req.TargetAgentID != "" {
 			// OB → Agent: stream straight to the target agent's live connection.
 			appID := gateway.GetAgentAppID(resolvedTargetID)
+			if appID == "" && req.TargetAgentID != resolvedTargetID {
+				appID = gateway.GetAgentAppID(req.TargetAgentID)
+			}
+			slog.Info("chat route lookup", "target_agent_id", req.TargetAgentID, "resolved", resolvedTargetID, "found_app_id", appID)
 			if appID != "" {
 				delivery = gateway.BroadcastToApp(appID, payload)
 				route = "gateway.ws.agent_app"

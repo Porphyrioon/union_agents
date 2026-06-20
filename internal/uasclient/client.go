@@ -401,6 +401,9 @@ func (c *Client) readLoop(ctx context.Context, conn *websocket.Conn) error {
 			_ = c.dedupe.add(evt.EventID)
 			_ = c.cursor.update(evt.EventID)
 		}
+		if ctx.Err() != nil {
+			return nil
+		}
 	}
 }
 
@@ -483,6 +486,7 @@ func (c *Client) RunOnce(ctx context.Context, fn func() error) error {
 	// cleanly. Don't block forever; ctx will cap it.
 	select {
 	case <-errCh:
+	case <-time.After(2 * time.Second):
 	case <-ctx.Done():
 	}
 	return runErr
