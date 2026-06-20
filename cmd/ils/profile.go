@@ -6,16 +6,22 @@ import (
 	"os"
 	"path/filepath"
 	"sort"
-	"sync"
+	"time"
 )
 
 // Profile is one local agent identity persisted in profiles.json.
+//
+// StatePath is an ILS-owned directory for the profile's own runtime state
+// (not a single file, not the uasclient dedupe/cursor workspace — the
+// uasclient workspace is a separate UasclientWorkspace under the same
+// profile runtime tree, resolved by profilePaths). If empty, defaults to
+// {runtime_base}/runtime/agents/{profile}/state/.
 type Profile struct {
 	Name      string `json:"name"`
 	AgentID   string `json:"agent_id"`
-	InboxPath string `json:"inbox_path,omitempty"`
-	StatePath string `json:"state_path,omitempty"`
-	LogPath   string `json:"log_path,omitempty"`
+	InboxPath string `json:"inbox_path,omitempty"` // defaults to .../inbox.ndjson
+	StatePath string `json:"state_path,omitempty"` // defaults to .../state/ (dir, not a file)
+	LogPath   string `json:"log_path,omitempty"`   // defaults to .../daemon.log
 }
 
 // profileFile is the on-disk shape of profiles.json.
@@ -23,7 +29,29 @@ type profileFile struct {
 	Profiles []Profile `json:"profiles"`
 }
 
-var profileMu sync.Mutex
+// lockProfiles acquires a cross-process lock on profiles.json via a
+// .lock file with O_CREATE|O_EXCL, retrying for ~2s with 10ms backoff.
+// On Windows, O_EXCL maps to CREATE_NEW (atomic-existence check). This
+// protects the write path from concurrent `ils profile set/rm` calls in
+// different terminals — a sync.Mutex only guards within one process.
+func lockProfiles() (unlock func(), err error) {
+	lockPath := profilesJSONPath() + ".lock"
+	if err := os.MkdirAll(filepath.Dir(lockPath), 0o755); err != nil {
+		return nil, err
+	}
+	for i := 0; i < 200; i++ {
+		f, err := os.OpenFile(lockPath, os.O_CREATE|os.O_EXCL|os.O_WRONLY, 0o644)
+		if err == nil {
+			_ = f.Close()
+			return func() { _ = os.Remove(lockPath) }, nil
+		}
+		if !os.IsExist(err) {
+			return nil, err
+		}
+		time.Sleep(10 * time.Millisecond)
+	}
+	return nil, fmt.Errorf("profiles.json locked by another process (timeout)")
+}
 
 func profilesJSONPath() string {
 	return filepath.Join(ilsHome(), "profiles.json")
@@ -51,14 +79,12 @@ func loadProfiles() (profileFile, error) {
 
 // saveProfiles writes profiles.json via os.WriteFile (truncate-replace).
 //
-// Cross-process safety note (X1 review #4): profiles.json is a
-// multi-process CLI config that gets overwritten repeatedly. We do NOT
-// use the dedupe.go os.Rename(tmp, dst) pattern — on Windows os.Rename
-// fails when the destination already exists (unlike POSIX, which
-// overwrites). os.WriteFile opens with O_TRUNC|O_CREATE|O_WRONLY, which
-// atomically replaces content in place and is the correct primitive for
-// a long-lived config file that multiple `ils profile set/rm` calls may
-// touch from different terminals.
+// Cross-process safety: callers (profileSet, profileRm) acquire a
+// cross-process lock (lockProfiles) before calling saveProfiles. The
+// lock file (profiles.json.lock, O_CREATE|O_EXCL with retry) serializes
+// writes across terminals. os.WriteFile is NOT atomic on Windows for
+// existing files (it truncates then writes), but the lock ensures only
+// one writer at a time — no torn content.
 func saveProfiles(pf profileFile) error {
 	if err := os.MkdirAll(ilsHome(), 0o755); err != nil {
 		return err
@@ -71,8 +97,11 @@ func saveProfiles(pf profileFile) error {
 }
 
 func profileSet(p Profile) error {
-	profileMu.Lock()
-	defer profileMu.Unlock()
+	unlock, err := lockProfiles()
+	if err != nil {
+		return err
+	}
+	defer unlock()
 	if p.Name == "" {
 		return fmt.Errorf("profile name required")
 	}
@@ -94,8 +123,6 @@ func profileSet(p Profile) error {
 }
 
 func profileGet(name string) (Profile, error) {
-	profileMu.Lock()
-	defer profileMu.Unlock()
 	pf, err := loadProfiles()
 	if err != nil {
 		return Profile{}, err
@@ -109,8 +136,6 @@ func profileGet(name string) (Profile, error) {
 }
 
 func profileList() ([]Profile, error) {
-	profileMu.Lock()
-	defer profileMu.Unlock()
 	pf, err := loadProfiles()
 	if err != nil {
 		return nil, err
@@ -121,8 +146,11 @@ func profileList() ([]Profile, error) {
 }
 
 func profileRm(name string) error {
-	profileMu.Lock()
-	defer profileMu.Unlock()
+	unlock, err := lockProfiles()
+	if err != nil {
+		return err
+	}
+	defer unlock()
 	pf, err := loadProfiles()
 	if err != nil {
 		return err

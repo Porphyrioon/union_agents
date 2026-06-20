@@ -149,6 +149,7 @@ func runInboxTail(ctx context.Context, opts inboxTailOptions, out io.Writer) err
 // cmdInboxRead parses flags and calls runInboxRead.
 func cmdInboxRead(args []string) {
 	fs := flag.NewFlagSet("inbox read", flag.ExitOnError)
+	profile := fs.String("profile", "", "profile name (preferred)")
 	lines := fs.Int("lines", 0, "last N lines (default 50; 0 means default)")
 	all := fs.Bool("all", false, "print all lines (overrides --lines)")
 	_ = fs.Bool("json", false, "pass through NDJSON (no reformatting)")
@@ -156,11 +157,15 @@ func cmdInboxRead(args []string) {
 		fmt.Fprintf(os.Stderr, "parse: %v\n", err)
 		os.Exit(2)
 	}
-	if fs.NArg() < 1 {
-		fmt.Fprintln(os.Stderr, "inbox read requires a profile name")
-		os.Exit(2)
+	name := *profile
+	if name == "" {
+		if fs.NArg() < 1 {
+			fmt.Fprintln(os.Stderr, "inbox read requires --profile <name> or a positional profile name")
+			os.Exit(2)
+		}
+		name = fs.Arg(0)
 	}
-	if err := runInboxRead(inboxReadOptions{Profile: fs.Arg(0), Lines: *lines, All: *all, JSON: false}, os.Stdout); err != nil {
+	if err := runInboxRead(inboxReadOptions{Profile: name, Lines: *lines, All: *all, JSON: false}, os.Stdout); err != nil {
 		fmt.Fprintf(os.Stderr, "inbox read: %v\n", err)
 		os.Exit(1)
 	}
@@ -169,6 +174,7 @@ func cmdInboxRead(args []string) {
 // cmdInboxTail parses flags and calls runInboxTail.
 func cmdInboxTail(args []string) {
 	fs := flag.NewFlagSet("inbox tail", flag.ExitOnError)
+	profile := fs.String("profile", "", "profile name (preferred)")
 	lines := fs.Int("lines", 10, "last N lines (default 10)")
 	follow := fs.Bool("follow", false, "block and stream new lines")
 	_ = fs.Bool("json", false, "pass through NDJSON")
@@ -176,13 +182,17 @@ func cmdInboxTail(args []string) {
 		fmt.Fprintf(os.Stderr, "parse: %v\n", err)
 		os.Exit(2)
 	}
-	if fs.NArg() < 1 {
-		fmt.Fprintln(os.Stderr, "inbox tail requires a profile name")
-		os.Exit(2)
+	name := *profile
+	if name == "" {
+		if fs.NArg() < 1 {
+			fmt.Fprintln(os.Stderr, "inbox tail requires --profile <name> or a positional profile name")
+			os.Exit(2)
+		}
+		name = fs.Arg(0)
 	}
 	ctx, stop := signal.NotifyContext(context.Background(), syscall.SIGINT, syscall.SIGTERM)
 	defer stop()
-	if err := runInboxTail(ctx, inboxTailOptions{Profile: fs.Arg(0), Lines: *lines, Follow: *follow, JSON: false}, os.Stdout); err != nil {
+	if err := runInboxTail(ctx, inboxTailOptions{Profile: name, Lines: *lines, Follow: *follow, JSON: false}, os.Stdout); err != nil {
 		fmt.Fprintf(os.Stderr, "inbox tail: %v\n", err)
 		os.Exit(1)
 	}

@@ -139,18 +139,15 @@ func profileCmdRm(args []string, stdout io.Writer) error {
 }
 
 // splitFlagsAndPositional separates a Go-style arg slice into flag args
-// (each flag kept together with its value token) and positional args, so
-// subcommands can accept `set x1 --agent-id x1` (positional before flags)
-// as naturally as `set --agent-id x1 x1`.
+// (each flag kept together with its value token) and positional args.
 //
 // Heuristic: a token starting with "-" is a flag. The NEXT token is its
-// value UNLESS (a) the flag already contains "=", or (b) the next token
-// itself starts with "-". This correctly groups "--agent-id x1" but
-// leaves a bare "--json" (bool) without consuming the following
-// positional. It is a best-effort reorder sufficient for the profile
-// subcommands, whose flags are all --agent-id/--inbox-path/--state-path/
-// --log-path/--json.
+// value UNLESS (a) the flag already contains "=", (b) the next token
+// itself starts with "-", or (c) the flag is a known boolean (--json)
+// that takes no value. This correctly groups "--agent-id x1" but
+// leaves "--json" without consuming the following positional.
 func splitFlagsAndPositional(args []string) (flags, positional []string) {
+	boolFlags := map[string]bool{"--json": true}
 	flags = []string{}
 	positional = []string{}
 	for i := 0; i < len(args); i++ {
@@ -161,7 +158,7 @@ func splitFlagsAndPositional(args []string) (flags, positional []string) {
 		}
 		if len(a) > 0 && a[0] == '-' && a != "-" {
 			flags = append(flags, a)
-			if !strings.Contains(a, "=") && i+1 < len(args) {
+			if !strings.Contains(a, "=") && !boolFlags[a] && i+1 < len(args) {
 				next := args[i+1]
 				if !(len(next) > 0 && next[0] == '-') {
 					flags = append(flags, next)
