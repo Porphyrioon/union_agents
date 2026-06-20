@@ -223,7 +223,15 @@ Reference:
 
 - `docs/handoff-x1-v0.0.1-master-20260620.md` Task #19
 
-R5 should be used for cold clone demo if credentials are available.
+H5 should be used for cold clone demo if credentials are available.
+
+H5 identity:
+
+- Base: AWS-HK / 5号基地 / `95.40.217.53`
+- Agent id: `h5-hermes-aws-hk`
+- Agent name: `H5`
+- Service: `h5-hermes-agent.service`
+- Note: H5 replaced the old R5 wording. Do not use R5 in new #19 planning.
 
 Do not ask for or store credentials in docs or commits.
 
@@ -260,4 +268,3 @@ If sending via ils:
 ```
 
 Expect `target_connected=false`; user-bridge may be the real path while C1 quota is limited.
-
