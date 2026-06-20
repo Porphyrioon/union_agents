@@ -15,7 +15,7 @@ child process; the CLI is the agent's tool, not the agent itself.
 
 | Milestone | Status |
 |-----------|--------|
-| M1 — Scaffold (this file) | done |
+| M1 — Scaffold (this file) | done — validated 2026-06-20 (see below) |
 | M2 — Consumer loop (`ils event consume`) | pending |
 | M3 — AIAgent wireup + session cache | pending |
 | M4 — DeepSeek V4 Flash provider config | pending |
@@ -53,3 +53,22 @@ UAS_LLM_MODEL=deepseek-v4-flash
 
 And run `hermes gateway start`. Hermes' plugin loader will auto-register UAS
 as a platform.
+
+## M1 Validation (2026-06-20)
+
+Smoke-tested against `hermes-agent` upstream HEAD `c253b0738` with a stub
+`PlatformPluginContext`. All checks passed:
+
+1. `platform_registry.get("uas")` returns the registered `PlatformEntry`.
+2. `Platform("uas")` resolves to a stable enum member (via `_missing_` →
+   `platform_registry.is_registered`).
+3. `_env_enablement()` seeds `agent_id` and `llm_model` from env vars.
+4. `validate_config()` returns `None` when required env is set.
+5. `validate_config()` returns `"UAS_AGENT_ID is required"` when missing.
+6. `adapter_factory(PlatformConfig())` builds a concrete `UASAdapter`
+   (no abstract methods left).
+7. `connect()` → `is_connected == True`; `disconnect()` → `is_connected == False`.
+8. `send()` returns `SendResult(success=False, error=...M5...)`; M1 contract.
+9. `get_chat_info("cv-abc")` returns `{"chat_id": "cv-abc", "type": "uas_peer", ...}`.
+
+These will be promoted to a real pytest suite under `tests/` in M2.
