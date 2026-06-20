@@ -89,7 +89,7 @@ func cmdDoctor(args []string) {
 	hc := &http.Client{Timeout: ilsShortHTTPTimeout()}
 	ctx, cancel := context.WithTimeout(context.Background(), ilsShortHTTPTimeout())
 	defer cancel()
-	appID, token, regErr := uasclient.RegisterClient(ctx, hc, *gatewayURL, "ils-doctor", "uasclient/0.1")
+	appID, token, regErr := uasclient.RegisterClient(ctx, hc, *gatewayURL, "ils-doctor", "uasclient/0.1", "")
 	addCheck("register_client", regErr == nil, doctorIdentityDetail(regErr, appID, token))
 
 	wsOK := false

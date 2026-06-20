@@ -133,11 +133,12 @@ func RegisterAgent(ctx context.Context, hc *http.Client, gatewayURL, bearer, age
 // (no bearer required), so we send no Authorization header.
 //
 // Exported for cmd/ils/doctor.
-func RegisterClient(ctx context.Context, hc *http.Client, gatewayURL, name, version string) (appID, wsToken string, err error) {
+func RegisterClient(ctx context.Context, hc *http.Client, gatewayURL, name, version, agentID string) (appID, wsToken string, err error) {
 	body, _ := json.Marshal(map[string]interface{}{
-		"type":    "client",
-		"name":    name,
-		"version": version,
+		"type":     "client",
+		"name":     name,
+		"agent_id": agentID,
+		"version":  version,
 	})
 	req, err := http.NewRequestWithContext(ctx, "POST", HTTPBase(gatewayURL)+"/register/client", bytes.NewReader(body))
 	if err != nil {

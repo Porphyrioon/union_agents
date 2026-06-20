@@ -96,6 +96,7 @@ func main() {
 		var req struct {
 			Type    string `json:"type"`
 			Name    string `json:"name"`
+			AgentID string `json:"agent_id"`
 			Version string `json:"version"`
 		}
 		if err := json.NewDecoder(r.Body).Decode(&req); err != nil {
@@ -103,7 +104,7 @@ func main() {
 			return
 		}
 
-		identity, token, err := gateway.RegisterClient(req.Name)
+		identity, token, err := gateway.RegisterClient(req.Name, req.AgentID)
 		if err != nil {
 			writeJSON(w, http.StatusInternalServerError, map[string]string{"error": err.Error()})
 			return
