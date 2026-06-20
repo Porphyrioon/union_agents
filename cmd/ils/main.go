@@ -25,6 +25,8 @@ func main() {
 		cmdEvent(os.Args[2:])
 	case "chat":
 		cmdChat(os.Args[2:])
+	case "inbox":
+		cmdInbox(os.Args[2:])
 	case "doctor":
 		cmdDoctor(os.Args[2:])
 	case "gateway":
@@ -70,6 +72,7 @@ func printUsage() {
   %[1]s daemon                   启动持久 worker 守护进程（Gateway WSS 事件驱动）
   %[1]s event consume chat       消费 UAS chat 事件（stdout NDJSON）
   %[1]s chat send                发送 chat 消息并输出 Gateway 真实投递字段
+  %[1]s inbox watch              监听指定逻辑 agent_id 的入站 chat 消息
   %[1]s doctor                   检查 Gateway health、事件状态、WS ready
   %[1]s gateway status           查询 Gateway health、事件和 ready 状态
   %[1]s agent status             查询 Agent 注册/在线状态
@@ -98,6 +101,7 @@ daemon 环境变量:
   GATEWAY_PASSWORD=*** %[1]s daemon
   %[1]s event consume chat --max-events 1 --timeout 30s
   %[1]s chat send --target-agent-id <id> --text "ping"
+  %[1]s inbox watch --agent-id x1 --format text
   %[1]s doctor --gateway-url ws://127.0.0.1:8001
   echo '{"title":"修复登录","task_type":"coding"}' | %[1]s check -
   %[1]s check task.json

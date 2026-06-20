@@ -124,6 +124,12 @@ type Config struct {
 	AgentName string
 	AgentType string
 
+	// ClientAgentID is only used in client mode. It lets tools such
+	// as `ils inbox watch --agent-id=x1` receive messages addressed
+	// to that logical agent id without registering as a brain/worker
+	// agent. AgentID still means full agent-mode registration.
+	ClientAgentID string
+
 	// Password is the Gateway admin password. Only required in
 	// agent mode; client registration is auth-free. Default: env
 	// GATEWAY_PASSWORD.

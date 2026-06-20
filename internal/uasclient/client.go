@@ -150,6 +150,14 @@ func (c *Client) Status() Status {
 	}
 }
 
+// Subscribe installs the chat-event handler used by long-running
+// consumers such as `ils inbox watch`. It must be called before
+// Connect starts. The client still handles dedupe, ack, and
+// reconnect; the handler only decides what to do with each event.
+func (c *Client) Subscribe(handler func(context.Context, Event) error) {
+	c.cfg.OnEvent = handler
+}
+
 // Connect runs the reconnect loop until ctx is cancelled. Returns
 // nil on graceful shutdown (ctx cancelled), or the last error
 // otherwise. Even on error the function returns nil if the user
@@ -300,7 +308,7 @@ func (c *Client) acquireIdentity(ctx context.Context) error {
 		}
 		return nil
 	}
-	appID, wsToken, err := RegisterClient(ctx, c.httpClient, c.cfg.GatewayURL, c.cfg.AgentName, "uasclient/0.1")
+	appID, wsToken, err := RegisterClient(ctx, c.httpClient, c.cfg.GatewayURL, c.cfg.AgentName, "uasclient/0.1", c.cfg.ClientAgentID)
 	if err != nil {
 		return fmt.Errorf("register client: %w", err)
 	}
