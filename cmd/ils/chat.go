@@ -61,6 +61,7 @@ func cmdChatSend(args []string) {
 	gatewayURL := fs.String("gateway-url", envOr("GATEWAY_URL", "ws://111.228.42.18:8001"), "UAS Gateway base URL")
 	from := fs.String("from", envOr("AGENT_NAME", defaultHostName("-ils-cli")), "sender display name")
 	fromAgentID := fs.String("from-agent-id", os.Getenv("AGENT_ID"), "sender agent id for agent replies")
+	fromProfile := fs.String("from-profile", "", "load sender agent_id from profile (--from-agent-id wins)")
 	targetAgentID := fs.String("target-agent-id", "", "target agent id; empty broadcasts to OB clients")
 	text := fs.String("text", "", "message text")
 	convID := fs.String("conv-id", "", "conversation id")
@@ -76,6 +77,20 @@ func cmdChatSend(args []string) {
 		os.Exit(2)
 	}
 
+	ident, err := resolveFromProfile(*fromProfile, *fromAgentID, *from)
+	if err != nil {
+		fmt.Fprintf(os.Stderr, "chat send: %v\n", err)
+		os.Exit(2)
+	}
+	effectiveFrom := ident.from
+	if effectiveFrom == "" {
+		effectiveFrom = *from
+	}
+	effectiveFromAgentID := ident.fromAgentID
+	if effectiveFromAgentID == "" {
+		effectiveFromAgentID = *fromAgentID
+	}
+
 	cl := uasclient.New(uasclient.Config{
 		GatewayURL:  *gatewayURL,
 		AgentName:   "chat-send-onetime",
@@ -87,11 +102,11 @@ func cmdChatSend(args []string) {
 	defer cancel()
 
 	var sr *uasclient.SendResult
-	err := cl.RunOnce(ctx, func() error {
+	err = cl.RunOnce(ctx, func() error {
 		var err error
 		sr, err = cl.Send(ctx, uasclient.Outgoing{
-			From:          *from,
-			FromAgentID:   *fromAgentID,
+			From:          effectiveFrom,
+			FromAgentID:   effectiveFromAgentID,
 			TargetAgentID: *targetAgentID,
 			Text:          *text,
 			ConvID:        *convID,
@@ -111,6 +126,7 @@ func cmdChatRequest(args []string) {
 	gatewayURL := fs.String("gateway-url", envOr("GATEWAY_URL", "ws://111.228.42.18:8001"), "UAS Gateway base URL")
 	from := fs.String("from", envOr("AGENT_NAME", defaultHostName("-ils-cli")), "sender display name")
 	fromAgentID := fs.String("from-agent-id", os.Getenv("AGENT_ID"), "sender agent id for agent replies")
+	fromProfile := fs.String("from-profile", "", "load sender agent_id from profile (--from-agent-id wins)")
 	targetAgentID := fs.String("target-agent-id", "", "target agent id")
 	text := fs.String("text", "", "message text")
 	convID := fs.String("conv-id", "", "conversation id; auto-generated if empty")
@@ -130,6 +146,20 @@ func cmdChatRequest(args []string) {
 		*convID = fmt.Sprintf("a2a_%d", time.Now().UnixNano())
 	}
 
+	ident, err := resolveFromProfile(*fromProfile, *fromAgentID, *from)
+	if err != nil {
+		fmt.Fprintf(os.Stderr, "chat request: %v\n", err)
+		os.Exit(2)
+	}
+	effectiveFrom := ident.from
+	if effectiveFrom == "" {
+		effectiveFrom = *from
+	}
+	effectiveFromAgentID := ident.fromAgentID
+	if effectiveFromAgentID == "" {
+		effectiveFromAgentID = *fromAgentID
+	}
+
 	cl := uasclient.New(uasclient.Config{
 		GatewayURL:  *gatewayURL,
 		AgentName:   "chat-request-onetime",
@@ -144,10 +174,10 @@ func cmdChatRequest(args []string) {
 		accepted *uasclient.SendResult
 		reply    uasclient.Event
 	)
-	err := cl.RunOnce(ctx, func() error {
+	err = cl.RunOnce(ctx, func() error {
 		sr, err := cl.Send(ctx, uasclient.Outgoing{
-			From:          *from,
-			FromAgentID:   *fromAgentID,
+			From:          effectiveFrom,
+			FromAgentID:   effectiveFromAgentID,
 			TargetAgentID: *targetAgentID,
 			Text:          *text,
 			ConvID:        *convID,
@@ -160,8 +190,8 @@ func cmdChatRequest(args []string) {
 		}
 		accepted = sr
 		evt, err := cl.Request(ctx, uasclient.Outgoing{
-			From:          *from,
-			FromAgentID:   *fromAgentID,
+			From:          effectiveFrom,
+			FromAgentID:   effectiveFromAgentID,
 			TargetAgentID: *targetAgentID,
 			Text:          *text,
 			ConvID:        *convID,
