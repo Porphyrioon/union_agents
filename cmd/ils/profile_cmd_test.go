@@ -36,3 +36,15 @@ func TestProfileCmdGetMissing(t *testing.T) {
 		t.Fatal("get missing should error")
 	}
 }
+
+func TestProfileCmdGetJSONFlagBeforeName(t *testing.T) {
+	newProfileStoreDir(t)
+	_ = profileSet(Profile{Name: "x1", AgentID: "x1"})
+	var out, errOut bytes.Buffer
+	if e := runProfileCmd([]string{"get", "--json", "x1"}, &out, &errOut); e != nil {
+		t.Fatalf("get --json x1: %v (stderr=%q)", e, errOut.String())
+	}
+	if !strings.Contains(out.String(), `"agent_id"`) {
+		t.Fatalf("--json output should contain agent_id: %q", out.String())
+	}
+}

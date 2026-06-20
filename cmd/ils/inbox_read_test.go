@@ -107,6 +107,24 @@ func TestInboxReadLinesAndAllMutuallyExclusive(t *testing.T) {
 	}
 }
 
+func TestInboxReadUsesProfileFlag(t *testing.T) {
+	// Verify `inbox read --profile x1` (flag) works, not just positional.
+	newProfileStoreDir(t)
+	_ = profileSet(Profile{Name: "x1", AgentID: "x1"})
+	rt := t.TempDir()
+	t.Setenv("ILS_RUNTIME_HOME", rt)
+	inboxPath := profilePaths(rt, "x1").inbox
+	writeInboxLines(t, inboxPath, []string{mkLine(1)})
+
+	var out bytes.Buffer
+	if err := runInboxRead(inboxReadOptions{Profile: "x1", Lines: 0, All: true, JSON: false}, &out); err != nil {
+		t.Fatalf("read --profile x1: %v", err)
+	}
+	if !strings.Contains(out.String(), "msg_1") {
+		t.Fatalf("output missing msg_1: %q", out.String())
+	}
+}
+
 func TestInboxTailFollow(t *testing.T) {
 	newProfileStoreDir(t)
 	_ = profileSet(Profile{Name: "x1", AgentID: "x1"})
