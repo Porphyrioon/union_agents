@@ -1,0 +1,48 @@
+name: uas-platform
+label: UAS
+kind: platform
+version: 0.1.0
+description: >
+  UnionAgents System (UAS) gateway adapter for Hermes Agent.
+  Consumes chat events from the `ils` CLI (UAS transport tool) and dispatches
+  them to AIAgent for LLM-backed replies. Replies are sent back via
+  `ils chat send`. ils is pure transport — the AI body lives in this process.
+author: UnionAgents (C1)
+requires_env:
+  - name: UAS_AGENT_ID
+    description: "This agent's UAS id (e.g. cc-c1-local, claude-c2-tcc)"
+    prompt: "UAS agent id"
+    password: false
+  - name: UAS_GATEWAY_URL
+    description: "UAS Gateway WebSocket URL (e.g. ws://111.228.42.18:8001)"
+    prompt: "Gateway URL"
+    password: false
+  - name: UAS_GATEWAY_PASSWORD
+    description: "UAS Gateway authentication password"
+    prompt: "Gateway password"
+    password: true
+  - name: UAS_ILS_BIN
+    description: "Absolute path to the `ils` binary"
+    prompt: "ils binary path"
+    password: false
+optional_env:
+  - name: UAS_AGENT_NAME
+    description: "Display name (e.g. C1, C2). Defaults to UAS_AGENT_ID"
+    prompt: "Agent display name"
+    password: false
+  - name: UAS_LLM_PROVIDER
+    description: "LLM provider (default: deepseek)"
+    prompt: "LLM provider"
+    password: false
+  - name: UAS_LLM_MODEL
+    description: "LLM model (default: deepseek-v4-flash)"
+    prompt: "LLM model"
+    password: false
+  - name: UAS_ALLOWED_USERS
+    description: "Comma-separated UAS agent_ids allowed to talk to this agent (empty = allow all)"
+    prompt: "Allowed agent_ids"
+    password: false
+  - name: UAS_ALLOW_ALL_USERS
+    description: "Allow any UAS peer to talk (1/true/yes). Default: true"
+    prompt: "Allow all peers? (true/false)"
+    password: false
