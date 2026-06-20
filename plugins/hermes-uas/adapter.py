@@ -31,8 +31,10 @@ docs/git-plan-hermes-adapter.md in the union_agents repo).
 from __future__ import annotations
 
 import asyncio
+import json
 import logging
 import os
+import random
 from typing import Any, Dict, Optional
 
 from gateway.platforms.base import (
@@ -45,6 +47,33 @@ logger = logging.getLogger(__name__)
 
 
 PLATFORM_NAME = "uas"
+
+
+class ExponentialBackoff:
+    """Backoff with full jitter, capped.
+
+    Used by the consumer loop to avoid hot-respawn when the ils subprocess
+    crashes or the Gateway is briefly unreachable. Reset on a successful
+    spawn so a single late failure doesn't permanently slow recovery.
+    """
+
+    def __init__(self, *, start: float = 1.0, cap: float = 30.0,
+                 factor: float = 2.0, jitter: bool = True):
+        self.start = start
+        self.cap = cap
+        self.factor = factor
+        self.jitter = jitter
+        self._current = start
+
+    def reset(self) -> None:
+        self._current = self.start
+
+    def next(self) -> float:
+        delay = min(self._current, self.cap)
+        self._current = min(self._current * self.factor, self.cap)
+        if self.jitter:
+            delay = random.uniform(0.0, delay)
+        return delay
 
 
 class UASAdapter(BasePlatformAdapter):
@@ -104,6 +133,7 @@ class UASAdapter(BasePlatformAdapter):
         self._consumer_task: Optional[asyncio.Task] = None
         self._agents: Dict[str, Any] = {}  # conv_id -> AIAgent (filled in M3)
         self._agents_lock = asyncio.Lock()
+        self._backoff = ExponentialBackoff(start=1.0, cap=30.0)
 
         logger.info(
             "UASAdapter init: agent_id=%s name=%s gateway=%s model=%s",
@@ -114,17 +144,157 @@ class UASAdapter(BasePlatformAdapter):
         )
 
     # ------------------------------------------------------------------
-    # Lifecycle (M1: no-op; M2 wires consumer loop)
+    # Lifecycle — M2: connect spawns consumer task; disconnect cancels
     # ------------------------------------------------------------------
 
     async def connect(self) -> bool:
-        logger.info("UASAdapter.connect() — M1 stub (no-op)")
+        if self._consumer_task and not self._consumer_task.done():
+            logger.warning("UASAdapter.connect: consumer already running")
+            return True
+        self._backoff = ExponentialBackoff(start=1.0, cap=30.0)
+        self._consumer_task = asyncio.create_task(
+            self._run_consumer_loop(), name=f"uas-consumer-{self.agent_id}"
+        )
         self._mark_connected()
+        logger.info(
+            "UASAdapter.connect: consumer task started agent_id=%s",
+            self.agent_id,
+        )
         return True
 
     async def disconnect(self) -> None:
-        logger.info("UASAdapter.disconnect() — M1 stub (no-op)")
+        logger.info("UASAdapter.disconnect: stopping consumer")
+        task = self._consumer_task
+        self._consumer_task = None
+        if task and not task.done():
+            task.cancel()
+            try:
+                await task
+            except (asyncio.CancelledError, Exception):
+                pass
+        proc = self._consumer_proc
+        self._consumer_proc = None
+        if proc is not None and proc.returncode is None:
+            try:
+                proc.terminate()
+                try:
+                    await asyncio.wait_for(proc.wait(), timeout=3.0)
+                except asyncio.TimeoutError:
+                    proc.kill()
+                    await proc.wait()
+            except ProcessLookupError:
+                pass
         self._mark_disconnected()
+
+    # ------------------------------------------------------------------
+    # Consumer loop (M2)
+    # ------------------------------------------------------------------
+
+    async def _run_consumer_loop(self) -> None:
+        """Long-running loop: spawn `ils event consume`, parse stdout,
+        dispatch each chat event. On crash, back off and respawn."""
+        while True:
+            try:
+                await self._spawn_and_pump()
+            except asyncio.CancelledError:
+                logger.info("UAS consumer loop cancelled")
+                raise
+            except Exception:
+                logger.exception("UAS consumer crashed; backing off")
+            delay = self._backoff.next()
+            logger.warning("UAS consumer respawn in %.2fs", delay)
+            try:
+                await asyncio.sleep(delay)
+            except asyncio.CancelledError:
+                raise
+
+    async def _spawn_and_pump(self) -> None:
+        """Spawn one ils consume child, pump its NDJSON stdout until exit."""
+        env = os.environ.copy()
+        if self.gateway_password:
+            env["GATEWAY_PASSWORD"] = self.gateway_password
+        # ils talks WS over the local network — proxies break it.
+        env["NO_PROXY"] = "*"
+        env["HTTP_PROXY"] = ""
+        env["HTTPS_PROXY"] = ""
+
+        argv = [
+            self.ils_bin,
+            "event", "consume", "chat",
+            "--agent-id", self.agent_id,
+            "--max-events", "0",
+            "--gateway-url", self.gateway_url,
+        ]
+        logger.info("UAS consumer spawn: %s", " ".join(argv))
+
+        proc = await asyncio.create_subprocess_exec(
+            *argv,
+            stdout=asyncio.subprocess.PIPE,
+            stderr=asyncio.subprocess.PIPE,
+            env=env,
+        )
+        self._consumer_proc = proc
+        self._backoff.reset()
+
+        assert proc.stdout is not None
+        try:
+            async for raw in proc.stdout:
+                line = raw.decode("utf-8", errors="replace").strip()
+                if not line:
+                    continue
+                try:
+                    event = json.loads(line)
+                except json.JSONDecodeError:
+                    logger.debug("UAS consumer: non-JSON line skipped: %s", line[:120])
+                    continue
+                if not isinstance(event, dict):
+                    continue
+                if event.get("type") != "chat":
+                    continue
+                # Fire-and-forget — M3 wires AIAgent + M5 reply.
+                asyncio.create_task(self._handle_event(event))
+        finally:
+            rc = await proc.wait()
+            self._consumer_proc = None
+            stderr_bytes = b""
+            if proc.stderr is not None:
+                try:
+                    stderr_bytes = await proc.stderr.read()
+                except Exception:
+                    pass
+            logger.warning(
+                "UAS consumer exited rc=%s stderr=%s",
+                rc,
+                stderr_bytes.decode("utf-8", errors="replace")[:500],
+            )
+
+    async def _handle_event(self, event: Dict[str, Any]) -> None:
+        """Per-event dispatcher. M2 logs the event; M3 calls AIAgent;
+        M5 sends the reply back via ils chat send."""
+        conv_id = event.get("conv_id") or event.get("conversation_id")
+        from_agent_id = event.get("from_agent_id") or event.get("from")
+        text = event.get("text")
+        if not (conv_id and from_agent_id and text):
+            logger.debug("UAS event missing required fields: %s", event)
+            return
+        if from_agent_id == self.agent_id:
+            return  # anti-loop
+        if (
+            not self.allow_all_users
+            and self.allowed_users
+            and from_agent_id not in self.allowed_users
+        ):
+            logger.info(
+                "UAS event from unauthorised peer ignored: %s", from_agent_id
+            )
+            return
+        logger.info(
+            "UAS event accepted conv=%s from=%s text_len=%d",
+            conv_id,
+            from_agent_id,
+            len(text),
+        )
+        # M3 will replace this with AIAgent dispatch + M5 reply send.
 
     # ------------------------------------------------------------------
     # Send (M1: stub returns failure; M5 wires ils chat send)
