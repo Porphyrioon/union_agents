@@ -8,6 +8,7 @@ import (
 	"io"
 	"os"
 	"os/signal"
+	"sync"
 	"syscall"
 	"time"
 
@@ -119,6 +120,9 @@ func runInboxWatch(ctx context.Context, opts inboxWatchOptions, out io.Writer) e
 	defer cancel()
 
 	seen := 0
+	done := make(chan struct{})
+	var doneOnce sync.Once
+	limited := opts.Once || opts.MaxEvents > 0
 	cfg := uasclient.Config{
 		GatewayURL:    opts.GatewayURL,
 		AgentName:     opts.AgentName,
@@ -138,12 +142,43 @@ func runInboxWatch(ctx context.Context, opts inboxWatchOptions, out io.Writer) e
 		}
 		seen++
 		if opts.Once || (opts.MaxEvents > 0 && seen >= opts.MaxEvents) {
-			cancel()
+			doneOnce.Do(func() {
+				close(done)
+				cancel()
+				go func() {
+					_ = cl.Close()
+				}()
+			})
 		}
 		return nil
 	})
 
-	return cl.Connect(ctx)
+	if !limited {
+		return cl.Connect(ctx)
+	}
+
+	errCh := make(chan error, 1)
+	go func() {
+		errCh <- cl.Connect(ctx)
+	}()
+	select {
+	case <-done:
+		_ = cl.Close()
+		select {
+		case <-errCh:
+		case <-time.After(2 * time.Second):
+		}
+		return nil
+	case err := <-errCh:
+		return err
+	case <-ctx.Done():
+		_ = cl.Close()
+		select {
+		case <-errCh:
+		case <-time.After(2 * time.Second):
+		}
+		return nil
+	}
 }
 
 func eventToInboxLine(e uasclient.Event, agentID string) inboxLine {
