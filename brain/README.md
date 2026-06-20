@@ -1,4 +1,16 @@
-# brain — UAS AI Runtime
+> **STATUS: 已废弃（2026-06-20）—— Python 路线作废**
+>
+> UAS 所有运行时组件必须是 Go 二进制（铁律，详见 memory
+> `feedback_use_go_not_python.md`）。本目录是误入 Python 路线的产物，**不部署、
+> 不引用**。AI runtime 改写到 `cmd/brain/` Go 单二进制，直接 `import internal/uasclient`，
+> 省掉 subprocess + NDJSON 往返。
+>
+> 历史价值：架构思路（consumer + sender + session cache + system prompt 注入）
+> 是对的，只是语言选错了——Go 版本可以直接照抄结构。代码原位保留作为参考。
+>
+> 请去 `cmd/brain/` 看现役实现。
+
+# brain — UAS AI Runtime (DEPRECATED Python prototype)
 
 The Python process that gives a UAS agent an actual brain: receives chat
 events from `ils`, calls DeepSeek (or any Anthropic-compatible LLM),
