@@ -581,7 +581,7 @@ func removeConnection(id string, conn *websocket.Conn) {
 // ── Identity registration ──────────────────────────────────────────────────
 
 // RegisterClient creates a new client identity and returns app_id + secret + token
-func RegisterClient(name string) (*AppIdentity, string, error) {
+func RegisterClient(name, agentID string) (*AppIdentity, string, error) {
 	appID := "cli_" + randString(16)
 	secret := randString(32)
 
@@ -589,12 +589,19 @@ func RegisterClient(name string) (*AppIdentity, string, error) {
 		AppID:        appID,
 		Secret:       secret,
 		Type:         "client",
+		AgentID:      agentID,
 		Name:         name,
 		RegisteredAt: time.Now().UTC(),
 		ExpiresAt:    time.Now().UTC().Add(time.Duration(TokenTTL) * time.Second),
 	}
 
 	identityDB.Store(appID, identity)
+	if agentID != "" {
+		agentIDToAppID.Store(agentID, appID)
+		if name != "" {
+			agentNameToAppID.Store(name, appID)
+		}
+	}
 
 	token := generateTokenForAppID(appID, secret)
 	return identity, token, nil
