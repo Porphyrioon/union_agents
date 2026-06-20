@@ -41,10 +41,14 @@ func cmdInbox(args []string) {
 		printInboxUsage(os.Stderr)
 		os.Exit(1)
 	}
-	switch args[0] {
-	case "watch":
-		cmdInboxWatch(args[1:])
-	default:
+		switch args[0] {
+		case "watch":
+			cmdInboxWatch(args[1:])
+		case "read":
+			cmdInboxRead(args[1:])
+		case "tail":
+			cmdInboxTail(args[1:])
+		default:
 		fmt.Fprintf(os.Stderr, "unknown inbox subcommand: %s\n", args[0])
 		printInboxUsage(os.Stderr)
 		os.Exit(1)
