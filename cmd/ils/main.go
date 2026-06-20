@@ -33,6 +33,11 @@ func main() {
 		cmdGateway(os.Args[2:])
 	case "agent":
 		cmdAgent(os.Args[2:])
+	case "profile":
+		if err := runProfileCmd(os.Args[2:], os.Stdout, os.Stderr); err != nil {
+			fmt.Fprintf(os.Stderr, "profile: %v\n", err)
+			os.Exit(1)
+		}
 	case "boundary":
 		cmdBoundary(os.Args[2:])
 	case "ws":
