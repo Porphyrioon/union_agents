@@ -33,19 +33,21 @@ func main() {
 		cmdGateway(os.Args[2:])
 	case "agent":
 		cmdAgent(os.Args[2:])
-		case "profile":
-			if err := runProfileCmd(os.Args[2:], os.Stdout, os.Stderr); err != nil {
-				fmt.Fprintf(os.Stderr, "profile: %v\n", err)
-				os.Exit(1)
-			}
-		case "local":
-			if len(os.Args) > 2 && os.Args[2] == "daemon" {
-				cmdLocalDaemon(os.Args[3:])
-			} else {
-				fmt.Fprintf(os.Stderr, "用法: %s local daemon --profiles x1,c1,z1\n", os.Args[0])
-				os.Exit(1)
-			}
-		case "boundary":
+	case "pr":
+		cmdPr(os.Args[2:])
+	case "profile":
+		if err := runProfileCmd(os.Args[2:], os.Stdout, os.Stderr); err != nil {
+			fmt.Fprintf(os.Stderr, "profile: %v\n", err)
+			os.Exit(1)
+		}
+	case "local":
+		if len(os.Args) > 2 && os.Args[2] == "daemon" {
+			cmdLocalDaemon(os.Args[3:])
+		} else {
+			fmt.Fprintf(os.Stderr, "用法: %s local daemon --profiles x1,c1,z1\n", os.Args[0])
+			os.Exit(1)
+		}
+	case "boundary":
 		cmdBoundary(os.Args[2:])
 	case "ws":
 		cmdWS(os.Args[2:])
@@ -93,6 +95,7 @@ func printUsage() {
   %[1]s doctor                   检查 Gateway health、事件状态、WS ready
   %[1]s gateway status           查询 Gateway health、事件和 ready 状态
   %[1]s agent status             查询 Agent 注册/在线状态
+  %[1]s pr merge <number>        Enforce C1 final-verdict gates before gh pr merge
   %[1]s boundary status          查询 UAS 边界清单（Lark/飞书仅外部参考，不进入链路）
   %[1]s bridge                   启动 Cockpit HTTP 桥（补全 ILS 字段 → 编排器）
   %[1]s bridge listen --dir <dir> 阻塞读取桥目录的 inbox socket（UAS bridge pipe）
