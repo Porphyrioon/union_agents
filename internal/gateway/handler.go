@@ -365,6 +365,24 @@ func Login(username, password string) (string, error) {
 	return "", fmt.Errorf("invalid credentials")
 }
 
+// LoginClient verifies admin credentials and optionally creates an identity-backed
+// client session. Legacy callers pass an empty agentID and receive the old admin
+// JWT. OB/cockpit callers pass agentID so replies can route back through
+// agentIDToAppID and the app_id-authenticated WebSocket path.
+func LoginClient(username, password, name, agentID string) (*AppIdentity, string, error) {
+	if agentID == "" {
+		token, err := Login(username, password)
+		return nil, token, err
+	}
+	if _, err := Login(username, password); err != nil {
+		return nil, "", err
+	}
+	if name == "" {
+		name = agentID
+	}
+	return RegisterClient(name, agentID)
+}
+
 // VerifyToken checks a token against HMAC signature and DB persistence.
 func VerifyToken(ctx context.Context, pool *pgxpool.Pool, token string) bool {
 	if token == "" {
