@@ -2,6 +2,7 @@ package main
 
 import (
 	"encoding/json"
+	"fmt"
 	"os"
 	"path/filepath"
 	"sync"
@@ -63,16 +64,29 @@ func TestProfileRm(t *testing.T) {
 func TestProfilesConcurrentWrite(t *testing.T) {
 	newProfileStoreDir(t)
 	var wg sync.WaitGroup
+	// Collect errors so a goroutine failure is NOT silently swallowed
+	// (root cause A from C1 review: `_ = profileSet(...)` hid races).
+	errCh := make(chan error, 20)
 	for i := 0; i < 20; i++ {
 		wg.Add(1)
 		go func(i int) {
 			defer wg.Done()
 			// distinct single-rune names a..t
 			name := "p" + string(rune('a'+i))
-			_ = profileSet(Profile{Name: name, AgentID: name})
+			if err := profileSet(Profile{Name: name, AgentID: name}); err != nil {
+				errCh <- fmt.Errorf("profileSet %s: %w", name, err)
+				return
+			}
+			errCh <- nil
 		}(i)
 	}
 	wg.Wait()
+	close(errCh)
+	for e := range errCh {
+		if e != nil {
+			t.Fatalf("concurrent profileSet failed: %v", e)
+		}
+	}
 	list, _ := profileList()
 	if len(list) != 20 {
 		t.Fatalf("after concurrent set: list len %d want 20", len(list))
