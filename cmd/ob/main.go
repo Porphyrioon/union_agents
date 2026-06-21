@@ -259,8 +259,17 @@ func handleEnrich(w http.ResponseWriter, r *http.Request) {
 	writeJSON(w, 200, result)
 }
 
-// handleAgents returns agent list from WS cache, falling back to HTTP proxy.
+// handleAgents returns active Gateway connections as chat targets, falling back
+// to the old orchestrator/cache path only when Gateway status is unavailable.
 func handleAgents(w http.ResponseWriter, r *http.Request) {
+	if agents, ok := gatewayAgents(); ok {
+		writeJSON(w, 200, map[string]any{
+			"agents": agents,
+			"source": "gateway_events_status",
+		})
+		return
+	}
+
 	cacheMut.RLock()
 	loaded := cacheLoaded
 	cacheMut.RUnlock()
@@ -278,6 +287,78 @@ func handleAgents(w http.ResponseWriter, r *http.Request) {
 
 	// Fallback to HTTP proxy
 	proxyToOrchestrator(w, "/agents")
+}
+
+func gatewayAgents() (map[string]any, bool) {
+	resp, err := httpClient.Get(gatewayHTTPBase() + "/events/status")
+	if err != nil {
+		slog.Warn("gateway agents status failed", "err", err)
+		return nil, false
+	}
+	defer resp.Body.Close()
+	if resp.StatusCode >= 300 {
+		slog.Warn("gateway agents status non-2xx", "status", resp.StatusCode)
+		return nil, false
+	}
+
+	var status struct {
+		Connections []struct {
+			ConnectionID string `json:"connection_id"`
+			ConsumerID   string `json:"consumer_id"`
+			AppID        string `json:"app_id"`
+			Kind         string `json:"kind"`
+			AgentID      string `json:"agent_id"`
+			AgentType    string `json:"agent_type"`
+			Ready        bool   `json:"ready"`
+			ReadyType    string `json:"ready_type"`
+			ConnectedAt  string `json:"connected_at"`
+			LastSeenAt   string `json:"last_seen_at"`
+		} `json:"connections"`
+	}
+	if err := json.NewDecoder(resp.Body).Decode(&status); err != nil {
+		slog.Warn("gateway agents decode failed", "err", err)
+		return nil, false
+	}
+
+	agents := make(map[string]any)
+	for _, conn := range status.Connections {
+		if conn.AgentID == "" || conn.AgentID == obAgentID {
+			continue
+		}
+		if !conn.Ready {
+			continue
+		}
+		agentType := conn.AgentType
+		if agentType == "" {
+			agentType = conn.Kind
+		}
+		agents[conn.AgentID] = map[string]any{
+			"id":            conn.AgentID,
+			"name":          conn.AgentID,
+			"agent_name":    conn.AgentID,
+			"agent_type":    agentType,
+			"type":          conn.Kind,
+			"status":        "online",
+			"ready":         conn.Ready,
+			"ready_type":    conn.ReadyType,
+			"connection_id": conn.ConnectionID,
+			"consumer_id":   conn.ConsumerID,
+			"app_id":        conn.AppID,
+			"connected_at":  conn.ConnectedAt,
+			"last_seen_at":  conn.LastSeenAt,
+		}
+	}
+	return agents, true
+}
+
+func gatewayHTTPBase() string {
+	base := gatewayURL
+	if strings.HasPrefix(base, "ws://") {
+		base = "http://" + strings.TrimPrefix(base, "ws://")
+	} else if strings.HasPrefix(base, "wss://") {
+		base = "https://" + strings.TrimPrefix(base, "wss://")
+	}
+	return strings.TrimSuffix(base, "/ws")
 }
 
 // handleTasks returns task stats from WS cache, falling back to HTTP proxy.
@@ -438,6 +519,13 @@ func handleWSMessage(msg WSMessage) {
 
 // refreshCache fetches fresh data from the orchestrator to populate the cache.
 func refreshCache() {
+	if agents, ok := gatewayAgents(); ok {
+		cacheMut.Lock()
+		agentCache = agents
+		cacheLoaded = true
+		cacheMut.Unlock()
+	}
+
 	// Fetch agents
 	resp, err := httpClient.Get(orchestratorURL + "/agents")
 	if err != nil {
