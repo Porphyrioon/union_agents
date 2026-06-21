@@ -6,6 +6,7 @@ import (
 	"os"
 	"path/filepath"
 	"sort"
+	"strings"
 	"time"
 )
 
@@ -30,27 +31,64 @@ type profileFile struct {
 }
 
 // lockProfiles acquires a cross-process lock on profiles.json via a
-// .lock file with O_CREATE|O_EXCL, retrying for ~2s with 10ms backoff.
-// On Windows, O_EXCL maps to CREATE_NEW (atomic-existence check). This
-// protects the write path from concurrent `ils profile set/rm` calls in
-// different terminals — a sync.Mutex only guards within one process.
+// .lock file with O_CREATE|O_EXCL, retrying with exponential backoff up
+// to a 10s deadline. On Windows, O_EXCL maps to CREATE_NEW (atomic
+// existence check). This protects the write path from concurrent
+// `ils profile set/rm` calls in different terminals — a sync.Mutex only
+// guards within one process.
+//
+// Windows-specific: when one goroutine creates the lock, another
+// deletes it, and a third tries to create it in the brief window the
+// file is being unlinked, Windows returns ERROR_SHARING_VIOLATION
+// ("Access is denied") rather than ERROR_FILE_EXISTS. os.IsExist does
+// NOT match that, so we retry on ANY create error whose message
+// indicates contention ("exists" or "denied"), and only fail fast on
+// genuinely fatal errors (e.g. the parent dir missing).
 func lockProfiles() (unlock func(), err error) {
 	lockPath := profilesJSONPath() + ".lock"
 	if err := os.MkdirAll(filepath.Dir(lockPath), 0o755); err != nil {
 		return nil, err
 	}
-	for i := 0; i < 200; i++ {
+	deadline := time.Now().Add(10 * time.Second)
+	backoff := 2 * time.Millisecond
+	const maxBackoff = 50 * time.Millisecond
+	for {
 		f, err := os.OpenFile(lockPath, os.O_CREATE|os.O_EXCL|os.O_WRONLY, 0o644)
 		if err == nil {
 			_ = f.Close()
 			return func() { _ = os.Remove(lockPath) }, nil
 		}
-		if !os.IsExist(err) {
+		// Retry on contention: file exists (POSIX/Windows) OR Windows
+		// sharing violation ("Access is denied" during create/unlink race).
+		// Any other error (e.g. permission denied on the dir itself) is fatal.
+		if !isLockContention(err) {
 			return nil, err
 		}
-		time.Sleep(10 * time.Millisecond)
+		if time.Now().After(deadline) {
+			return nil, fmt.Errorf("profiles.json locked by another process (10s timeout): %w", err)
+		}
+		time.Sleep(backoff)
+		backoff *= 2
+		if backoff > maxBackoff {
+			backoff = maxBackoff
+		}
 	}
-	return nil, fmt.Errorf("profiles.json locked by another process (timeout)")
+}
+
+// isLockContention returns true if err indicates the lock file is
+// contended (exists, or Windows sharing-violation during a create/
+// unlink race) and the caller should retry.
+func isLockContention(err error) bool {
+	if err == nil {
+		return false
+	}
+	if os.IsExist(err) {
+		return true
+	}
+	// Windows ERROR_SHARING_VIOLATION surfaces as "Access is denied"
+	// during the create/unlink race window; os.IsExist misses it.
+	msg := err.Error()
+	return strings.Contains(msg, "Access is denied") || strings.Contains(msg, "being used by another process")
 }
 
 func profilesJSONPath() string {
