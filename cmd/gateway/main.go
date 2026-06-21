@@ -72,17 +72,24 @@ func main() {
 		var req struct {
 			Username string `json:"username"`
 			Password string `json:"password"`
+			Name     string `json:"name"`
+			AgentID  string `json:"agent_id"`
 		}
 		if err := json.NewDecoder(r.Body).Decode(&req); err != nil {
 			writeJSON(w, http.StatusBadRequest, map[string]string{"error": "invalid body"})
 			return
 		}
-		token, err := gateway.Login(req.Username, req.Password)
+		identity, token, err := gateway.LoginClient(req.Username, req.Password, req.Name, req.AgentID)
 		if err != nil {
 			writeJSON(w, http.StatusUnauthorized, map[string]string{"error": err.Error()})
 			return
 		}
-		writeJSON(w, http.StatusOK, map[string]string{"token": token})
+		resp := map[string]string{"token": token}
+		if identity != nil {
+			resp["app_id"] = identity.AppID
+			resp["expires_at"] = identity.ExpiresAt.Format(time.RFC3339)
+		}
+		writeJSON(w, http.StatusOK, resp)
 	})
 
 	mux.HandleFunc("POST /auth/logout", func(w http.ResponseWriter, r *http.Request) {
