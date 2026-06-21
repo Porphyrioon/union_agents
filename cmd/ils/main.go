@@ -33,7 +33,19 @@ func main() {
 		cmdGateway(os.Args[2:])
 	case "agent":
 		cmdAgent(os.Args[2:])
-	case "boundary":
+		case "profile":
+			if err := runProfileCmd(os.Args[2:], os.Stdout, os.Stderr); err != nil {
+				fmt.Fprintf(os.Stderr, "profile: %v\n", err)
+				os.Exit(1)
+			}
+		case "local":
+			if len(os.Args) > 2 && os.Args[2] == "daemon" {
+				cmdLocalDaemon(os.Args[3:])
+			} else {
+				fmt.Fprintf(os.Stderr, "用法: %s local daemon --profiles x1,c1,z1\n", os.Args[0])
+				os.Exit(1)
+			}
+		case "boundary":
 		cmdBoundary(os.Args[2:])
 	case "ws":
 		cmdWS(os.Args[2:])
@@ -72,7 +84,12 @@ func printUsage() {
   %[1]s daemon                   启动持久 worker 守护进程（Gateway WSS 事件驱动）
   %[1]s event consume chat       消费 UAS chat 事件（stdout NDJSON）
   %[1]s chat send                发送 chat 消息并输出 Gateway 真实投递字段
-  %[1]s inbox watch              监听指定逻辑 agent_id 的入站 chat 消息
+	  %[1]s inbox watch              监听指定逻辑 agent_id 的入站 chat 消息
+	  %[1]s inbox read <profile> [--lines N] [--all]   读本地 inbox(默认最后 50 行)
+	  %[1]s inbox tail <profile> [--lines N] [--follow]  尾读本地 inbox(--follow 阻塞)
+	  %[1]s profile list|set|get|rm   管理 local agent profiles
+	  %[1]s local daemon --profiles x1,c1,z1   多 profile client-mode inbox daemon
+	  %[1]s chat send --from-profile <name> --target-agent-id <id> --text "..."  (--from-agent-id 仍优先)
   %[1]s doctor                   检查 Gateway health、事件状态、WS ready
   %[1]s gateway status           查询 Gateway health、事件和 ready 状态
   %[1]s agent status             查询 Agent 注册/在线状态
