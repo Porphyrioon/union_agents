@@ -39,6 +39,11 @@ func main() {
 	defer scannerCancel()
 	go orchestrator.RunScanLoop(scannerCtx, pool)
 
+	// ── Cron scheduler background loop (T2) ─────────────────────
+	cronCtx, cronCancel := context.WithCancel(context.Background())
+	defer cronCancel()
+	go orchestrator.RunCronLoop(cronCtx, pool)
+
 	// ── HTTP Router (stdlib) ─────────────────────────────────────
 	mux := http.NewServeMux()
 
@@ -69,6 +74,12 @@ func main() {
 	mux.HandleFunc("GET /config/feishu-webhook", orchestrator.ConfigFeishuWebhookGet)
 	mux.HandleFunc("PUT /config/feishu-webhook", orchestrator.ConfigFeishuWebhookPut)
 	mux.HandleFunc("GET /metrics", orchestrator.Metrics)
+	mux.HandleFunc("POST /cron-schedules", orchestrator.CreateCronSchedule)
+	mux.HandleFunc("GET /cron-schedules", orchestrator.ListCronSchedules)
+	mux.HandleFunc("GET /cron-schedules/{id}", orchestrator.GetCronSchedule)
+	mux.HandleFunc("DELETE /cron-schedules/{id}", orchestrator.DeleteCronSchedule)
+	mux.HandleFunc("GET /cron-events", orchestrator.ListCronEvents)
+
 
 	// Middleware chain: recover → log → timeout
 	handler := recoverMiddleware(loggingMiddleware(mux))
