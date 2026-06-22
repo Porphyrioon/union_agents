@@ -341,7 +341,7 @@ func isCronDue(expr string, lastTriggered *time.Time, now time.Time) bool {
 	}
 	// Day of week: cron uses 0=Sun, Go uses 0=Sun
 	dow := int(now.Weekday())
-	if !fieldMatches(fields[4], dow) {
+	if !fieldMatches(fields[4], dow) && !(dow == 0 && fieldMatches(fields[4], 7)) {
 		return false
 	}
 
