@@ -5,7 +5,7 @@ dist/
 *.dll
 *.dylib
 *.so
-orchestrator
+/orchestrator
 
 # Go build artifacts
 *.out
