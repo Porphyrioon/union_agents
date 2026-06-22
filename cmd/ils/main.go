@@ -29,6 +29,8 @@ func main() {
 		cmdInbox(os.Args[2:])
 	case "doctor":
 		cmdDoctor(os.Args[2:])
+	case "audit":
+		cmdAudit(os.Args[2:])
 	case "gateway":
 		cmdGateway(os.Args[2:])
 	case "agent":
@@ -93,6 +95,7 @@ func printUsage() {
 	  %[1]s local daemon --profiles x1,c1,z1   多 profile client-mode inbox daemon
 	  %[1]s chat send --from-profile <name> --target-agent-id <id> --text "..."  (--from-agent-id 仍优先)
   %[1]s doctor                   检查 Gateway health、事件状态、WS ready
+  %[1]s audit verify             校验 cron_events 审计轨迹（task_id 完整性/无重复触发）
   %[1]s gateway status           查询 Gateway health、事件和 ready 状态
   %[1]s agent status             查询 Agent 注册/在线状态
   %[1]s pr merge <number>        Enforce C1 final-verdict gates before gh pr merge
