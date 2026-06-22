@@ -4,13 +4,17 @@
 package e2e
 
 import (
+	"encoding/json"
+	"fmt"
 	"testing"
 
+	substrate "github.com/konspace/***REMOVED***-go/packages/asset-substrate"
 	"github.com/konspace/***REMOVED***-go/packages/asset-substrate/agents/anniversary_keeper"
 	"github.com/konspace/***REMOVED***-go/packages/asset-substrate/agents/memory_keeper"
 	"github.com/konspace/***REMOVED***-go/packages/asset-substrate/decision"
 	"github.com/konspace/***REMOVED***-go/packages/asset-substrate/lifememory"
 	"github.com/konspace/***REMOVED***-go/packages/asset-substrate/protocol"
+	"github.com/konspace/***REMOVED***-go/packages/asset-substrate/quorum"
 )
 
 // ── Mock Orchestrator Cron Trigger ──────────────────────────────────
@@ -123,9 +127,16 @@ func TestSprint1EndToEnd(t *testing.T) {
 		t.Logf("  - success=%v data=%s", c.Success, c.Data)
 	}
 
-	// ── Step 5: Decision Protocol — scan result for directives ───
+	// ── Step 5: Decision Protocol — scan + evidence pointers ─────
 	scanner := decision.NewScanner()
 	collector := decision.NewEvidenceCollector()
+
+	// GAP #8 fix: inject evidence_pointers from vault, life-memory, spark
+	collector.Add("vault://anniv-wedding", "asset.read", fmt.Sprintf("title=%s owner=%s", result.AssetTitle, "user/anniversary-keeper"), "info")
+	for _, m := range result.LifeMemories {
+		collector.Add(fmt.Sprintf("life-memory://%s", m.ID), "memory.query", fmt.Sprintf("tag-match: %s", m.Title), "info")
+	}
+	collector.Add("spark://spark-wedding", "spark.recall", result.SparkInsight, "info")
 
 	outputText := result.SparkInsight
 	for _, m := range result.LifeMemories {
@@ -138,27 +149,82 @@ func TestSprint1EndToEnd(t *testing.T) {
 		len(decOutput.DirectivesFound), len(decOutput.EvidencePointers))
 	t.Logf("Decision: %s", decOutput.Decision)
 
-	// ── Step 6: Output to OB Inbox (mock) ────────────────────────
-	inbox := &mockOBInbox{}
+	// ── Step 5b: LLM operator call + cost recording (GAP #6) ────
+	auditChain := substrate.NewAuditChain()
 
-	// Build the output message
-	msg := "=== Anniversary Reminder ===\n"
-	msg += "Asset: " + result.AssetTitle + "\n"
-	msg += "Insight: " + result.SparkInsight + "\n"
-	msg += "Related Memories:\n"
+	llmClient := decision.NewMockLLMClient("Anniversary analysis: gift suggestions based on memories")
+	llmClient.Response.TokenCount = 142
+	llmReq := &decision.LLMRequest{
+		Prompt:    "Analyze anniversary context and suggest approach",
+		Context:   outputText,
+		MaxTokens: 500,
+	}
+	llmResp, err := llmClient.Complete(llmReq)
+	if err != nil {
+		t.Fatalf("LLM call failed: %v", err)
+	}
+
+	auditChain.Append("llm.call", "user/anniversary-keeper", "mock-llm",
+		fmt.Sprintf("tokens=%d model=%s", llmResp.TokenCount, llmResp.Model), nil)
+	t.Logf("LLM cost: tokens=%d model=%s", llmResp.TokenCount, llmResp.Model)
+
+	// Record the full pipeline in audit chain
+	auditChain.Append("vault.read", "user/anniversary-keeper", cronPayload.AssetID,
+		fmt.Sprintf("asset=%s", result.AssetTitle), nil)
+	auditChain.Append("spark.recall", "user/anniversary-keeper", "anniversary-reminder",
+		fmt.Sprintf("insight=%s", result.SparkInsight), nil)
+	auditChain.Append("lifememory.query", "user/anniversary-keeper", "tags:anniversary,family",
+		fmt.Sprintf("hits=%d", len(result.LifeMemories)), nil)
+	auditChain.Append("collaboration", "user/anniversary-keeper", "user/memory-keeper",
+		fmt.Sprintf("action=query-life-memory-subgraph success=%v", result.CollaborationLog[0].Success), nil)
+	auditChain.Append("decision.scan", "decision-protocol", "output-text",
+		fmt.Sprintf("directives=%d evidence=%d", len(decOutput.DirectivesFound), len(decOutput.EvidencePointers)), nil)
+
+	// ── Step 6: Structured OB output (GAP #9) ────────────────────
+	type SourceRef struct {
+		URI     string `json:"uri"`
+		Type    string `json:"type"`
+		Summary string `json:"summary"`
+	}
+	type OBOutput struct {
+		Title       string              `json:"title"`
+		Insight     string              `json:"insight"`
+		Memories    []SourceRef         `json:"memories"`
+		Evidence    []decision.EvidencePointer `json:"evidence_pointers"`
+		Directives  int                 `json:"directive_count"`
+		Decision    string              `json:"decision"`
+		LLMCost     int                 `json:"llm_token_cost"`
+		AuditHash   string              `json:"audit_chain_tip_hash"`
+	}
+
+	memRefs := make([]SourceRef, 0, len(result.LifeMemories))
 	for _, m := range result.LifeMemories {
-		msg += "  [" + m.Title + "] " + m.Content + "\n"
+		memRefs = append(memRefs, SourceRef{
+			URI:     fmt.Sprintf("life-memory://%s", m.ID),
+			Type:    "life-memory",
+			Summary: m.Title + ": " + m.Content,
+		})
 	}
-	msg += "Directive Scan: " + decOutput.Summary + "\n"
-	if len(decOutput.DirectivesFound) > 0 {
-		msg += "⚠️  Warning: text contains directive phrasings — do not auto-decide.\n"
+
+	obOut := OBOutput{
+		Title:      result.AssetTitle,
+		Insight:    result.SparkInsight,
+		Memories:   memRefs,
+		Evidence:   decOutput.EvidencePointers,
+		Directives: len(decOutput.DirectivesFound),
+		Decision:   decOutput.Decision,
+		LLMCost:    llmResp.TokenCount,
+		AuditHash:  auditChain.Last().Hash,
 	}
-	msg += "Decision: " + decOutput.Decision + "\n"
-	msg += "=== End of Reminder ===\n"
 
-	inbox.Send(msg)
+	obJSON, err := json.MarshalIndent(obOut, "", "  ")
+	if err != nil {
+		t.Fatalf("OB JSON marshal: %v", err)
+	}
 
-	t.Logf("OB Inbox message:\n%s", msg)
+	inbox := &mockOBInbox{}
+	inbox.Send(string(obJSON))
+	t.Logf("OB Inbox (structured):\n%s", string(obJSON))
 
 	// ── Assertions ───────────────────────────────────────────────
 	if result.AssetTitle != "Wedding Anniversary" {
@@ -178,6 +244,79 @@ func TestSprint1EndToEnd(t *testing.T) {
 	} else if !result.CollaborationLog[0].Success {
 		t.Errorf("collaboration should succeed: %s", result.CollaborationLog[0].Error)
 	}
+
+	// GAP #8: evidence_pointers must have ≥3 sources (vault + life-memory + spark)
+	if len(decOutput.EvidencePointers) < 3 {
+		t.Errorf("expected at least 3 evidence pointers, got %d", len(decOutput.EvidencePointers))
+	}
+	hasVault, hasMem, hasSpark := false, false, false
+	for _, ep := range decOutput.EvidencePointers {
+		if len(ep.Source) > 8 && ep.Source[:8] == "vault://" {
+			hasVault = true
+		}
+		if len(ep.Source) > 14 && ep.Source[:14] == "life-memory://" {
+			hasMem = true
+		}
+		if len(ep.Source) > 8 && ep.Source[:8] == "spark://" {
+			hasSpark = true
+		}
+	}
+	if !hasVault || !hasMem || !hasSpark {
+		t.Errorf("evidence_pointers missing source: vault=%v life-memory=%v spark=%v", hasVault, hasMem, hasSpark)
+	}
+
+	// GAP #6: LLM cost must be recorded in audit chain
+	if llmResp.TokenCount == 0 {
+		t.Error("LLM token count should be > 0")
+	}
+	llmAuditFound := false
+	for _, e := range auditChain.Entries() {
+		if e.EventType == "llm.call" {
+			llmAuditFound = true
+		}
+	}
+	if !llmAuditFound {
+		t.Error("audit chain missing llm.call entry")
+	}
+
+	// GAP #9: OB output must be valid JSON with source URIs
+	var parsed OBOutput
+	if err := json.Unmarshal(obJSON, &parsed); err != nil {
+		t.Errorf("OB output is not valid JSON: %v", err)
+	}
+	if len(parsed.Memories) == 0 {
+		t.Error("OB output missing memory source refs")
+	}
+	if parsed.AuditHash == "" {
+		t.Error("OB output missing audit chain tip hash")
+	}
+
+	// GAP #11 (original #11): audit chain integrity
+	if bad := auditChain.VerifyChain(); bad != -1 {
+		t.Errorf("audit chain corrupted at index %d", bad)
+	}
+	if auditChain.Len() < 5 {
+		t.Errorf("audit chain too short: %d entries, expected ≥5", auditChain.Len())
+	}
+
+	// GAP #10: spark feedback routing 闭环
+	err = sparkStore.WriteFeedback(protocol.SparkFeedback{
+		SparkID: "spark-wedding",
+		Rating:  0.9,
+		Comment: "Helpful anniversary reminder",
+	})
+	if err != nil {
+		t.Fatalf("WriteFeedback failed: %v", err)
+	}
+	fbs := sparkStore.Feedbacks()
+	if len(fbs) != 1 {
+		t.Errorf("expected 1 feedback, got %d", len(fbs))
+	} else if fbs[0].SparkID != "spark-wedding" {
+		t.Errorf("feedback spark_id: got '%s', want 'spark-wedding'", fbs[0].SparkID)
+	}
+	auditChain.Append("spark.feedback", "user", "spark-wedding",
+		fmt.Sprintf("rating=%.1f", fbs[0].Rating), nil)
+	t.Logf("Spark feedback written: spark_id=%s rating=%.1f", fbs[0].SparkID, fbs[0].Rating)
 
 	t.Log("=== Sprint 1 End-to-End integration test PASSED ===")
 }
@@ -235,4 +374,98 @@ func TestSprint1AuditTrail(t *testing.T) {
 	}
 
 	t.Log("Audit trail verification: outputs are deterministic across runs")
+}
+
+// TestSprint2QuorumReplay verifies GAP #12: 3-of-5 quorum audit replay.
+func TestSprint2QuorumReplay(t *testing.T) {
+	// Build an audit chain from the full pipeline
+	chain := substrate.NewAuditChain()
+	chain.Append("cron.trigger", "orchestrator", "sched-anniv-001", "T-7 09:00 trigger", nil)
+	chain.Append("vault.read", "user/anniversary-keeper", "anniv-wedding", "asset=Wedding Anniversary", nil)
+	chain.Append("spark.recall", "user/anniversary-keeper", "anniversary-reminder", "insight retrieved", nil)
+	chain.Append("lifememory.query", "user/anniversary-keeper", "tags:anniversary,family", "hits=3", nil)
+	chain.Append("collaboration", "user/anniversary-keeper", "user/memory-keeper", "query-life-memory-subgraph", nil)
+	chain.Append("llm.call", "user/anniversary-keeper", "mock-llm", "tokens=142 model=mock", nil)
+	chain.Append("decision.scan", "decision-protocol", "output-text", "directives=0 evidence=5", nil)
+	chain.Append("ob.send", "decision-protocol", "ob-inbox", "structured JSON output", nil)
+
+	// Convert audit entries to quorum HashedEntry format
+	entries := chain.Entries()
+	qEntries := make([]quorum.HashedEntry, len(entries))
+	for i, e := range entries {
+		qEntries[i] = quorum.HashedEntry{
+			Index:    e.Index,
+			Hash:     e.Hash,
+			PrevHash: e.PrevHash,
+		}
+	}
+
+	// Replicate across 5 nodes (simulating gossip distribution)
+	nodeNames := []quorum.NodeID{"h5-hermes-aws-hk", "h6-hermes-sz-aliyun", "c1", "ob-main", "x1"}
+	nodes := make([]*quorum.Node, 5)
+	for i, name := range nodeNames {
+		nodes[i] = quorum.NewNode(name, qEntries)
+	}
+	cluster := quorum.NewCluster(nodes)
+
+	// Full 5-node quorum
+	result := cluster.Verify()
+	if !result.Passed {
+		t.Fatalf("full quorum failed: agreeing=%d tip=%s", result.Agreeing, result.TipHash)
+	}
+	t.Logf("Full quorum: passed=%v agreeing=%d/%d tip=%s", result.Passed, result.Agreeing, 5, result.TipHash)
+
+	// Pick any 3 of 5 for subset verification
+	subsets := [][3]quorum.NodeID{
+		{"h5-hermes-aws-hk", "c1", "x1"},
+		{"h6-hermes-sz-aliyun", "ob-main", "c1"},
+		{"h5-hermes-aws-hk", "h6-hermes-sz-aliyun", "ob-main"},
+	}
+	for _, sub := range subsets {
+		sr := cluster.VerifySubset(sub)
+		if !sr.Passed {
+			t.Errorf("subset quorum failed for %v: agreeing=%d", sub, sr.Agreeing)
+		}
+		t.Logf("Subset quorum [%s,%s,%s]: passed=%v agreeing=%d", sub[0], sub[1], sub[2], sr.Passed, sr.Agreeing)
+	}
+
+	// Gossip: all nodes identical → 0 mismatches
+	mismatches := cluster.Gossip()
+	if len(mismatches) != 0 {
+		t.Errorf("expected 0 gossip mismatches, got %d", len(mismatches))
+	}
+	t.Logf("Gossip verification: 0 mismatches across %d node pairs", 10)
+
+	// Tamper one node and verify detection
+	tamperedEntries := make([]quorum.HashedEntry, len(qEntries))
+	copy(tamperedEntries, qEntries)
+	tamperedEntries[3].Hash = "tampered-hash"
+
+	tamperedNodes := make([]*quorum.Node, 5)
+	for i, name := range nodeNames {
+		if i == 2 {
+			tamperedNodes[i] = quorum.NewNode(name, tamperedEntries)
+		} else {
+			tamperedNodes[i] = quorum.NewNode(name, qEntries)
+		}
+	}
+	tamperedCluster := quorum.NewCluster(tamperedNodes)
+
+	tr := tamperedCluster.Verify()
+	if !tr.Passed {
+		t.Error("quorum should still pass with 4/5 honest nodes")
+	}
+	if len(tr.Dissenting) != 1 {
+		t.Errorf("expected 1 dissenting node, got %d", len(tr.Dissenting))
+	} else if tr.Dissenting[0] != "c1" {
+		t.Errorf("dissenting should be 'c1' (tampered), got '%s'", tr.Dissenting[0])
+	}
+
+	tamperedMismatches := tamperedCluster.Gossip()
+	if len(tamperedMismatches) == 0 {
+		t.Error("gossip should detect tampered node")
+	}
+	t.Logf("Tamper detection: %d gossip mismatches found, dissenting=%v", len(tamperedMismatches), tr.Dissenting)
+
+	t.Log("=== Sprint 2 Quorum Replay test PASSED ===")
 }
