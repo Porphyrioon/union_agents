@@ -6,6 +6,7 @@ package e2e
 import (
 	"encoding/json"
 	"fmt"
+	"strings"
 	"testing"
 
 	substrate "github.com/konspace/***REMOVED***-go/packages/asset-substrate"
@@ -47,7 +48,7 @@ type agentRouter struct {
 	memoryKeeper *memory_keeper.MemoryKeeper
 }
 
-func (r *agentRouter) SendRequest(req *anniversary_keeper.CollaborationRequest) (*anniversary_keeper.CollaborationResponse, error) {
+func (r *agentRouter) SendRequest(req *protocol.CollaborationRequest) (*protocol.CollaborationResponse, error) {
 	return r.memoryKeeper.HandleRequest(req), nil
 }
 
@@ -181,32 +182,16 @@ func TestSprint1EndToEnd(t *testing.T) {
 		fmt.Sprintf("directives=%d evidence=%d", len(decOutput.DirectivesFound), len(decOutput.EvidencePointers)), nil)
 
 	// ── Step 6: Structured OB output (GAP #9) ────────────────────
-	type SourceRef struct {
-		URI     string `json:"uri"`
-		Type    string `json:"type"`
-		Summary string `json:"summary"`
-	}
-	type OBOutput struct {
-		Title       string              `json:"title"`
-		Insight     string              `json:"insight"`
-		Memories    []SourceRef         `json:"memories"`
-		Evidence    []decision.EvidencePointer `json:"evidence_pointers"`
-		Directives  int                 `json:"directive_count"`
-		Decision    string              `json:"decision"`
-		LLMCost     int                 `json:"llm_token_cost"`
-		AuditHash   string              `json:"audit_chain_tip_hash"`
-	}
-
-	memRefs := make([]SourceRef, 0, len(result.LifeMemories))
+	memRefs := make([]protocol.SourceRef, 0, len(result.LifeMemories))
 	for _, m := range result.LifeMemories {
-		memRefs = append(memRefs, SourceRef{
+		memRefs = append(memRefs, protocol.SourceRef{
 			URI:     fmt.Sprintf("life-memory://%s", m.ID),
 			Type:    "life-memory",
 			Summary: m.Title + ": " + m.Content,
 		})
 	}
 
-	obOut := OBOutput{
+	obOut := protocol.OBOutput{
 		Title:      result.AssetTitle,
 		Insight:    result.SparkInsight,
 		Memories:   memRefs,
@@ -251,13 +236,13 @@ func TestSprint1EndToEnd(t *testing.T) {
 	}
 	hasVault, hasMem, hasSpark := false, false, false
 	for _, ep := range decOutput.EvidencePointers {
-		if len(ep.Source) > 8 && ep.Source[:8] == "vault://" {
+		if strings.HasPrefix(ep.Source, "vault://") {
 			hasVault = true
 		}
-		if len(ep.Source) > 14 && ep.Source[:14] == "life-memory://" {
+		if strings.HasPrefix(ep.Source, "life-memory://") {
 			hasMem = true
 		}
-		if len(ep.Source) > 8 && ep.Source[:8] == "spark://" {
+		if strings.HasPrefix(ep.Source, "spark://") {
 			hasSpark = true
 		}
 	}
@@ -280,7 +265,7 @@ func TestSprint1EndToEnd(t *testing.T) {
 	}
 
 	// GAP #9: OB output must be valid JSON with source URIs
-	var parsed OBOutput
+	var parsed protocol.OBOutput
 	if err := json.Unmarshal(obJSON, &parsed); err != nil {
 		t.Errorf("OB output is not valid JSON: %v", err)
 	}
@@ -460,6 +445,11 @@ func TestSprint2QuorumReplay(t *testing.T) {
 	} else if tr.Dissenting[0] != "c1" {
 		t.Errorf("dissenting should be 'c1' (tampered), got '%s'", tr.Dissenting[0])
 	}
+	for _, d := range tr.Digests {
+		if d.NodeID == "c1" && d.Valid {
+			t.Error("tampered node should report Valid=false")
+		}
+	}
 
 	tamperedMismatches := tamperedCluster.Gossip()
 	if len(tamperedMismatches) == 0 {
@@ -468,4 +458,33 @@ func TestSprint2QuorumReplay(t *testing.T) {
 	t.Logf("Tamper detection: %d gossip mismatches found, dissenting=%v", len(tamperedMismatches), tr.Dissenting)
 
 	t.Log("=== Sprint 2 Quorum Replay test PASSED ===")
+}
+
+// TestScannerDetectsDirective proves the scanner is active (Z1 review #7 evidence).
+func TestScannerDetectsDirective(t *testing.T) {
+	scanner := decision.NewScanner()
+
+	text := "用户必须在周年纪念日前准备好礼物，严禁遗忘。"
+	directives := scanner.Scan(text)
+	if len(directives) < 2 {
+		t.Fatalf("expected at least 2 directives from text with 必须+严禁, got %d", len(directives))
+	}
+
+	found := map[string]bool{}
+	for _, d := range directives {
+		found[d.Phrase] = true
+	}
+	if !found["必须"] {
+		t.Error("scanner missed 必须")
+	}
+	if !found["严禁"] {
+		t.Error("scanner missed 严禁")
+	}
+
+	// Clean text should return 0
+	clean := "Wedding anniversary reminder: consider preparing a gift."
+	cleanDir := scanner.Scan(clean)
+	if len(cleanDir) != 0 {
+		t.Errorf("expected 0 directives in clean English text, got %d", len(cleanDir))
+	}
 }

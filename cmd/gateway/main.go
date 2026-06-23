@@ -33,6 +33,7 @@ func main() {
 		time.Duration(envInt("GATEWAY_CONNECTION_SWEEP_SECONDS", 30))*time.Second,
 		time.Duration(envInt("GATEWAY_CONNECTION_STALE_SECONDS", 180))*time.Second,
 	)
+	gateway.StartRetryLoop(sweeperCtx)
 
 	// ── Database (optional — gateway can work without) ──────────
 	var pool *pgxpool.Pool
@@ -402,6 +403,8 @@ func main() {
 
 		var delivery gateway.DeliveryResult
 		route := "gateway.ws.clients"
+		retryRoute := "ob_clients"
+		retryAppID := ""
 		if req.TargetAgentID != "" {
 			// OB → Agent: stream straight to the target agent's live connection.
 			appID := gateway.GetAgentAppID(resolvedTargetID)
@@ -412,10 +415,13 @@ func main() {
 			if appID != "" {
 				delivery = gateway.BroadcastToApp(appID, payload)
 				route = "gateway.ws.agent_app"
+				retryRoute = "agent_app"
+				retryAppID = appID
 				slog.Info("chat → agent (via app_id)", "agent", req.TargetAgentID, "resolved", resolvedTargetID, "app_id", appID, "event_id", eventID, "delivered", delivery.DeliveredToConnections)
 			} else {
 				delivery = gateway.BroadcastToAgent(resolvedTargetID, payload)
 				route = "gateway.ws.agent_legacy"
+				retryRoute = "agent_legacy"
 				slog.Info("chat → agent (legacy)", "agent", req.TargetAgentID, "resolved", resolvedTargetID, "event_id", eventID, "delivered", delivery.DeliveredToConnections)
 			}
 		} else {
@@ -427,7 +433,7 @@ func main() {
 			slog.Info("chat → ob_clients", "from_agent", req.FromAgentID, "event_id", eventID, "delivered", delivery.DeliveredToConnections)
 		}
 		gateway.StoreEventForReplay(eventID, "chat", payload)
-		gateway.RecordEventDelivery(eventID, "chat", delivery.DeliveredToConnections)
+		gateway.RecordEventDeliveryRouted(eventID, "chat", delivery.DeliveredToConnections, retryAppID, retryRoute)
 		writeJSON(w, http.StatusOK, map[string]interface{}{
 			"status":                   "accepted",
 			"accepted":                 true,

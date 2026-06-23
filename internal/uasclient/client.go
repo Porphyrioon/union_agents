@@ -189,7 +189,7 @@ func (c *Client) Connect(ctx context.Context) error {
 			return nil
 		}
 		c.setState("connecting")
-		err := c.connectOnce(ctx)
+		wasReady, err := c.connectOnce(ctx)
 		if ctx.Err() != nil {
 			return nil
 		}
@@ -203,30 +203,25 @@ func (c *Client) Connect(ctx context.Context) error {
 			return nil
 		case <-time.After(backoff):
 		}
-		// double-up to cap. We do not add jitter; the codebase
-		// doesn't use it elsewhere, and the limited agent count
-		// makes thundering-herd risk negligible.
-		backoff *= 2
-		if backoff > maxBackoff {
-			backoff = maxBackoff
-		}
-		if err == nil {
-			// connectOnce returned nil without ctx being done: that
-			// shouldn't happen in normal flow, but if it does, treat
-			// as success and reset backoff.
+		if wasReady || err == nil {
 			backoff = 2 * time.Second
+		} else {
+			backoff *= 2
+			if backoff > maxBackoff {
+				backoff = maxBackoff
+			}
 		}
 	}
 }
 
 // connectOnce runs a single connection lifecycle: acquire identity,
-// dial, handshake, run the read loop until it exits. Returns nil
-// only if the loop returned due to ctx cancellation.
-func (c *Client) connectOnce(ctx context.Context) error {
-	// Acquire identity (login + register). On 401, the reconnect
-	// loop will retry, so we just propagate the error.
+// dial, handshake, replay missed events, run the read loop until it
+// exits. Returns (wasReady, err): wasReady is true if the connection
+// reached the ready state before failing — the outer loop uses this
+// to reset backoff.
+func (c *Client) connectOnce(ctx context.Context) (wasReady bool, err error) {
 	if err := c.acquireIdentity(ctx); err != nil {
-		return err
+		return false, err
 	}
 
 	urlStr := wsURL(c.cfg.GatewayURL, c.identity.appID, c.identity.token)
@@ -234,9 +229,9 @@ func (c *Client) connectOnce(ctx context.Context) error {
 	defer cancel()
 	conn, _, err := c.wsClient.DialContext(dialCtx, urlStr, nil)
 	if err != nil {
-		return fmt.Errorf("ws dial: %w", err)
+		return false, fmt.Errorf("ws dial: %w", err)
 	}
-	releaseConn(conn) // clean any stale mutex from a prior failed dial of the same pointer
+	releaseConn(conn)
 	readyType := "client.ready"
 	if c.cfg.AgentID != "" {
 		readyType = "agent.ready"
@@ -244,7 +239,7 @@ func (c *Client) connectOnce(ctx context.Context) error {
 	connID, err := doHandshake(ctx, conn, readyType)
 	if err != nil {
 		_ = conn.Close()
-		return err
+		return false, err
 	}
 	fmt.Fprintf(c.cfg.Stderr, "[uasclient] ready connection_id=%s mode=%s\n", connID, c.identity.mode)
 
@@ -259,30 +254,50 @@ func (c *Client) connectOnce(ctx context.Context) error {
 		_ = conn.Close()
 	}()
 
-	// Reset backoff on success: write a marker so the outer loop
-	// knows the next failure should start at 2s. The marker is the
-	// local variable; outer loop reads `backoff` and resets on the
-	// next iteration.
 	c.markReady()
+
+	// Replay events missed while disconnected.
+	if sinceID := c.cursor.get(); sinceID != "" {
+		n, rerr := c.replayEvents(ctx, sinceID, func(raw []byte) {
+			evt, derr := decodeEvent(raw)
+			if derr != nil {
+				return
+			}
+			if evt.Type != "chat" {
+				return
+			}
+			if evt.EventID != "" && c.dedupe.seen(evt.EventID) {
+				return
+			}
+			if c.cfg.OnEvent != nil {
+				_ = c.cfg.OnEvent(ctx, evt)
+			}
+			if evt.EventID != "" {
+				_ = c.dedupe.add(evt.EventID)
+				_ = c.cursor.update(evt.EventID)
+			}
+		})
+		if rerr != nil {
+			fmt.Fprintf(c.cfg.Stderr, "[uasclient] replay error: %v\n", rerr)
+		} else if n > 0 {
+			fmt.Fprintf(c.cfg.Stderr, "[uasclient] replayed %d events\n", n)
+		}
+	}
+
 	if c.cfg.OnReady != nil {
 		if err := c.cfg.OnReady(ctx); err != nil {
 			fmt.Fprintf(c.cfg.Stderr, "[uasclient] OnReady callback error: %v\n", err)
 		}
 	}
 
-	// Start ping loop. Server sends its own welcome + per-conn keepalive,
-	// but we additionally ping so the conn's ReadDeadline is exercised
-	// on the server side and the pong handler on the server updates
-	// its last_seen_at. This mirrors daemon.go's 30s ping cadence.
 	pingCtx, pingCancel := context.WithCancel(ctx)
 	defer pingCancel()
 	go c.pingLoop(pingCtx, conn)
 
-	// Read loop. Returns when conn closes or ctx fires.
 	c.setState("ready")
 	err = c.readLoop(ctx, conn)
 	c.setState("closed")
-	return err
+	return true, err
 }
 
 // acquireIdentity performs login + register once, populating

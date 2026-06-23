@@ -1,6 +1,10 @@
 // Package quorum implements 3-of-5 audit chain quorum verification.
 // Each node holds a copy of the audit chain. Verification succeeds when
 // at least 3 of 5 nodes agree on the chain's tip hash and full integrity.
+//
+// This package only checks chain structure (PrevHash linkage). It does NOT
+// recompute content hashes — that is the responsibility of each node's local
+// substrate.AuditChain.VerifyChain (which recomputes SHA-256 over payload).
 package quorum
 
 import (
@@ -199,7 +203,7 @@ type GossipMismatch struct {
 	HashB   string `json:"hash_b"`
 }
 
-// Gossip runs pairwise comparison across all nodes and returns mismatches.
+// Gossip runs pairwise comparison across all nodes and returns all mismatches.
 func (c *Cluster) Gossip() []GossipMismatch {
 	c.mu.RLock()
 	defer c.mu.RUnlock()
@@ -222,7 +226,6 @@ func (c *Cluster) Gossip() []GossipMismatch {
 						HashA:   a[k].Hash,
 						HashB:   b[k].Hash,
 					})
-					break
 				}
 			}
 		}

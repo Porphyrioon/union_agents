@@ -9,6 +9,7 @@ import (
 	"net/http"
 	"os"
 	"strconv"
+	"strings"
 	"time"
 
 	"github.com/jackc/pgx/v5/pgxpool"
@@ -76,6 +77,11 @@ type CompleteTaskRequest struct {
 	ErrorMessage     *string `json:"error_message,omitempty"`
 	Summary          *string `json:"summary,omitempty"`
 	AcceptanceResult string  `json:"acceptance_result,omitempty"`
+	// PartialResult is the predecessor agent's partial output, submitted
+	// on a failed/timed-out attempt so the agent that takes over via
+	// handoff (Phase 2.5) can pick up where it left off. Written to
+	// tasks.partial_result only when Status indicates failure/timeout.
+	PartialResult json.RawMessage `json:"partial_result,omitempty"`
 }
 
 // GetTask handles GET /tasks/{taskID} — returns task status + latest attempt summary.
@@ -338,6 +344,19 @@ func CompleteTask(w http.ResponseWriter, r *http.Request) {
 		return
 	}
 
+	// Phase 2.5: on a failure/timeout, persist the agent's partial output
+	// so a handoff successor can read it via PollTask. Successful (done)
+	// completions carry their result in summary; partial_result is only
+	// for the "didn't finish but here's what I got" case.
+	if len(req.PartialResult) > 0 && isFailureStatus(req.Status) {
+		if _, err := tx.Exec(ctx, `
+			UPDATE tasks SET partial_result = $1, updated_at = $2 WHERE id = $3`,
+			req.PartialResult, now, taskID); err != nil {
+			slog.Error("CompleteTask partial_result update", "task", taskID, "err", err)
+			// Non-fatal: the status change already landed.
+		}
+	}
+
 	// Update latest attempt
 	_, err = tx.Exec(ctx, `
 		UPDATE task_attempts SET status = $1, exit_code = $2, error_type = $3,
@@ -441,6 +460,13 @@ func CompleteTask(w http.ResponseWriter, r *http.Request) {
 	}
 
 	slog.Info("task completed", "id", taskID, "status", req.Status)
+
+	// Phase 3.3: persist a life-memory node for completed tasks that
+	// carry a summary. Best-effort — fireTaskDone no-ops when no memory
+	// store is wired, and the hook swallows its own errors.
+	if req.Status == "done" && req.Summary != nil && *req.Summary != "" {
+		fireTaskDone(taskID, "", *req.Summary)
+	}
 
 	// Broadcast task completion to Gateway for client notification
 	go broadcastToGateway("task:complete", taskID, map[string]interface{}{
@@ -652,6 +678,11 @@ func PollTask(w http.ResponseWriter, r *http.Request) {
 		LeaseExpiresAt       *time.Time
 		CreatedAt            time.Time
 		UpdatedAt            time.Time
+		// Phase 2.5 handoff context: present when this task was handed
+		// off from a previous agent after a timeout. handoff_from_agent
+		// is the predecessor; partial_result is its unfinished output.
+		HandoffFromAgent *string
+		PartialResult    []byte
 	}
 
 	err := pool.QueryRow(ctx, `
@@ -674,13 +705,15 @@ func PollTask(w http.ResponseWriter, r *http.Request) {
 		RETURNING tasks.id, tasks.title, tasks.description, tasks.task_type,
 			tasks.status, tasks.priority, tasks.max_attempts, tasks.created_by,
 			tasks.target_agent_id, tasks.payload, tasks.required_capabilities,
-			tasks.lease_owner, tasks.lease_expires_at, tasks.created_at, tasks.updated_at`,
+			tasks.lease_owner, tasks.lease_expires_at, tasks.created_at, tasks.updated_at,
+			tasks.handoff_from_agent, tasks.partial_result`,
 		req.AgentID, now, leaseExpires,
 	).Scan(
 		&task.ID, &task.Title, &task.Description, &task.TaskType,
 		&task.Status, &task.Priority, &task.MaxAttempts, &task.CreatedBy,
 		&task.TargetAgentID, &task.Payload, &task.RequiredCapabilities,
 		&task.LeaseOwner, &task.LeaseExpiresAt, &task.CreatedAt, &task.UpdatedAt,
+		&task.HandoffFromAgent, &task.PartialResult,
 	)
 	if err != nil {
 		// No task available — normal
@@ -736,6 +769,17 @@ func PollTask(w http.ResponseWriter, r *http.Request) {
 		var p map[string]interface{}
 		if json.Unmarshal(task.Payload, &p) == nil {
 			resp["payload"] = p
+		}
+	}
+	// Phase 2.5: surface handoff context so the picking-up agent knows
+	// this task was previously worked on and can resume from partial_result.
+	if task.HandoffFromAgent != nil && *task.HandoffFromAgent != "" {
+		resp["handoff_from_agent"] = *task.HandoffFromAgent
+	}
+	if len(task.PartialResult) > 0 {
+		var pr interface{}
+		if json.Unmarshal(task.PartialResult, &pr) == nil {
+			resp["partial_result"] = pr
 		}
 	}
 
@@ -871,4 +915,149 @@ func broadcastToGateway(eventType string, taskID string, data map[string]interfa
 	} else {
 		slog.Info("broadcast to gateway", "event", eventType, "task", taskID, "status", resp.StatusCode)
 	}
+}
+
+// ── /tasks/inject: gate-skipping dynamic task injection ────────────────────
+
+// InjectRequest is the body of POST /tasks/inject. It is CreateTaskRequest
+// plus two fields:
+//
+//   - PriorityLevel: semantic "high"/"medium"/"low" mapped to the DB int
+//     priority column via PriorityToInt. Empty defaults to medium.
+//   - Source: who injected this task — "api" (default), "scanner",
+//     "chain", "recovery". Becomes tasks.created_by, which is how we
+//     tell injected tasks apart from user-created ones at query time.
+//
+// Inject skips the ILS gate (ironlaw.ValidateTaskBeforeDispatch) that
+// CreateTask runs. Rationale: inject is the internal/system channel —
+// scanner re-dispatch, next_tasks chain creation, auto-recovery — where
+// the task has already passed ILS or is system-generated. Re-running
+// the gate there would reject legitimate internal work (e.g. a chain
+// child with no context.goal, which ILS Rule 1 would block). Inject
+// still classifies via ironlaw.ClassifyTask and stamps the category into
+// payload.task_category, so routing stays correct.
+type InjectRequest struct {
+	Title                string                 `json:"title"`
+	Description          string                 `json:"description"`
+	TaskType             string                 `json:"task_type"`
+	Payload              map[string]interface{} `json:"payload,omitempty"`
+	AcceptanceCheck      map[string]interface{} `json:"acceptance_check,omitempty"`
+	RequiredCapabilities map[string]interface{} `json:"required_capabilities,omitempty"`
+	TargetAgentID        *string                `json:"target_agent_id,omitempty"`
+	MaxAttempts          int                    `json:"max_attempts,omitempty"`
+	PriorityLevel        string                 `json:"priority_level,omitempty"`
+	Source               string                 `json:"source,omitempty"`
+}
+
+// prepareInject is the pure, DB-free core of /tasks/inject: it maps the
+// semantic request fields to the values InjectTask will write to the DB.
+// Pulled out so the "skip gate + classify + priority mapping" contract is
+// unit-testable without a database.
+//
+// Returns (category, dbPriority, createdBy).
+func prepareInject(req InjectRequest) (ironlaw.TaskCategory, int, string) {
+	cat := ironlaw.ClassifyTask(req.TaskType, req.Title, req.Description)
+
+	level := PriorityMedium
+	switch strings.ToLower(strings.TrimSpace(req.PriorityLevel)) {
+	case "high":
+		level = PriorityHigh
+	case "low":
+		level = PriorityLow
+	}
+	dbPriority := PriorityToInt(level)
+
+	createdBy := req.Source
+	if createdBy == "" {
+		createdBy = "api"
+	}
+	return cat, dbPriority, createdBy
+}
+
+// InjectTask handles POST /tasks/inject — gate-skipping dynamic task
+// injection. See InjectRequest for the rationale and the contract vs
+// CreateTask (POST /tasks).
+func InjectTask(w http.ResponseWriter, r *http.Request) {
+	if r.Method != http.MethodPost {
+		http.Error(w, `{"error":"method not allowed"}`, http.StatusMethodNotAllowed)
+		return
+	}
+
+	var req InjectRequest
+	if err := json.NewDecoder(r.Body).Decode(&req); err != nil {
+		http.Error(w, `{"error":"invalid request body"}`, http.StatusBadRequest)
+		return
+	}
+	if req.Title == "" {
+		http.Error(w, `{"error":"title is required"}`, http.StatusBadRequest)
+		return
+	}
+
+	category, dbPriority, createdBy := prepareInject(req)
+
+	if req.MaxAttempts <= 0 {
+		req.MaxAttempts = 3
+	}
+
+	// Stamp the category into payload so downstream routing can read it
+	// without re-classifying. We merge into whatever payload the caller
+	// supplied rather than replacing it.
+	if req.Payload == nil {
+		req.Payload = map[string]interface{}{}
+	}
+	req.Payload["task_category"] = string(category)
+
+	now := time.Now().UTC()
+	payloadJSON, err := json.Marshal(req.Payload)
+	if err != nil {
+		slog.Error("inject marshal payload", "err", err)
+		http.Error(w, `{"error":"invalid payload"}`, http.StatusBadRequest)
+		return
+	}
+	acceptJSON, _ := json.Marshal(req.AcceptanceCheck)
+	capsJSON, _ := json.Marshal(req.RequiredCapabilities)
+
+	ctx, cancel := context.WithTimeout(r.Context(), 5*time.Second)
+	defer cancel()
+
+	var taskID string
+	err = pool.QueryRow(ctx, `
+		INSERT INTO tasks (title, description, task_type, status, priority,
+			max_attempts, created_by, target_agent_id, payload,
+			acceptance_check, required_capabilities, created_at, updated_at)
+		VALUES ($1,$2,$3,'queued',$4,$5,$6,$7,$8,$9,$10,$11,$11)
+		RETURNING id`,
+		req.Title, req.Description, req.TaskType, dbPriority,
+		req.MaxAttempts, createdBy, req.TargetAgentID, payloadJSON,
+		acceptJSON, capsJSON, now,
+	).Scan(&taskID)
+	if err != nil {
+		slog.Error("inject db insert", "err", err, "source", createdBy)
+		http.Error(w, fmt.Sprintf(`{"error":"%s"}`, err.Error()), http.StatusInternalServerError)
+		return
+	}
+
+	slog.Info("task injected", "id", taskID, "title", req.Title, "source", createdBy, "category", category)
+
+	w.Header().Set("Content-Type", "application/json")
+	w.WriteHeader(http.StatusCreated)
+	writeJSON(w, map[string]interface{}{
+		"task_id":  taskID,
+		"status":   "queued",
+		"category": string(category),
+	})
+}
+
+// isFailureStatus reports whether a CompleteTask status means "did not
+// succeed" — the case where the agent's partial_result is worth keeping
+// for a handoff successor. "done" and idempotent re-completions are not
+// failures. needs_review is included: it usually follows a permanent
+// error and the reviewer benefits from the predecessor's partial work.
+func isFailureStatus(status string) bool {
+	switch status {
+	case "failed", "failed_final", "failed_retryable",
+		"timeout_silent", "needs_review":
+		return true
+	}
+	return false
 }

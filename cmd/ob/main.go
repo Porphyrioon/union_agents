@@ -9,7 +9,6 @@ import (
 	"log/slog"
 	"net/http"
 	"os"
-	"os/exec"
 	"strings"
 	"sync"
 	"time"
@@ -21,7 +20,6 @@ var webFS embed.FS
 var (
 	orchestratorURL string
 	gatewayURL      string
-	ilsPath         string
 	obAgentID       string
 	obAppID         string
 	httpClient      = &http.Client{
@@ -71,14 +69,12 @@ func main() {
 
 	orchestratorURL = envDefault("UA_ORCHESTRATOR_URL", "http://111.228.42.18:8000")
 	gatewayURL = envDefault("UA_GATEWAY_URL", "wss://111.228.42.18:3389/ws")
-	ilsPath = envDefault("UA_ILS_PATH", "ils")
 	obAgentID = envDefault("UA_AGENT_ID", "ob-main")
 	port := envDefault("UA_OB_PORT", envDefault("UA_DESKTOP_PORT", "19800"))
 
 	slog.Info("OB (Operation Bridge) starting",
 		"orchestrator", orchestratorURL,
 		"gateway_ws", gatewayURL,
-		"ils", ilsPath,
 		"port", port)
 
 	// ── Start WebSocket client (Feishu-style persistent channel) ──────
@@ -119,8 +115,6 @@ func main() {
 	mux.HandleFunc("GET /", serveIndex)
 
 	// API
-	mux.HandleFunc("POST /api/task", handleCreateTask)
-	mux.HandleFunc("POST /api/enrich", handleEnrich)
 	mux.HandleFunc("GET /api/agents", handleAgents)
 	mux.HandleFunc("GET /api/tasks", handleTasks)
 	mux.HandleFunc("GET /api/config", handleGetConfig)
@@ -155,108 +149,6 @@ func serveIndex(w http.ResponseWriter, r *http.Request) {
 	}
 	w.Header().Set("Content-Type", "text/html; charset=utf-8")
 	w.Write(data)
-}
-
-func handleCreateTask(w http.ResponseWriter, r *http.Request) {
-	var req struct {
-		Text string `json:"text"`
-	}
-	if err := json.NewDecoder(r.Body).Decode(&req); err != nil || req.Text == "" {
-		writeJSON(w, 400, map[string]any{"error": "text required"})
-		return
-	}
-
-	// Step 1: ILS ambiguity detection
-	ilsResult := runILSCheck(req.Text)
-
-	// Step 2: If ILS has warnings/risks, return for user confirmation
-	if ilsResult.HasIssues() {
-		writeJSON(w, 200, map[string]any{
-			"status":  "ils_review",
-			"ils":     ilsResult,
-			"message": "铁律检测到需要确认的问题，请处理后重新提交",
-		})
-		return
-	}
-
-	// Step 3: ILS passed → build task and dispatch
-	task := buildTask(req.Text, ilsResult)
-
-	// Try WS first (instant, single channel)
-	if wsClient != nil && wsClient.IsConnected() {
-		resp, err := wsClient.SendRequest("task:create", task, 10*time.Second)
-		if err == nil {
-			payload := parseWSPayload(resp.Payload)
-			writeJSON(w, 200, map[string]any{
-				"status":       payload["status"],
-				"task_id":      payload["task_id"],
-				"ils_warnings": ilsResult.Warnings,
-				"via":          "ws",
-			})
-			return
-		}
-		slog.Warn("ws task create failed, falling back to HTTP", "err", err)
-	}
-
-	// HTTP fallback
-	body, _ := json.Marshal(task)
-	resp, err := httpClient.Post(
-		orchestratorURL+"/tasks",
-		"application/json",
-		strings.NewReader(string(body)),
-	)
-	if err != nil {
-		writeJSON(w, 502, map[string]any{"error": "orchestrator unreachable: " + err.Error()})
-		return
-	}
-	defer resp.Body.Close()
-
-	respBody, _ := io.ReadAll(resp.Body)
-	var orchResult map[string]any
-	json.Unmarshal(respBody, &orchResult)
-
-	if resp.StatusCode >= 400 {
-		writeJSON(w, resp.StatusCode, map[string]any{
-			"status":       "failed",
-			"orchestrator": orchResult,
-		})
-		return
-	}
-
-	writeJSON(w, 200, map[string]any{
-		"status":       "dispatched",
-		"task_id":      orchResult["task_id"],
-		"ils_warnings": ilsResult.Warnings,
-	})
-}
-
-// handleEnrich runs ILS enrich and returns the full enrichment packet as JSON.
-// This is the pure analysis step — no task is created.
-func handleEnrich(w http.ResponseWriter, r *http.Request) {
-	var req struct {
-		Text string `json:"text"`
-	}
-	if err := json.NewDecoder(r.Body).Decode(&req); err != nil || req.Text == "" {
-		writeJSON(w, 400, map[string]any{"error": "text required"})
-		return
-	}
-
-	cmd := exec.Command(ilsPath, "enrich", req.Text)
-	cmd.Stderr = nil
-	out, err := cmd.Output()
-	if err != nil {
-		slog.Warn("ils enrich failed", "err", err)
-		writeJSON(w, 200, map[string]any{"risk_level": "low", "ambiguity_flags": nil, "similar_cases": nil})
-		return
-	}
-
-	var result map[string]any
-	if err := json.Unmarshal(out, &result); err != nil {
-		slog.Warn("ils enrich parse failed", "err", err)
-		writeJSON(w, 200, map[string]any{"risk_level": "low", "ambiguity_flags": nil, "similar_cases": nil})
-		return
-	}
-	writeJSON(w, 200, result)
 }
 
 // handleAgents returns active Gateway connections as chat targets, falling back
@@ -385,7 +277,6 @@ func handleGetConfig(w http.ResponseWriter, r *http.Request) {
 	writeJSON(w, 200, map[string]any{
 		"orchestrator_url": orchestratorURL,
 		"gateway_url":      gatewayURL,
-		"ils_path":         ilsPath,
 	})
 }
 
@@ -409,7 +300,6 @@ func handleHealth(w http.ResponseWriter, r *http.Request) {
 		"status":           "ok",
 		"orchestrator_url": orchestratorURL,
 		"gateway_url":      gatewayURL,
-		"ils_path":         ilsPath,
 	})
 }
 
@@ -579,43 +469,9 @@ func refreshCache() {
 	slog.Info("cache refreshed", "agents", len(agentCache))
 }
 
-// ── ILS integration ───────────────────────────────────────────────────
+// ── Task dispatch ──────────────────────────────────────────────────────
 
-type ILSResult struct {
-	Warnings  []ILSFlag `json:"warnings"`
-	RiskLevel string    `json:"risk_level"`
-	RawOutput string    `json:"-"`
-}
-
-type ILSFlag struct {
-	Type       string `json:"type"`
-	Span       string `json:"span"`
-	Suggestion string `json:"suggestion"`
-}
-
-func (r ILSResult) HasIssues() bool {
-	return r.RiskLevel == "high" || len(r.Warnings) > 0
-}
-
-func runILSCheck(text string) ILSResult {
-	cmd := exec.Command(ilsPath, "enrich", text)
-	cmd.Stderr = nil
-	out, err := cmd.Output()
-	if err != nil {
-		slog.Warn("ils enrich failed, proceeding without", "err", err)
-		return ILSResult{RiskLevel: "low"}
-	}
-
-	var result ILSResult
-	if err := json.Unmarshal(out, &result); err != nil {
-		slog.Warn("ils enrich parse failed", "err", err)
-		return ILSResult{RiskLevel: "low"}
-	}
-	result.RawOutput = string(out)
-	return result
-}
-
-func buildTask(text string, ils ILSResult) map[string]any {
+func buildTask(text string) map[string]any {
 	taskType := detectTaskType(text)
 	return map[string]any{
 		"title":        truncate(text, 80),
@@ -626,8 +482,7 @@ func buildTask(text string, ils ILSResult) map[string]any {
 		"created_by":   "desktop",
 		"payload": map[string]any{
 			"context": map[string]any{
-				"goal":     text,
-				"ils_pass": len(ils.Warnings) == 0,
+				"goal": text,
 			},
 		},
 		"acceptance_check": map[string]any{

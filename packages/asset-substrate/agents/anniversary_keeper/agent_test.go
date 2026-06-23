@@ -10,11 +10,11 @@ import (
 // ── Mock Collaborator ──────────────────────────────────────────────
 
 type mockCollaborator struct {
-	response *CollaborationResponse
+	response *protocol.CollaborationResponse
 	err      error
 }
 
-func (m *mockCollaborator) SendRequest(req *CollaborationRequest) (*CollaborationResponse, error) {
+func (m *mockCollaborator) SendRequest(req *protocol.CollaborationRequest) (*protocol.CollaborationResponse, error) {
 	if m.err != nil {
 		return nil, m.err
 	}
@@ -56,7 +56,7 @@ func TestAnniversaryKeeperCheckReminder(t *testing.T) {
 	})
 
 	collab := &mockCollaborator{
-		response: &CollaborationResponse{
+		response: &protocol.CollaborationResponse{
 			FromSeat: "user/memory-keeper",
 			Success:  true,
 			Data:     "Found 2 related memory nodes",
@@ -123,7 +123,7 @@ func TestAnniversaryKeeperCollaborationFailure(t *testing.T) {
 
 	collab := &mockCollaborator{
 		err: nil,
-		response: &CollaborationResponse{
+		response: &protocol.CollaborationResponse{
 			FromSeat: "user/memory-keeper",
 			Success:  false,
 			Error:    "simulated failure",

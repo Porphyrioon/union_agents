@@ -43,7 +43,12 @@ var ScanSteps = []ScanStep{
 	{"offline_agents", scanOfflineAgents},
 	{"degraded_agents", scanDegradedAgents},
 	{"completion_consistency", scanCompletionConsistency},
+	// Phase 2.5: evaluate handoff BEFORE timeout_silent_resume so a
+	// handoff-able task is redirected to another agent rather than
+	// blindly re-queued onto the same pool.
+	{"timeout_handoff_evaluate", scanTimeoutHandoffEvaluate},
 	{"timeout_silent_resume", scanTimeoutSilentResume},
+	{"handoff_requeue", scanHandoffRequeue},
 	{"redispatch_queued", scanRedispatchQueued},
 	{"needs_review_timeout", scanNeedsReviewTimeout},
 	{"reassign_offline_agent_tasks", scanReassignOfflineAgentTasks},
@@ -52,6 +57,9 @@ var ScanSteps = []ScanStep{
 	{"archive_terminal", scanArchiveTerminal},
 	{"auto_accept_review", scanAutoAcceptReview},
 	{"stuck_tasks", scanStuckTasks},
+	// Phase 2.6: role phase-change suggestion + auto-confirm.
+	{"phase_change_evaluate", scanPhaseChangeEvaluate},
+	{"phase_change_auto_confirm", scanPhaseChangeAutoConfirm},
 }
 
 // scanAgentHealth is the new unified health grading step (replaces raw status polling).

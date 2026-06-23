@@ -11,6 +11,7 @@ import (
 	"github.com/konspace/***REMOVED***-go/internal/boundary"
 	"github.com/konspace/***REMOVED***-go/internal/db"
 	"github.com/konspace/***REMOVED***-go/internal/orchestrator"
+	"github.com/konspace/***REMOVED***-go/packages/asset-substrate/lifememory"
 )
 
 func main() {
@@ -44,6 +45,13 @@ func main() {
 	defer cronCancel()
 	go orchestrator.RunCronLoop(cronCtx, pool)
 
+	// ── Peer sync background loop (Phase 2.4) ───────────────────
+	// Pulls other bases' agent lists into the in-memory peer cache.
+	// No-op when PEER_ORCHESTRATORS is unset (single-base mode).
+	peerCtx, peerCancel := context.WithCancel(context.Background())
+	defer peerCancel()
+	go orchestrator.RunPeerSyncLoop(peerCtx)
+
 	// ── HTTP Router (stdlib) ─────────────────────────────────────
 	mux := http.NewServeMux()
 
@@ -63,6 +71,7 @@ func main() {
 	mux.HandleFunc("POST /tasks", orchestrator.CreateTask)
 	mux.HandleFunc("GET /tasks/{taskID}", orchestrator.GetTask)
 	mux.HandleFunc("POST /tasks/poll", orchestrator.PollTask)
+	mux.HandleFunc("POST /tasks/inject", orchestrator.InjectTask)
 	mux.HandleFunc("POST /tasks/{taskID}/complete", orchestrator.CompleteTask)
 	mux.HandleFunc("POST /tasks/{taskID}/heartbeat", orchestrator.TaskHeartbeat)
 	mux.HandleFunc("POST /tasks/{taskID}/extend-lease", orchestrator.ExtendTaskLease)
@@ -70,7 +79,10 @@ func main() {
 	mux.HandleFunc("POST /agents/register", orchestrator.AgentRegister)
 	mux.HandleFunc("POST /agents/{agentID}/heartbeat", orchestrator.Heartbeat)
 	mux.HandleFunc("GET /agents", orchestrator.AgentList)
+	mux.HandleFunc("GET /agents/discover", orchestrator.AgentDiscover)
 	mux.HandleFunc("GET /agents/{agentID}", orchestrator.AgentGet)
+	mux.HandleFunc("POST /agents/{agentID}/phase-change", orchestrator.PhaseChangeHandler)
+	mux.HandleFunc("POST /agents/{agentID}/phase-change/{requestID}/confirm", orchestrator.PhaseChangeConfirmHandler)
 	mux.HandleFunc("GET /config/feishu-webhook", orchestrator.ConfigFeishuWebhookGet)
 	mux.HandleFunc("PUT /config/feishu-webhook", orchestrator.ConfigFeishuWebhookPut)
 	mux.HandleFunc("GET /metrics", orchestrator.Metrics)
@@ -79,6 +91,24 @@ func main() {
 	mux.HandleFunc("GET /cron-schedules/{id}", orchestrator.GetCronSchedule)
 	mux.HandleFunc("DELETE /cron-schedules/{id}", orchestrator.DeleteCronSchedule)
 	mux.HandleFunc("GET /cron-events", orchestrator.ListCronEvents)
+	mux.HandleFunc("GET /events/timeline", orchestrator.EventTimeline)
+
+	// ── Memory subsystem (Phase 3.5) ─────────────────────────────
+	// PGStore when DB is up; MemStore fallback keeps memory working in
+	// dev/test without a database. Either way the 3.3 protocol hooks
+	// wire against the chosen store.
+	if pool != nil {
+		orchestrator.SetMemoryStore(lifememory.NewPGStore(pool))
+		slog.Info("memory store initialized", "backend", "pg")
+	} else {
+		orchestrator.SetMemoryStore(lifememory.NewMemStore())
+		slog.Info("memory store initialized", "backend", "mem (fallback)")
+	}
+
+	mux.HandleFunc("POST /memory/nodes", orchestrator.MemoryCreateNode)
+	mux.HandleFunc("GET /memory/nodes", orchestrator.MemoryQueryNodes)
+	mux.HandleFunc("GET /memory/nodes/{nodeID}", orchestrator.MemoryGetNode)
+	mux.HandleFunc("DELETE /memory/nodes/{nodeID}", orchestrator.MemoryDeleteNode)
 
 
 	// Middleware chain: recover → log → timeout

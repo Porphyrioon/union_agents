@@ -4,6 +4,8 @@ package lifememory
 
 import (
 	"errors"
+	"sort"
+	"strings"
 	"time"
 )
 
@@ -41,6 +43,26 @@ type Store interface {
 	Delete(id string) error
 	// Count returns the total number of nodes.
 	Count() (int, error)
+}
+
+// TimelineStore extends Store with time-range and full-text queries.
+// It is the interface the Phase 3.1 PGStore implements so the
+// orchestrator's /events/timeline and /memory/nodes handlers can serve
+// "what happened between X and Y" and "find nodes mentioning Z" without
+// every caller hand-rolling SQL. MemStore implements it too so tests
+// can run without a database.
+type TimelineStore interface {
+	Store
+	// QueryByTimeRange returns nodes created in [start, end), ordered
+	// oldest-first. An open end (end.IsZero()) means "no upper bound".
+	QueryByTimeRange(start, end time.Time) ([]*MemoryNode, error)
+	// QueryByTagAndTimeRange is QueryByTimeRange filtered to nodes that
+	// also carry the given tag.
+	QueryByTagAndTimeRange(tag string, start, end time.Time) ([]*MemoryNode, error)
+	// Search returns nodes whose title or content contains keyword
+	// (case-insensitive). Empty keyword returns an empty slice, not all
+	// nodes — a search with no term is a caller bug, not a wildcard.
+	Search(keyword string) ([]*MemoryNode, error)
 }
 
 // ── In-Memory Store (for testing, no SQL driver needed) ─────────────
@@ -144,6 +166,67 @@ func (s *MemStore) Delete(id string) error {
 
 func (s *MemStore) Count() (int, error) {
 	return len(s.nodes), nil
+}
+
+// ── MemStore TimelineStore methods ───────────────────────────────────
+
+// QueryByTimeRange returns nodes with CreatedAt in [start, end). A zero
+// end means no upper bound. Results are ordered oldest-first so a
+// timeline consumer reads chronologically without re-sorting.
+func (s *MemStore) QueryByTimeRange(start, end time.Time) ([]*MemoryNode, error) {
+	var out []*MemoryNode
+	for _, n := range s.nodes {
+		if n.CreatedAt.Before(start) {
+			continue
+		}
+		if !end.IsZero() && !n.CreatedAt.Before(end) {
+			continue
+		}
+		out = append(out, n)
+	}
+	sortByCreatedAsc(out)
+	return out, nil
+}
+
+// QueryByTagAndTimeRange is QueryByTimeRange restricted to nodes
+// carrying the given tag.
+func (s *MemStore) QueryByTagAndTimeRange(tag string, start, end time.Time) ([]*MemoryNode, error) {
+	inRange, err := s.QueryByTimeRange(start, end)
+	if err != nil {
+		return nil, err
+	}
+	out := inRange[:0]
+	for _, n := range inRange {
+		if hasTag(n.Tags, tag) {
+			out = append(out, n)
+		}
+	}
+	return out, nil
+}
+
+// Search returns nodes whose title or content contains keyword,
+// case-insensitive. Empty keyword yields an empty result (not all
+// nodes) — searching nothing is a caller bug, not a wildcard.
+func (s *MemStore) Search(keyword string) ([]*MemoryNode, error) {
+	if keyword == "" {
+		return []*MemoryNode{}, nil
+	}
+	needle := strings.ToLower(keyword)
+	var out []*MemoryNode
+	for _, n := range s.nodes {
+		if strings.Contains(strings.ToLower(n.Title), needle) ||
+			strings.Contains(strings.ToLower(n.Content), needle) {
+			out = append(out, n)
+		}
+	}
+	return out, nil
+}
+
+// sortByCreatedAsc orders nodes oldest-first in place.
+func sortByCreatedAsc(nodes []*MemoryNode) {
+	sort.Slice(nodes, func(i, j int) bool {
+		return nodes[i].CreatedAt.Before(nodes[j].CreatedAt)
+	})
 }
 
 // ── Helpers ─────────────────────────────────────────────────────────

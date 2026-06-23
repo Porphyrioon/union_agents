@@ -10,25 +10,6 @@ import (
 	"github.com/konspace/***REMOVED***-go/packages/asset-substrate/protocol"
 )
 
-// ── Types ───────────────────────────────────────────────────────────
-
-// CollaborationRequest is sent to another seat agent for cooperation.
-type CollaborationRequest struct {
-	FromSeat   string `json:"from_seat"`
-	ToSeat     string `json:"to_seat"`
-	Action     string `json:"action"`
-	Payload    string `json:"payload"`
-	Context    string `json:"context"`
-}
-
-// CollaborationResponse is the response from a collaboration request.
-type CollaborationResponse struct {
-	FromSeat string `json:"from_seat"`
-	Success  bool   `json:"success"`
-	Data     string `json:"data,omitempty"`
-	Error    string `json:"error,omitempty"`
-}
-
 // AnniversaryKeeper is the user/anniversary-keeper agent.
 type AnniversaryKeeper struct {
 	assetStore     protocol.AssetStore
@@ -40,7 +21,7 @@ type AnniversaryKeeper struct {
 
 // Collaborator is the interface for sending collaboration requests to other agents.
 type Collaborator interface {
-	SendRequest(req *CollaborationRequest) (*CollaborationResponse, error)
+	SendRequest(req *protocol.CollaborationRequest) (*protocol.CollaborationResponse, error)
 }
 
 // New creates a new AnniversaryKeeper agent.
@@ -66,7 +47,7 @@ type ReminderResult struct {
 	AssetTitle       string                   `json:"asset_title"`
 	SparkInsight     string                   `json:"spark_insight"`
 	LifeMemories     []*lifememory.MemoryNode `json:"life_memories"`
-	CollaborationLog []*CollaborationResponse `json:"collaboration_log,omitempty"`
+	CollaborationLog []*protocol.CollaborationResponse `json:"collaboration_log,omitempty"`
 }
 
 // CheckReminder runs the full anniversary-keeper workflow:
@@ -101,7 +82,7 @@ func (ak *AnniversaryKeeper) CheckReminder(assetID string, memoryTags []string) 
 
 	// 4. Collaboration: send request to memory-keeper
 	if ak.collaborator != nil {
-		resp, err := ak.collaborator.SendRequest(&CollaborationRequest{
+		resp, err := ak.collaborator.SendRequest(&protocol.CollaborationRequest{
 			FromSeat: ak.seatName,
 			ToSeat:   "user/memory-keeper",
 			Action:   "query-life-memory-subgraph",
@@ -109,7 +90,7 @@ func (ak *AnniversaryKeeper) CheckReminder(assetID string, memoryTags []string) 
 			Context:  fmt.Sprintf("Anniversary reminder for %s (spark: %s)", asset.Title, result.SparkInsight),
 		})
 		if err != nil {
-			result.CollaborationLog = append(result.CollaborationLog, &CollaborationResponse{
+			result.CollaborationLog = append(result.CollaborationLog, &protocol.CollaborationResponse{
 				FromSeat: "user/memory-keeper",
 				Success:  false,
 				Error:    err.Error(),

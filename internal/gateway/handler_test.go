@@ -213,3 +213,198 @@ func TestChatRoutesToClientWithAgentID(t *testing.T) {
 		t.Fatalf("unexpected payload: %#v", got)
 	}
 }
+
+func TestRetryUnackedEvents(t *testing.T) {
+	// Clean up event state
+	eventMu.Lock()
+	eventDelivery = map[string]*eventDeliveryRecord{}
+	eventBuffer = nil
+	eventMu.Unlock()
+
+	// Set up a connected client so BroadcastToApp has a target
+	identity, token, err := RegisterClient("retry-test-client", "retry-test-agent")
+	if err != nil {
+		t.Fatalf("RegisterClient: %v", err)
+	}
+
+	mux := http.NewServeMux()
+	mux.HandleFunc("/ws", func(w http.ResponseWriter, r *http.Request) {
+		if !VerifyAppIDToken(r.URL.Query().Get("app_id"), r.URL.Query().Get("token")) {
+			http.Error(w, "unauthorized", http.StatusUnauthorized)
+			return
+		}
+		HandleClientWS(w, r, r.URL.Query().Get("app_id"))
+	})
+	server := httptest.NewServer(mux)
+	defer server.Close()
+
+	wsURL := "ws" + server.URL[len("http"):] + "/ws?app_id=" + identity.AppID + "&token=" + token
+	conn, _, err := websocket.DefaultDialer.Dial(wsURL, nil)
+	if err != nil {
+		t.Fatalf("dial ws: %v", err)
+	}
+	defer conn.Close()
+
+	var welcome map[string]interface{}
+	if err := conn.ReadJSON(&welcome); err != nil {
+		t.Fatalf("read welcome: %v", err)
+	}
+	connID, _ := welcome["connection_id"].(string)
+	if err := conn.WriteJSON(map[string]interface{}{
+		"type":          "client.ready",
+		"connection_id": connID,
+	}); err != nil {
+		t.Fatalf("write ready: %v", err)
+	}
+
+	eventID := "evt_retry_test_001"
+	payload, _ := json.Marshal(map[string]interface{}{
+		"type":     "chat",
+		"event_id": eventID,
+		"text":     "RETRY-TEST",
+	})
+
+	// Simulate: message delivered to 1 connection, stored, but never acked
+	appID := identity.AppID
+	BroadcastToApp(appID, payload)
+	StoreEventForReplay(eventID, "chat", payload)
+	RecordEventDeliveryRouted(eventID, "chat", 1, appID, "agent_app")
+
+	// Drain the first message from WS
+	conn.SetReadDeadline(time.Now().Add(2 * time.Second))
+	var firstMsg map[string]interface{}
+	if err := conn.ReadJSON(&firstMsg); err != nil {
+		t.Fatalf("read first message: %v", err)
+	}
+
+	// Verify event record exists with Pending > 0
+	eventMu.Lock()
+	rec := eventDelivery[eventID]
+	if rec == nil {
+		eventMu.Unlock()
+		t.Fatal("event record not found")
+	}
+	if rec.Pending != 1 {
+		eventMu.Unlock()
+		t.Fatalf("expected Pending=1, got %d", rec.Pending)
+	}
+	// Force LastUpdated to 31s ago to trigger retry
+	rec.LastUpdated = time.Now().UTC().Add(-31 * time.Second)
+	eventMu.Unlock()
+
+	// Run retry logic
+	retryUnackedEvents()
+
+	// Read the retried message from WS
+	conn.SetReadDeadline(time.Now().Add(2 * time.Second))
+	var retried map[string]interface{}
+	if err := conn.ReadJSON(&retried); err != nil {
+		t.Fatalf("read retried message: %v", err)
+	}
+	if retried["text"] != "RETRY-TEST" {
+		t.Fatalf("unexpected retried payload: %#v", retried)
+	}
+
+	// Verify retry count incremented
+	eventMu.Lock()
+	if rec.RetryCount != 1 {
+		eventMu.Unlock()
+		t.Fatalf("expected RetryCount=1, got %d", rec.RetryCount)
+	}
+	eventMu.Unlock()
+}
+
+func TestRetryStopsAfterMaxRetries(t *testing.T) {
+	eventMu.Lock()
+	eventDelivery = map[string]*eventDeliveryRecord{}
+	eventBuffer = nil
+	eventMu.Unlock()
+
+	eventID := "evt_retry_max_test"
+	payload, _ := json.Marshal(map[string]interface{}{"text": "MAX-RETRY"})
+
+	StoreEventForReplay(eventID, "chat", payload)
+
+	eventMu.Lock()
+	eventDelivery[eventID] = &eventDeliveryRecord{
+		EventID:     eventID,
+		EventKey:    "chat",
+		Delivered:   4,
+		Acked:       0,
+		Pending:     4,
+		RetryCount:  3,
+		MaxRetries:  3,
+		Route:       "ob_clients",
+		LastUpdated: time.Now().UTC().Add(-31 * time.Second),
+		CreatedAt:   time.Now().UTC().Add(-2 * time.Minute),
+		Consumers:   map[string]string{},
+	}
+	eventMu.Unlock()
+
+	retryUnackedEvents()
+
+	eventMu.Lock()
+	rec := eventDelivery[eventID]
+	if rec.RetryCount != 3 {
+		eventMu.Unlock()
+		t.Fatalf("expected RetryCount=3 (no more retries), got %d", rec.RetryCount)
+	}
+	eventMu.Unlock()
+}
+
+func TestRetryPayloadExpired(t *testing.T) {
+	eventMu.Lock()
+	eventDelivery = map[string]*eventDeliveryRecord{}
+	eventBuffer = nil
+	eventMu.Unlock()
+
+	eventID := "evt_expired_payload"
+
+	eventMu.Lock()
+	eventDelivery[eventID] = &eventDeliveryRecord{
+		EventID:     eventID,
+		EventKey:    "chat",
+		Delivered:   1,
+		Acked:       0,
+		Pending:     1,
+		RetryCount:  0,
+		MaxRetries:  3,
+		Route:       "ob_clients",
+		LastUpdated: time.Now().UTC().Add(-31 * time.Second),
+		CreatedAt:   time.Now().UTC().Add(-6 * time.Minute),
+		Consumers:   map[string]string{},
+	}
+	eventMu.Unlock()
+
+	retryUnackedEvents()
+
+	eventMu.Lock()
+	rec := eventDelivery[eventID]
+	if rec.RetryCount != rec.MaxRetries {
+		eventMu.Unlock()
+		t.Fatalf("expected RetryCount=%d (payload expired), got %d", rec.MaxRetries, rec.RetryCount)
+	}
+	eventMu.Unlock()
+}
+
+func TestLookupEventPayload(t *testing.T) {
+	eventMu.Lock()
+	eventBuffer = nil
+	eventMu.Unlock()
+
+	payload := json.RawMessage(`{"text":"lookup-test"}`)
+	StoreEventForReplay("evt_lookup", "chat", payload)
+
+	got := lookupEventPayload("evt_lookup")
+	if got == nil {
+		t.Fatal("expected to find payload, got nil")
+	}
+	if string(got) != `{"text":"lookup-test"}` {
+		t.Fatalf("unexpected payload: %s", string(got))
+	}
+
+	got2 := lookupEventPayload("evt_nonexistent")
+	if got2 != nil {
+		t.Fatalf("expected nil for nonexistent event, got: %s", string(got2))
+	}
+}

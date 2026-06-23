@@ -135,6 +135,31 @@ $$ LANGUAGE plpgsql`,
 	`ALTER TABLE agents DROP CONSTRAINT IF EXISTS agents_agent_type_check`,
 	`ALTER TABLE agents ADD CONSTRAINT agents_agent_type_check CHECK (agent_type ~ '^[a-z0-9_-]{1,64}$')`,
 
+	// Migration: binding_status column (Phase 2.6 — phase-change hook).
+	// Carries the agent's current role binding state (ready/degraded/failed).
+	// Note: AgentRegister already writes this column; this ALTER makes the
+	// schema match the handler so those writes stop erroring.
+	`DO $$ BEGIN
+		ALTER TABLE agents ADD COLUMN IF NOT EXISTS binding_status text DEFAULT 'ready';
+	EXCEPTION WHEN duplicate_column THEN NULL;
+	END $$`,
+
+	// Phase change requests (Phase 2.6 — keeper↔worker role transitions).
+	// A request is a SUGGESTION: it sits in pending until the target agent
+	// confirms, rejects, or auto_confirm_after_sec elapses.
+	`CREATE TABLE IF NOT EXISTS phase_change_requests (
+		id uuid DEFAULT gen_random_uuid() NOT NULL PRIMARY KEY,
+		agent_id uuid NOT NULL REFERENCES agents(id) ON DELETE CASCADE,
+		from_role text NOT NULL,
+		to_role text NOT NULL,
+		reason text DEFAULT '' NOT NULL,
+		status text DEFAULT 'pending' NOT NULL,
+		auto_confirm_after_sec integer DEFAULT 60 NOT NULL,
+		created_at timestamptz DEFAULT now() NOT NULL,
+		confirmed_at timestamptz
+	)`,
+	`CREATE INDEX IF NOT EXISTS idx_phase_change_pending ON phase_change_requests (status, created_at)`,
+
 	// Dead letter queue (v1.2 — P1-5)
 	`CREATE TABLE IF NOT EXISTS dead_letter (
 		id uuid DEFAULT gen_random_uuid() NOT NULL PRIMARY KEY,
@@ -186,6 +211,21 @@ $$ LANGUAGE plpgsql`,
     updated_at timestamptz DEFAULT now() NOT NULL,
     finished_at timestamptz
 )`,
+
+	// Migration: handoff columns (Phase 2.5 — timeout task handoff to
+	// another agent/base). handoff_count caps recursive handoff at 1.
+	`DO $$ BEGIN
+		ALTER TABLE tasks ADD COLUMN IF NOT EXISTS handoff_count integer DEFAULT 0;
+	EXCEPTION WHEN duplicate_column THEN NULL;
+	END $$`,
+	`DO $$ BEGIN
+		ALTER TABLE tasks ADD COLUMN IF NOT EXISTS handoff_from_agent text;
+	EXCEPTION WHEN duplicate_column THEN NULL;
+	END $$`,
+	`DO $$ BEGIN
+		ALTER TABLE tasks ADD COLUMN IF NOT EXISTS partial_result jsonb;
+	EXCEPTION WHEN duplicate_column THEN NULL;
+	END $$`,
 
 	// Task Attempts
 	`CREATE TABLE IF NOT EXISTS task_attempts (
@@ -254,5 +294,20 @@ $$ LANGUAGE plpgsql`,
 	`CREATE INDEX IF NOT EXISTS idx_tasks_target_agent ON tasks (target_agent_id) WHERE target_agent_id IS NOT NULL`,
 	`CREATE INDEX IF NOT EXISTS idx_task_attempts_task ON task_attempts (task_id, attempt_no DESC)`,
 	`CREATE INDEX IF NOT EXISTS idx_events_task_created ON events (task_id, created_at)`,
+	`CREATE INDEX IF NOT EXISTS idx_events_created_desc ON events (created_at DESC)`,
 	`CREATE INDEX IF NOT EXISTS idx_active_tokens_expires_at ON active_tokens (expires_at)`,
+
+	// Life Memory nodes (Phase 3.1 — persistent agent memory).
+	// tags is text[] with a GIN index for AND-tag queries; created_at has
+	// a btree index for the timeline range scan.
+	`CREATE TABLE IF NOT EXISTS life_memory_nodes (
+		id uuid DEFAULT gen_random_uuid() NOT NULL PRIMARY KEY,
+		title text NOT NULL,
+		content text NOT NULL,
+		tags text[] DEFAULT '{}' NOT NULL,
+		created_at timestamptz DEFAULT now() NOT NULL,
+		updated_at timestamptz DEFAULT now() NOT NULL
+	)`,
+	`CREATE INDEX IF NOT EXISTS idx_life_memory_tags ON life_memory_nodes USING GIN (tags)`,
+	`CREATE INDEX IF NOT EXISTS idx_life_memory_created ON life_memory_nodes (created_at)`,
 }

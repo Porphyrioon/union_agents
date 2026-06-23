@@ -19,7 +19,8 @@ import (
 // first and then waits for the matching reply on the WS).
 func (c *Client) Send(ctx context.Context, msg Outgoing) (*SendResult, error) {
 	body, _ := json.Marshal(msg)
-	req, err := http.NewRequestWithContext(ctx, "POST", HTTPBase(c.cfg.GatewayURL)+"/chat", bytes.NewReader(body))
+	gw := c.resolveGateway(msg.TargetAgentID)
+	req, err := http.NewRequestWithContext(ctx, "POST", HTTPBase(gw)+"/chat", bytes.NewReader(body))
 	if err != nil {
 		return nil, err
 	}
@@ -111,7 +112,8 @@ func (c *Client) Reply(ctx context.Context, eventID string, msg Outgoing) error 
 		return fmt.Errorf("Reply: msg.ConvID is required (carried from the inbound event)")
 	}
 	body, _ := json.Marshal(msg)
-	req, err := http.NewRequestWithContext(ctx, "POST", HTTPBase(c.cfg.GatewayURL)+"/chat", bytes.NewReader(body))
+	gw := c.resolveGateway(msg.TargetAgentID)
+	req, err := http.NewRequestWithContext(ctx, "POST", HTTPBase(gw)+"/chat", bytes.NewReader(body))
 	if err != nil {
 		return err
 	}

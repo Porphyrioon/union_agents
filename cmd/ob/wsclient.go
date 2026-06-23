@@ -1,13 +1,13 @@
 package main
 
 import (
+	"context"
 	"crypto/rand"
 	"crypto/tls"
 	"encoding/hex"
 	"encoding/json"
 	"fmt"
 	"log/slog"
-	"math"
 	"net/http"
 	"net/url"
 	"sync"
@@ -38,12 +38,32 @@ type OnReconnectFunc func()
 
 // WSClient is a persistent WebSocket client that mirrors the lark_oapi
 // pattern: handshake → connect → heartbeat → message loop → reconnect.
+//
+// Lifecycle: NewWSClient → Connect (starts supervisor) → ... → Close.
+// The supervisor goroutine owns reconnects with exponential backoff.
+// SendRequest blocks on a per-call response channel; pending requests
+// are unblocked (with a ws disconnected error) when the connection
+// drops or the client is closed.
 type WSClient struct {
-	serverURL string // wss://host:8001/ws?token=xxx
+	serverURL string // wss://host:port/ws?token=xxx&app_id=xxx
 	userAgent string
 
+	// Connection state. Guarded by connMu.
+	connMu sync.RWMutex
 	conn   *websocket.Conn
-	connMu sync.Mutex
+
+	// Per-connection write mutex. gorilla/websocket forbids concurrent
+	// writers on the same Conn; pingLoop, SendRequest, and the
+	// connectOnce teardown all need to write. Acquire writeMu before
+	// any WriteMessage / WriteControl call.
+	writeMu sync.Mutex
+
+	// Per-connection disconnect signal. closed in disconnect() so that
+	// any SendRequest call waiting on the response channel is released.
+	// New pending requests get a fresh signal captured at registration.
+	discMu     sync.Mutex
+	discSignal chan struct{} // closed when the current conn is gone
+	discGen    int           // monotonic generation counter
 
 	// Handlers
 	onMessage      OnMessageFunc
@@ -56,18 +76,24 @@ type WSClient struct {
 	autoReconnect     bool
 
 	// Request-response (RPC over WS)
-	pending   map[string]chan WSMessage
+	pending   map[string]*pendingReq
 	pendingMu sync.Mutex
 
 	// Internal
-	stopCh    chan struct{}
-	stopped   bool
-	stoppedMu sync.Mutex
+	stopCh  chan struct{}
+	stopped bool
+	stopMu  sync.Mutex
+}
+
+// pendingReq represents one outstanding SendRequest call.
+type pendingReq struct {
+	respCh chan WSMessage
+	discCh chan struct{} // captured disconnect signal at registration
 }
 
 // WSClientConfig holds configuration for the WS client.
 type WSClientConfig struct {
-	ServerURL         string        // wss://host:8001/ws
+	ServerURL         string        // wss://host:port/ws
 	Token             string        // JWT bearer token
 	AppID             string        // optional app_id for identity-backed client routing
 	UserAgent         string        // client identifier
@@ -115,22 +141,54 @@ func NewWSClient(cfg WSClientConfig) *WSClient {
 		reconnectInterval: cfg.ReconnectInterval,
 		maxBackoff:        cfg.MaxBackoff,
 		autoReconnect:     cfg.AutoReconnect,
-		pending:           make(map[string]chan WSMessage),
+		pending:           make(map[string]*pendingReq),
 		stopCh:            make(chan struct{}),
+		discSignal:        make(chan struct{}),
 	}
 }
 
 // IsConnected returns true if the WebSocket is currently connected.
 func (c *WSClient) IsConnected() bool {
-	c.connMu.Lock()
-	defer c.connMu.Unlock()
+	c.connMu.RLock()
+	defer c.connMu.RUnlock()
 	return c.conn != nil
 }
 
+// currentConn returns the live connection, or nil if not ready. RL-guarded.
+func (c *WSClient) currentConn() *websocket.Conn {
+	c.connMu.RLock()
+	defer c.connMu.RUnlock()
+	return c.conn
+}
+
+// currentDiscSignal returns the disconnect signal valid for the current
+// connection generation. A new generation is started on every successful
+// dial, so a SendRequest registered under generation N is unblocked when
+// that generation's discSignal is closed (i.e. on the next disconnect).
+func (c *WSClient) currentDiscSignal() chan struct{} {
+	c.discMu.Lock()
+	defer c.discMu.Unlock()
+	return c.discSignal
+}
+
+// bumpDiscGeneration replaces discSignal with a fresh unclosed channel.
+// Called by connectOnce after a successful dial, so any SendRequest
+// registered against the old generation is released.
+func (c *WSClient) bumpDiscGeneration() {
+	c.discMu.Lock()
+	defer c.discMu.Unlock()
+	c.discSignal = make(chan struct{})
+	c.discGen++
+}
+
 // SendRequest sends a message and waits for a matching response (by msg ID).
-// Returns the response or error if timed out. Only works when WS is connected.
+// Returns the response or an error if the connection is gone or the timeout
+// elapses. Pending requests are unblocked (with a "ws disconnected" error)
+// when the connection drops or the client is closed — callers don't have to
+// wait out the timeout.
 func (c *WSClient) SendRequest(msgType string, payload interface{}, timeout time.Duration) (*WSMessage, error) {
-	if !c.IsConnected() {
+	conn := c.currentConn()
+	if conn == nil {
 		return nil, fmt.Errorf("ws not connected")
 	}
 
@@ -147,10 +205,19 @@ func (c *WSClient) SendRequest(msgType string, payload interface{}, timeout time
 		msg.Payload = data
 	}
 
-	// Register pending response channel
-	respCh := make(chan WSMessage, 1)
+	data, err := json.Marshal(msg)
+	if err != nil {
+		return nil, fmt.Errorf("marshal: %w", err)
+	}
+
+	// Register pending response channel BEFORE writing, so a fast reply
+	// doesn't beat the registration.
+	pr := &pendingReq{
+		respCh: make(chan WSMessage, 1),
+		discCh: c.currentDiscSignal(),
+	}
 	c.pendingMu.Lock()
-	c.pending[reqID] = respCh
+	c.pending[reqID] = pr
 	c.pendingMu.Unlock()
 
 	defer func() {
@@ -159,29 +226,19 @@ func (c *WSClient) SendRequest(msgType string, payload interface{}, timeout time
 		c.pendingMu.Unlock()
 	}()
 
-	// Send
-	data, err := json.Marshal(msg)
-	if err != nil {
-		return nil, fmt.Errorf("marshal: %w", err)
-	}
-
-	c.connMu.Lock()
-	conn := c.conn
-	c.connMu.Unlock()
-
-	if conn == nil {
-		return nil, fmt.Errorf("ws disconnected")
-	}
-
 	conn.SetWriteDeadline(time.Now().Add(10 * time.Second))
-	if err := conn.WriteMessage(websocket.TextMessage, data); err != nil {
+	c.writeMu.Lock()
+	err = conn.WriteMessage(websocket.TextMessage, data)
+	c.writeMu.Unlock()
+	if err != nil {
 		return nil, fmt.Errorf("ws write: %w", err)
 	}
 
-	// Wait for response
 	select {
-	case resp := <-respCh:
+	case resp := <-pr.respCh:
 		return &resp, nil
+	case <-pr.discCh:
+		return nil, fmt.Errorf("ws disconnected")
 	case <-time.After(timeout):
 		return nil, fmt.Errorf("request timeout")
 	}
@@ -193,221 +250,303 @@ func (c *WSClient) resolveResponse(msg WSMessage) {
 		return
 	}
 	c.pendingMu.Lock()
-	ch, ok := c.pending[msg.ID]
+	pr, ok := c.pending[msg.ID]
 	c.pendingMu.Unlock()
-	if ok {
-		select {
-		case ch <- msg:
-		default:
-		}
+	if !ok {
+		return
+	}
+	select {
+	case pr.respCh <- msg:
+	default:
+		// Pending slot already cancelled or filled; drop the response.
 	}
 }
 
-func generateRequestID() string {
-	b := make([]byte, 8)
-	rand.Read(b)
-	return hex.EncodeToString(b)
+// resolveOrClosePending forwards the message if there is a matching
+// pending req, otherwise calls onMessage. It always returns.
+func (c *WSClient) dispatchMessage(msg WSMessage) {
+	c.resolveResponse(msg)
+	if c.onMessage != nil {
+		safeCall(func() { c.onMessage(msg) })
+	}
 }
 
-// Connect performs the initial connection and starts the message loop.
-// Blocks until connected or unrecoverable error.
+// Connect dials the server once synchronously. If the initial dial
+// succeeds, a supervisor goroutine is started that owns the read loop
+// and reconnects on failure. If the initial dial fails, a supervisor
+// is still started and will keep retrying with exponential backoff;
+// callers that need to wait for first-ready can poll IsConnected.
+//
+// Returns nil on a successful initial dial, or the dial error otherwise.
 func (c *WSClient) Connect() error {
-	if err := c.connect(); err != nil {
-		return err
+	c.stopMu.Lock()
+	if c.stopped {
+		c.stopMu.Unlock()
+		return fmt.Errorf("ws client closed")
 	}
-	go c.pingLoop()
-	go c.receiveLoop()
-	return nil
+	c.stopMu.Unlock()
+
+	// Pre-dial so the caller can synchronously know "are we connected".
+	// The supervisor will pick up the stashed conn on its first
+	// connectOnce call (when initialConn != nil).
+	conn, err := c.dialOnce()
+	if err != nil {
+		slog.Info("ws initial dial failed, supervisor will retry", "err", err)
+	} else {
+		// Install the conn synchronously so IsConnected() returns true
+		// right after Connect() returns nil. The supervisor's first
+		// connectOnce() will see initialConn != nil and skip dialing.
+		c.bumpDiscGeneration()
+		c.connMu.Lock()
+		c.conn = conn
+		c.connMu.Unlock()
+	}
+
+	go c.run(conn)
+	return err
 }
 
-// Close gracefully shuts down the client.
+// Close gracefully shuts down the client. Idempotent. Pending SendRequest
+// callers are released with a "ws disconnected" error.
 func (c *WSClient) Close() {
-	c.stoppedMu.Lock()
+	c.stopMu.Lock()
 	if c.stopped {
-		c.stoppedMu.Unlock()
+		c.stopMu.Unlock()
 		return
 	}
 	c.stopped = true
 	close(c.stopCh)
-	c.stoppedMu.Unlock()
+	c.stopMu.Unlock()
 
 	c.disconnect()
 }
 
-// ── Internal ───────────────────────────────────────────────────────────
+// ── Supervisor ─────────────────────────────────────────────────────────
 
-func (c *WSClient) connect() error {
-	c.connMu.Lock()
-	defer c.connMu.Unlock()
+// run is the long-lived supervisor. initialConn is the conn produced by
+// Connect's pre-dial (may be nil if the pre-dial failed). On the first
+// iteration we use that conn instead of dialing again; subsequent
+// iterations dial fresh and apply exponential backoff.
+func (c *WSClient) run(initialConn *websocket.Conn) {
+	backoff := c.reconnectInterval
+	const maxBackoff = 60 * time.Second
 
-	if c.conn != nil {
-		return nil // already connected
+	// Fire onReconnecting only if we are not currently connected. The
+	// first cycle after a successful Connect() pre-dial is "not a
+	// reconnect" — it is the original connect.
+	if !c.IsConnected() && c.onReconnecting != nil {
+		safeCall(c.onReconnecting)
 	}
 
-	slog.Info("ws connecting", "url", c.serverURL)
+	wasReady, err := c.connectOnce(initialConn)
+	if c.stopped {
+		return
+	}
 
+	if err != nil {
+		slog.Warn("ws connect failed, will retry", "err", err, "backoff", backoff)
+	} else {
+		slog.Info("ws connection ended", "was_ready", wasReady)
+	}
+
+	if wasReady {
+		backoff = c.reconnectInterval
+	} else {
+		backoff *= 2
+		if backoff > maxBackoff {
+			backoff = maxBackoff
+		}
+	}
+
+	for {
+		select {
+		case <-c.stopCh:
+			return
+		case <-time.After(backoff):
+		}
+
+		if !c.IsConnected() && c.onReconnecting != nil {
+			safeCall(c.onReconnecting)
+		}
+
+		wasReady, err := c.connectOnce(nil)
+		if c.stopped {
+			return
+		}
+
+		if err != nil {
+			slog.Warn("ws connect failed, will retry", "err", err, "backoff", backoff)
+		} else {
+			slog.Info("ws connection ended", "was_ready", wasReady)
+		}
+
+		if wasReady {
+			backoff = c.reconnectInterval
+		} else {
+			backoff *= 2
+			if backoff > maxBackoff {
+				backoff = maxBackoff
+			}
+		}
+	}
+}
+
+// connectOnce runs a single connection lifecycle. If existing is non-nil
+// (the initial pre-dial from Connect), use it directly; otherwise dial
+// fresh. The function installs c.conn, runs readLoop + pingLoop, and
+// returns when the read loop exits. Returns (wasReady, err): wasReady
+// is true if the connection produced at least one successful read.
+func (c *WSClient) connectOnce(existing *websocket.Conn) (bool, error) {
+	var conn *websocket.Conn
+	var err error
+	if existing != nil {
+		conn = existing
+	} else {
+		conn, err = c.dialOnce()
+		if err != nil {
+			return false, err
+		}
+		c.bumpDiscGeneration()
+		c.connMu.Lock()
+		c.conn = conn
+		c.connMu.Unlock()
+	}
+
+	defer func() {
+		c.connMu.Lock()
+		c.conn = nil
+		c.connMu.Unlock()
+		_ = conn.Close()
+		// Release all pending requests with "ws disconnected" error.
+		c.cancelAllPending()
+	}()
+
+	ctx, cancel := context.WithCancel(context.Background())
+	defer cancel()
+
+	go c.pingLoop(ctx, conn)
+
+	wasReady, readErr := c.readLoop(conn)
+	if readErr != nil {
+		slog.Warn("ws read loop ended", "err", readErr, "was_ready", wasReady)
+	}
+	return wasReady, readErr
+}
+
+// dialOnce dials the server and returns the connection. It does NOT
+// install c.conn — that's connectOnce's job.
+func (c *WSClient) dialOnce() (*websocket.Conn, error) {
+	slog.Info("ws connecting", "url", c.serverURL)
 	dialer := websocket.Dialer{
 		HandshakeTimeout: 10 * time.Second,
 		TLSClientConfig: &tls.Config{
 			InsecureSkipVerify: true, // self-signed cert, desktop internal use
 		},
 	}
-
 	headers := http.Header{}
 	headers.Set("User-Agent", c.userAgent)
-
 	conn, _, err := dialer.Dial(c.serverURL, headers)
 	if err != nil {
-		return fmt.Errorf("ws dial: %w", err)
+		return nil, fmt.Errorf("ws dial: %w", err)
 	}
-
-	c.conn = conn
 	slog.Info("ws connected", "url", c.serverURL)
-	return nil
+	return conn, nil
 }
 
+// disconnect closes the current conn and cancels all pending requests.
+// Safe to call concurrently; idempotent.
 func (c *WSClient) disconnect() {
 	c.connMu.Lock()
-	defer c.connMu.Unlock()
-
-	if c.conn != nil {
-		c.conn.Close()
-		c.conn = nil
+	conn := c.conn
+	c.conn = nil
+	c.connMu.Unlock()
+	if conn != nil {
+		_ = conn.Close()
 		slog.Info("ws disconnected")
+	}
+	c.cancelAllPending()
+}
+
+// cancelAllPending closes the current disconnect signal so every
+// SendRequest registered under this generation returns immediately
+// with "ws disconnected". The signal is replaced by bumpDiscGeneration
+// after the next successful dial.
+func (c *WSClient) cancelAllPending() {
+	c.discMu.Lock()
+	sig := c.discSignal
+	c.discMu.Unlock()
+	select {
+	case <-sig:
+		// already closed
+	default:
+		close(sig)
 	}
 }
 
-// pingLoop sends periodic pings. Mirrors lark _ping_loop but simpler —
-// we use the gorilla PingMessage which the server already handles.
-func (c *WSClient) pingLoop() {
+// pingLoop sends periodic pings until ctx fires. Mirrors the lark_oapi
+// _ping_loop pattern but uses gorilla PingMessage which the server
+// already handles.
+func (c *WSClient) pingLoop(ctx context.Context, conn *websocket.Conn) {
 	ticker := time.NewTicker(30 * time.Second)
 	defer ticker.Stop()
-
 	for {
 		select {
+		case <-ctx.Done():
+			return
 		case <-c.stopCh:
 			return
 		case <-ticker.C:
-			c.connMu.Lock()
-			conn := c.conn
-			c.connMu.Unlock()
-
-			if conn == nil {
-				continue
-			}
-
 			conn.SetWriteDeadline(time.Now().Add(10 * time.Second))
-			if err := conn.WriteMessage(websocket.PingMessage, nil); err != nil {
-				slog.Warn("ws ping failed", "err", err)
+			c.writeMu.Lock()
+			werr := conn.WriteMessage(websocket.PingMessage, nil)
+			c.writeMu.Unlock()
+			if werr != nil {
+				slog.Warn("ws ping failed", "err", werr)
+				// Don't try to close the conn here — the read loop will
+				// observe the failure on its next read and trigger
+				// teardown. Closing here would race with the read loop.
+				return
 			}
 		}
 	}
 }
 
-// receiveLoop reads messages and dispatches to handlers.
-// On disconnect, triggers reconnect if enabled. Mirrors lark _receive_message_loop.
-func (c *WSClient) receiveLoop() {
-	for {
-		select {
-		case <-c.stopCh:
-			return
-		default:
-		}
-
-		c.connMu.Lock()
-		conn := c.conn
-		c.connMu.Unlock()
-
-		if conn == nil {
-			// Disconnected — try reconnect
-			if c.autoReconnect {
-				c.reconnect()
-				continue
-			}
-			return
-		}
-
-		// Set read deadline: 90s = 3x ping interval
+// readLoop reads messages and dispatches them. Returns (wasReady, err):
+// wasReady is true if at least one frame was successfully read.
+// On error, returns the error so the supervisor can decide to reconnect.
+func (c *WSClient) readLoop(conn *websocket.Conn) (bool, error) {
+	// 90s = 3x ping interval. Pong handler refreshes the deadline so
+	// the read doesn't expire while the server is alive but quiet.
+	conn.SetReadDeadline(time.Now().Add(90 * time.Second))
+	conn.SetPongHandler(func(string) error {
 		conn.SetReadDeadline(time.Now().Add(90 * time.Second))
-		conn.SetPongHandler(func(string) error {
-			conn.SetReadDeadline(time.Now().Add(90 * time.Second))
-			return nil
-		})
+		return nil
+	})
 
+	wasReady := false
+	for {
 		_, msg, err := conn.ReadMessage()
 		if err != nil {
-			slog.Warn("ws read error, will reconnect", "err", err)
-			c.disconnect()
-
-			if c.autoReconnect {
-				c.reconnect()
-				continue
-			}
-			return
+			return wasReady, err
 		}
+		wasReady = true
 
-		// Dispatch text messages
 		var wsMsg WSMessage
-		if err := json.Unmarshal(msg, &wsMsg); err != nil {
-			slog.Warn("ws parse error", "err", err, "raw", string(msg[:min(len(msg), 200)]))
+		if uerr := json.Unmarshal(msg, &wsMsg); uerr != nil {
+			slog.Warn("ws parse error", "err", uerr, "raw", string(msg[:min(len(msg), 200)]))
 			continue
 		}
-		wsMsg.Raw = msg // preserve raw bytes for types without payload wrapper
-
-		// Try to resolve as a pending request response first
-		c.resolveResponse(wsMsg)
-
-		if c.onMessage != nil {
-			c.onMessage(wsMsg)
-		}
-	}
-}
-
-// reconnect attempts to re-establish the connection with exponential backoff.
-// Mirrors lark _reconnect: random jitter → exponential backoff → infinite retry.
-func (c *WSClient) reconnect() {
-	// Fire onReconnecting callback
-	if c.onReconnecting != nil {
-		safeCall(c.onReconnecting)
-	}
-
-	// Random jitter for first attempt (mirrors lark _reconnect_nonce)
-	initialJitter := time.Duration(float64(c.reconnectInterval) * (0.5 + float64(randomFloat())*0.5))
-	time.Sleep(initialJitter)
-
-	backoff := c.reconnectInterval
-	attempt := 0
-
-	for {
-		select {
-		case <-c.stopCh:
-			return
-		default:
-		}
-
-		attempt++
-		slog.Info("ws reconnect attempt", "attempt", attempt, "backoff", backoff)
-
-		if err := c.connect(); err == nil {
-			slog.Info("ws reconnected", "attempt", attempt)
-			if c.onReconnected != nil {
-				safeCall(c.onReconnected)
-			}
-			return
-		}
-
-		// Exponential backoff
-		time.Sleep(backoff)
-		backoff = time.Duration(math.Min(float64(backoff)*2, float64(c.maxBackoff)))
+		wsMsg.Raw = msg
+		c.dispatchMessage(wsMsg)
 	}
 }
 
 // ── Helpers ────────────────────────────────────────────────────────────
 
-func randomFloat() float64 {
-	b := make([]byte, 4)
-	rand.Read(b)
-	return float64(uint32(b[0])|uint32(b[1])<<8|uint32(b[2])<<16|uint32(b[3])<<24) / float64(1<<32)
+func generateRequestID() string {
+	b := make([]byte, 8)
+	_, _ = rand.Read(b)
+	return hex.EncodeToString(b)
 }
 
 func safeCall(fn func()) {
@@ -417,10 +556,4 @@ func safeCall(fn func()) {
 		}
 	}()
 	fn()
-}
-
-func generateClientID() string {
-	b := make([]byte, 16)
-	rand.Read(b)
-	return hex.EncodeToString(b)
 }

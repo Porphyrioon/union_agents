@@ -3,8 +3,8 @@ package memory_keeper
 import (
 	"testing"
 
-	"github.com/konspace/***REMOVED***-go/packages/asset-substrate/agents/anniversary_keeper"
 	"github.com/konspace/***REMOVED***-go/packages/asset-substrate/lifememory"
+	"github.com/konspace/***REMOVED***-go/packages/asset-substrate/protocol"
 )
 
 func TestMemoryKeeperHandleQuery(t *testing.T) {
@@ -24,7 +24,7 @@ func TestMemoryKeeperHandleQuery(t *testing.T) {
 
 	keeper := New(memStore)
 
-	req := &anniversary_keeper.CollaborationRequest{
+	req := &protocol.CollaborationRequest{
 		FromSeat: "user/anniversary-keeper",
 		ToSeat:   "user/memory-keeper",
 		Action:   "query-life-memory-subgraph",
@@ -45,7 +45,7 @@ func TestMemoryKeeperHandleStore(t *testing.T) {
 	memStore := lifememory.NewMemStore()
 	keeper := New(memStore)
 
-	req := &anniversary_keeper.CollaborationRequest{
+	req := &protocol.CollaborationRequest{
 		FromSeat: "user/anniversary-keeper",
 		ToSeat:   "user/memory-keeper",
 		Action:   "store-memory",
@@ -72,7 +72,7 @@ func TestMemoryKeeperUnknownAction(t *testing.T) {
 	memStore := lifememory.NewMemStore()
 	keeper := New(memStore)
 
-	req := &anniversary_keeper.CollaborationRequest{
+	req := &protocol.CollaborationRequest{
 		FromSeat: "user/anniversary-keeper",
 		ToSeat:   "user/memory-keeper",
 		Action:   "unknown-action",
@@ -88,7 +88,7 @@ func TestMemoryKeeperEmptyStore(t *testing.T) {
 	memStore := lifememory.NewMemStore()
 	keeper := New(memStore)
 
-	req := &anniversary_keeper.CollaborationRequest{
+	req := &protocol.CollaborationRequest{
 		FromSeat: "user/anniversary-keeper",
 		ToSeat:   "user/memory-keeper",
 		Action:   "query-life-memory-subgraph",

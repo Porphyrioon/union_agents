@@ -184,6 +184,11 @@ API Key 失效 → blocked_auth | 网络中断 → 重试3次 | 任务超时 →
 	writeJSON(w, resp)
 }
 // AgentList handles GET /agents — returns all agents with heartbeat status.
+//
+// Query param ?scope=all|local (default local) controls whether remote
+// (peer-discovered) agents are included. scope=local is backward-compatible:
+// the response shape is unchanged. scope=all adds "remote" and
+// "peers_healthy" fields describing the cross-base view.
 func AgentList(w http.ResponseWriter, r *http.Request) {
 	if pool == nil {
 		http.Error(w, `{"error":"db not initialized"}`, http.StatusServiceUnavailable)
@@ -233,10 +238,86 @@ func AgentList(w http.ResponseWriter, r *http.Request) {
 		agents = append(agents, a)
 	}
 
-	w.Header().Set("Content-Type", "application/json")
-	json.NewEncoder(w).Encode(map[string]interface{}{
+	resp := map[string]interface{}{
 		"agents": agents,
 		"count":  len(agents),
+	}
+
+	// scope=all merges in the peer-discovered remote view. We only add
+	// fields when explicitly requested, so existing callers see no shape
+	// change in the default (local) path.
+	if r.URL.Query().Get("scope") == "all" {
+		resp["remote"] = globalPeerCache.allRemote(now)
+		resp["peers_healthy"] = globalPeerCache.peersHealthy(now)
+	}
+
+	w.Header().Set("Content-Type", "application/json")
+	json.NewEncoder(w).Encode(resp)
+}
+
+// AgentDiscover handles GET /agents/discover — returns agents aggregated
+// by agent_type across local + remote (peer-discovered) bases, plus a
+// per-base capacity summary. This is the input the 2.5 handoff
+// evaluator uses to answer "who else can take this task?".
+//
+// Unlike /agents?scope=all (which returns flat lists), discover groups
+// by capability so a caller can ask "give me every online worker across
+// all bases" in one field rather than filtering client-side.
+func AgentDiscover(w http.ResponseWriter, r *http.Request) {
+	if pool == nil {
+		http.Error(w, `{"error":"db not initialized"}`, http.StatusServiceUnavailable)
+		return
+	}
+
+	ctx, cancel := context.WithTimeout(r.Context(), 3*time.Second)
+	defer cancel()
+
+	// Local agents, online only — discover is for "who can take work now".
+	rows, err := pool.Query(ctx,
+		`SELECT id, name, agent_type, host_id, status, max_concurrency
+		 FROM agents WHERE status = 'online' ORDER BY agent_type, name`)
+	if err != nil {
+		slog.Error("agent discover query", "err", err)
+		http.Error(w, `{"error":"db error"}`, http.StatusInternalServerError)
+		return
+	}
+	defer rows.Close()
+
+	now := time.Now().UTC()
+	// byType[agent_type] = list of agents (local first, then remote).
+	byType := map[string][]map[string]interface{}{}
+	// byBase[peer_url | "local"] = count of online agents.
+	byBase := map[string]int{}
+
+	for rows.Next() {
+		var id, name, agentType, hostID, status string
+		var maxConc int
+		if err := rows.Scan(&id, &name, &agentType, &hostID, &status, &maxConc); err != nil {
+			continue
+		}
+		byType[agentType] = append(byType[agentType], map[string]interface{}{
+			"id": id, "name": name, "host_id": hostID,
+			"base": "local", "max_concurrency": maxConc,
+		})
+		byBase["local"]++
+	}
+
+	for _, pa := range globalPeerCache.allRemote(now) {
+		if pa.Status != "online" {
+			continue
+		}
+		byType[pa.AgentType] = append(byType[pa.AgentType], map[string]interface{}{
+			"id": pa.ID, "name": pa.Name, "host_id": pa.HostID,
+			"base": pa.PeerURL, "max_concurrency": pa.MaxConcurrency,
+		})
+		byBase[pa.PeerURL]++
+	}
+
+	w.Header().Set("Content-Type", "application/json")
+	json.NewEncoder(w).Encode(map[string]interface{}{
+		"by_type":  byType,
+		"by_base":  byBase,
+		"scanned_at": now.Format(time.RFC3339),
 	})
 }
 

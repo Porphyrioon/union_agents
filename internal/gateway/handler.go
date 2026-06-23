@@ -50,6 +50,11 @@ type eventDeliveryRecord struct {
 	Pending     int
 	LastUpdated time.Time
 	Consumers   map[string]string
+	TargetAppID string // "" = broadcast to all OB clients
+	Route       string // "agent_app", "agent_legacy", "ob_clients"
+	RetryCount  int
+	MaxRetries  int
+	CreatedAt   time.Time
 }
 
 type EventKeyStatus struct {
@@ -978,6 +983,10 @@ func BroadcastToApp(appID string, message []byte) DeliveryResult {
 }
 
 func RecordEventDelivery(eventID, eventKey string, delivered int) {
+	RecordEventDeliveryRouted(eventID, eventKey, delivered, "", "")
+}
+
+func RecordEventDeliveryRouted(eventID, eventKey string, delivered int, targetAppID, route string) {
 	if eventID == "" {
 		return
 	}
@@ -986,14 +995,25 @@ func RecordEventDelivery(eventID, eventKey string, delivered int) {
 
 	rec := eventDelivery[eventID]
 	if rec == nil {
+		now := time.Now().UTC()
 		rec = &eventDeliveryRecord{
-			EventID:   eventID,
-			EventKey:  eventKey,
-			Consumers: map[string]string{},
+			EventID:     eventID,
+			EventKey:    eventKey,
+			Consumers:   map[string]string{},
+			TargetAppID: targetAppID,
+			Route:       route,
+			MaxRetries:  3,
+			CreatedAt:   now,
 		}
 		eventDelivery[eventID] = rec
 	}
 	rec.EventKey = eventKey
+	if targetAppID != "" {
+		rec.TargetAppID = targetAppID
+	}
+	if route != "" {
+		rec.Route = route
+	}
 	rec.Delivered = delivered
 	rec.Pending = delivered - rec.Acked - rec.Nacked
 	if rec.Pending < 0 {
@@ -1180,4 +1200,103 @@ func recordEventConsumerStatus(eventID, eventKey, consumerID, status string) {
 
 func RecordEventConsumerStatus(eventID, eventKey, consumerID, status string) {
 	recordEventConsumerStatus(eventID, eventKey, consumerID, status)
+}
+
+// ── Retry loop (Phase 1.1) ───────────────────────────────────────────
+
+const (
+	retryCheckInterval = 10 * time.Second
+	retryAckTimeout    = 30 * time.Second
+)
+
+func StartRetryLoop(ctx context.Context) {
+	go func() {
+		ticker := time.NewTicker(retryCheckInterval)
+		defer ticker.Stop()
+		for {
+			select {
+			case <-ctx.Done():
+				return
+			case <-ticker.C:
+				retryUnackedEvents()
+			}
+		}
+	}()
+	slog.Info("retry loop started", "interval", retryCheckInterval, "ack_timeout", retryAckTimeout)
+}
+
+func retryUnackedEvents() {
+	now := time.Now().UTC()
+	eventMu.Lock()
+	var pending []*eventDeliveryRecord
+	for _, rec := range eventDelivery {
+		if rec.Pending > 0 && rec.RetryCount < rec.MaxRetries && now.Sub(rec.LastUpdated) > retryAckTimeout {
+			pending = append(pending, rec)
+		}
+	}
+	eventMu.Unlock()
+
+	for _, rec := range pending {
+		payload := lookupEventPayload(rec.EventID)
+		if payload == nil {
+			slog.Warn("retry: payload expired from buffer", "event_id", rec.EventID)
+			eventMu.Lock()
+			rec.RetryCount = rec.MaxRetries // stop further retries
+			eventMu.Unlock()
+			continue
+		}
+
+		var delivery DeliveryResult
+		switch rec.Route {
+		case "agent_app":
+			if rec.TargetAppID != "" {
+				delivery = BroadcastToApp(rec.TargetAppID, payload)
+			}
+		case "ob_clients":
+			delivery = BroadcastToAllClients(payload)
+		default:
+			slog.Warn("retry: unknown route, skipping", "event_id", rec.EventID, "route", rec.Route)
+			eventMu.Lock()
+			rec.RetryCount = rec.MaxRetries
+			eventMu.Unlock()
+			continue
+		}
+
+		eventMu.Lock()
+		rec.RetryCount++
+		rec.Delivered += delivery.DeliveredToConnections
+		rec.Pending = rec.Delivered - rec.Acked - rec.Nacked
+		if rec.Pending < 0 {
+			rec.Pending = 0
+		}
+		rec.LastUpdated = now
+		eventMu.Unlock()
+
+		slog.Info("retry: re-sent event",
+			"event_id", rec.EventID,
+			"retry", rec.RetryCount,
+			"max", rec.MaxRetries,
+			"route", rec.Route,
+			"delivered", delivery.DeliveredToConnections,
+			"pending", rec.Pending,
+		)
+
+		if rec.RetryCount >= rec.MaxRetries && rec.Pending > 0 {
+			slog.Warn("retry: exhausted retries, message may be lost",
+				"event_id", rec.EventID,
+				"pending", rec.Pending,
+			)
+		}
+	}
+}
+
+func lookupEventPayload(eventID string) json.RawMessage {
+	eventMu.Lock()
+	defer eventMu.Unlock()
+	for _, evt := range eventBuffer {
+		if evt.EventID == eventID {
+			return append(json.RawMessage(nil), evt.Payload...)
+		}
+	}
+	return nil
 }

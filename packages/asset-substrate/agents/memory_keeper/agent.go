@@ -6,8 +6,8 @@ package memory_keeper
 import (
 	"fmt"
 
-	"github.com/konspace/***REMOVED***-go/packages/asset-substrate/agents/anniversary_keeper"
 	"github.com/konspace/***REMOVED***-go/packages/asset-substrate/lifememory"
+	"github.com/konspace/***REMOVED***-go/packages/asset-substrate/protocol"
 )
 
 // ── Types ───────────────────────────────────────────────────────────
@@ -30,14 +30,14 @@ func New(memStore lifememory.Store) *MemoryKeeper {
 // Expected actions:
 //   - "query-life-memory-subgraph": queries life-memory nodes by tag context
 //   - "store-memory": stores a new memory node
-func (mk *MemoryKeeper) HandleRequest(req *anniversary_keeper.CollaborationRequest) *anniversary_keeper.CollaborationResponse {
+func (mk *MemoryKeeper) HandleRequest(req *protocol.CollaborationRequest) *protocol.CollaborationResponse {
 	switch req.Action {
 	case "query-life-memory-subgraph":
 		return mk.querySubgraph(req)
 	case "store-memory":
 		return mk.storeMemory(req)
 	default:
-		return &anniversary_keeper.CollaborationResponse{
+		return &protocol.CollaborationResponse{
 			FromSeat: mk.seatName,
 			Success:  false,
 			Error:    fmt.Sprintf("unknown action: %s", req.Action),
@@ -46,13 +46,13 @@ func (mk *MemoryKeeper) HandleRequest(req *anniversary_keeper.CollaborationReque
 }
 
 // querySubgraph queries the life-memory store for nodes related to the request context.
-func (mk *MemoryKeeper) querySubgraph(req *anniversary_keeper.CollaborationRequest) *anniversary_keeper.CollaborationResponse {
+func (mk *MemoryKeeper) querySubgraph(req *protocol.CollaborationRequest) *protocol.CollaborationResponse {
 	// Extract tags from payload
 	tags := extractTags(req.Payload)
 
 	nodes, err := mk.memStore.QueryByTags(tags)
 	if err != nil {
-		return &anniversary_keeper.CollaborationResponse{
+		return &protocol.CollaborationResponse{
 			FromSeat: mk.seatName,
 			Success:  false,
 			Error:    fmt.Sprintf("query failed: %v", err),
@@ -60,7 +60,7 @@ func (mk *MemoryKeeper) querySubgraph(req *anniversary_keeper.CollaborationReque
 	}
 
 	if len(nodes) == 0 {
-		return &anniversary_keeper.CollaborationResponse{
+		return &protocol.CollaborationResponse{
 			FromSeat: mk.seatName,
 			Success:  true,
 			Data:     "no matching life-memory nodes found",
@@ -72,7 +72,7 @@ func (mk *MemoryKeeper) querySubgraph(req *anniversary_keeper.CollaborationReque
 		result += fmt.Sprintf("\n  - %s: %s", n.Title, n.Content)
 	}
 
-	return &anniversary_keeper.CollaborationResponse{
+	return &protocol.CollaborationResponse{
 		FromSeat: mk.seatName,
 		Success:  true,
 		Data:     result,
@@ -80,7 +80,7 @@ func (mk *MemoryKeeper) querySubgraph(req *anniversary_keeper.CollaborationReque
 }
 
 // storeMemory stores a new memory node from a collaboration request.
-func (mk *MemoryKeeper) storeMemory(req *anniversary_keeper.CollaborationRequest) *anniversary_keeper.CollaborationResponse {
+func (mk *MemoryKeeper) storeMemory(req *protocol.CollaborationRequest) *protocol.CollaborationResponse {
 	node := &lifememory.MemoryNode{
 		ID:      fmt.Sprintf("mem-collab-%s", req.Context),
 		Title:   req.Action,
@@ -89,14 +89,14 @@ func (mk *MemoryKeeper) storeMemory(req *anniversary_keeper.CollaborationRequest
 	}
 
 	if err := mk.memStore.Insert(node); err != nil {
-		return &anniversary_keeper.CollaborationResponse{
+		return &protocol.CollaborationResponse{
 			FromSeat: mk.seatName,
 			Success:  false,
 			Error:    fmt.Sprintf("store failed: %v", err),
 		}
 	}
 
-	return &anniversary_keeper.CollaborationResponse{
+	return &protocol.CollaborationResponse{
 		FromSeat: mk.seatName,
 		Success:  true,
 		Data:     fmt.Sprintf("Memory node '%s' stored successfully", node.ID),

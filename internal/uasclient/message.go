@@ -174,4 +174,11 @@ type Config struct {
 	// reconnect→replay path: it triggers the replay request from
 	// inside OnReady.
 	OnReady func(ctx context.Context) error
+
+	// Router, when non-nil, selects the Gateway URL per target agent
+	// ID for outgoing Send/Reply calls. This is the multi-base hook
+	// (H5/H6): without it, every Send goes to GatewayURL. nil keeps
+	// the original single-gateway behavior, so existing callers are
+	// unaffected. See router.go for the contract.
+	Router Router
 }
