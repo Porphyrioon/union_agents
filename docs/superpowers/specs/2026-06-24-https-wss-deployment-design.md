@@ -41,11 +41,12 @@ Cloudflare 橙云代理 (api.upser.pro)
     ▼  HTTPS:443
 H6 Nginx (120.24.227.46, Let's Encrypt)
     │  TLS termination + path-based proxy
+    │  当前 443 反代到 ***REMOVED***:3000 (CRM, 已无进程) → 需改为反代 JD-ECS
     │
     │  proxy_pass HTTP (公网明文, v4.0 接受)
     ▼
 JD-ECS (111.228.42.18)
-    ├─ :8001/ws      → Go Gateway WebSocket
+    ├─ :8001/ws      → Go Gateway WebSocket (nginx 3389 已做 WSS 反代到此)
     ├─ :8001/chat    → Go Gateway Chat
     ├─ :8001/auth    → Go Gateway Auth
     ├─ :8001/stream  → Streaming Gateway SSE
@@ -55,6 +56,14 @@ JD-ECS (111.228.42.18)
 ```
 
 所有客户端统一走 `https://api.upser.pro/` 和 `wss://api.upser.pro/...`。不暴露 8001/3389 等裸端口。
+
+### JD-ECS 现有 nginx（不动）
+
+JD-ECS 上 nginx 已在 80 和 3389 端口运行：
+- 80: HTTP（canvas dashboard）
+- 3389: WSS 反代到 Gateway 8001（OB 和 hermes-bridge 默认连 `wss://111.228.42.18:3389/ws`）
+
+H6 反代时直接走 JD-ECS 的 8001/8000/19800 端口，不需要经过 JD-ECS 的 nginx 3389。3389 保留给现有直连客户端兼容，新客户端统一切到 `wss://api.upser.pro/ws`。
 
 ## §2 Cloudflare 配置
 
@@ -215,19 +224,21 @@ Cloudflare IP 段已在 nginx `set_real_ip_from` 中列出，安全组规则同�
 
 22（SSH）和 3389（RDP）保持 `0.0.0.0/0` 或收紧为管理 IP，不在本次改动范围。
 
-## §5 JD-ECS 前置条件
+## §5 JD-ECS 前置条件（已确认）
 
-JD-ECS 上的服务必须监听 `0.0.0.0` 且安全组放行 H6 公网 IP (120.24.227.46)。
+JD-ECS 上的服务已确认监听 `0.0.0.0` 且端口已开放在用。
 
-| 服务 | 端口 | 需确认 |
-|------|------|--------|
-| Go Gateway | 8001 | 监听 0.0.0.0 + JD-ECS 安全组放行 120.24.227.46 |
-| Orchestrator | 8000 | 同上 |
-| OB | 19800 | 同上 |
+| 服务 | 端口 | systemd unit | 二进制路径 | 状态 |
+|------|------|-------------|-----------|------|
+| Go Gateway | 8001 | `***REMOVED***-gateway-go` | `/usr/local/bin/***REMOVED***-gateway-go` | ✅ 在用 |
+| Orchestrator | 8000 | `***REMOVED***-orchestrator` | `/root/***REMOVED***-go/bin/orchestrator` | ✅ 在用 |
+| OB | 19800 | `ua-ob` | `/root/***REMOVED***-desktop/ua-ob` | ✅ 在用 |
+| Nginx | 80, 3389 | `nginx` | — | ✅ 3389 做 WSS 反代到 8001 |
+| PostgreSQL | 5432 | Docker `agent-memory-postgres` | — | ✅ 容器内 |
 
-**待确认：** H5 正在尝试 SSH 到 JD-ECS 跑 `ss -tlnp | grep -E '8000|8001|19800'`。JD-ECS 是京东云 ECS，阿里云 accessKey 查不了它的安全组——需要京东云控制台或 SSH 确认。
+**用户确认：** 8000/8001/19800 已开放且用了很久。
 
-理想状态：JD-ECS 安全组 8000/8001/19800 只放行 H6 IP (120.24.227.46)，不对公网开放。
+**安全加固（后续）：** JD-ECS 安全组 8000/8001/19800 理想状态只放行 H6 IP (120.24.227.46)，不对公网开放。需在京东云控制台操作（阿里云 CLI 查不了京东云）。当前这些端口对公网开放，与 H6 反代前现状一致，不比现状更差。
 
 ## §6 H6 ↔ JD-ECS 后端连接
 
