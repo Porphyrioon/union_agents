@@ -57,9 +57,9 @@ var ScanSteps = []ScanStep{
 	{"archive_terminal", scanArchiveTerminal},
 	{"auto_accept_review", scanAutoAcceptReview},
 	{"stuck_tasks", scanStuckTasks},
-	// Phase 2.6: role phase-change suggestion + auto-confirm.
+	// Phase 2.6: role phase-change. Single step handles pending set,
+	// grace expiry + condition recheck, and stale pending cleanup.
 	{"phase_change_evaluate", scanPhaseChangeEvaluate},
-	{"phase_change_auto_confirm", scanPhaseChangeAutoConfirm},
 }
 
 // scanAgentHealth is the new unified health grading step (replaces raw status polling).

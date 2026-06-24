@@ -12,9 +12,9 @@ import (
 func TestShouldPromoteKeeperToWorker(t *testing.T) {
 	threshold := 2 * time.Minute
 	cases := []struct {
-		name   string
-		sig    phaseChangeSignals
-		want   bool
+		name string
+		sig  phaseChangeSignals
+		want bool
 	}{
 		{
 			name: "all_conditions_met",
@@ -77,36 +77,36 @@ func TestShouldDemoteWorkerToKeeper(t *testing.T) {
 		{
 			name: "no_keeper_and_idle_worker",
 			sig: phaseChangeSignals{
-				OnlineKeeperExists:      false,
-				IdleWorkerAvailable:     true,
-				IdleWorkerIdleFor:       6 * time.Minute,
+				OnlineKeeperExists:  false,
+				IdleWorkerAvailable: true,
+				IdleWorkerIdleFor:   6 * time.Minute,
 			},
 			want: true,
 		},
 		{
 			name: "keeper_still_online",
 			sig: phaseChangeSignals{
-				OnlineKeeperExists:      true,
-				IdleWorkerAvailable:     true,
-				IdleWorkerIdleFor:       6 * time.Minute,
+				OnlineKeeperExists:  true,
+				IdleWorkerAvailable: true,
+				IdleWorkerIdleFor:   6 * time.Minute,
 			},
 			want: false,
 		},
 		{
 			name: "no_idle_worker",
 			sig: phaseChangeSignals{
-				OnlineKeeperExists:      false,
-				IdleWorkerAvailable:     false,
-				IdleWorkerIdleFor:       0,
+				OnlineKeeperExists:  false,
+				IdleWorkerAvailable: false,
+				IdleWorkerIdleFor:   0,
 			},
 			want: false,
 		},
 		{
 			name: "worker_not_idle_long_enough",
 			sig: phaseChangeSignals{
-				OnlineKeeperExists:      false,
-				IdleWorkerAvailable:     true,
-				IdleWorkerIdleFor:       2 * time.Minute, // under 5m threshold
+				OnlineKeeperExists:  false,
+				IdleWorkerAvailable: true,
+				IdleWorkerIdleFor:   2 * time.Minute, // under 5m threshold
 			},
 			want: false,
 		},
@@ -121,25 +121,25 @@ func TestShouldDemoteWorkerToKeeper(t *testing.T) {
 	}
 }
 
-// TestShouldAutoConfirm: a pending request older than its
-// auto_confirm_after_sec is eligible for auto-confirmation.
-func TestShouldAutoConfirm(t *testing.T) {
+// TestShouldApplyPending: a pending role change is eligible to apply
+// only when pending_until is set (non-zero) and the current time is
+// past it.
+func TestShouldApplyPending(t *testing.T) {
 	now := time.Now()
 	cases := []struct {
-		name              string
-		createdAt         time.Time
-		autoConfirmAfter  time.Duration
-		want              bool
+		name        string
+		pendingUntil time.Time
+		want        bool
 	}{
-		{"past_threshold", now.Add(-120 * time.Second), 60 * time.Second, true},
-		{"exactly_at_threshold", now.Add(-60 * time.Second), 60 * time.Second, true},
-		{"under_threshold", now.Add(-30 * time.Second), 60 * time.Second, false},
+		{"past_grace", now.Add(-10 * time.Second), true},
+		{"future_still_waiting", now.Add(30 * time.Second), false},
+		{"never_set", time.Time{}, false},
 	}
 	for _, c := range cases {
 		t.Run(c.name, func(t *testing.T) {
-			got := shouldAutoConfirm(c.createdAt, c.autoConfirmAfter, now)
+			got := shouldApplyPending(c.pendingUntil, now)
 			if got != c.want {
-				t.Fatalf("shouldAutoConfirm = %v, want %v", got, c.want)
+				t.Fatalf("shouldApplyPending = %v, want %v", got, c.want)
 			}
 		})
 	}

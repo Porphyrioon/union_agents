@@ -144,21 +144,18 @@ $$ LANGUAGE plpgsql`,
 	EXCEPTION WHEN duplicate_column THEN NULL;
 	END $$`,
 
-	// Phase change requests (Phase 2.6 — keeper↔worker role transitions).
-	// A request is a SUGGESTION: it sits in pending until the target agent
-	// confirms, rejects, or auto_confirm_after_sec elapses.
-	`CREATE TABLE IF NOT EXISTS phase_change_requests (
-		id uuid DEFAULT gen_random_uuid() NOT NULL PRIMARY KEY,
-		agent_id uuid NOT NULL REFERENCES agents(id) ON DELETE CASCADE,
-		from_role text NOT NULL,
-		to_role text NOT NULL,
-		reason text DEFAULT '' NOT NULL,
-		status text DEFAULT 'pending' NOT NULL,
-		auto_confirm_after_sec integer DEFAULT 60 NOT NULL,
-		created_at timestamptz DEFAULT now() NOT NULL,
-		confirmed_at timestamptz
-	)`,
-	`CREATE INDEX IF NOT EXISTS idx_phase_change_pending ON phase_change_requests (status, created_at)`,
+	// Phase change (Phase 2.6 — keeper↔worker role transitions).
+	// Agents carry pending_role + pending_until directly; the scanner
+	// sets them when trigger conditions fire and applies the change
+	// after the grace period if conditions still hold.
+	`DO $$ BEGIN
+		ALTER TABLE agents ADD COLUMN IF NOT EXISTS pending_role text;
+	EXCEPTION WHEN duplicate_column THEN NULL;
+	END $$`,
+	`DO $$ BEGIN
+		ALTER TABLE agents ADD COLUMN IF NOT EXISTS pending_until timestamptz;
+	EXCEPTION WHEN duplicate_column THEN NULL;
+	END $$`,
 
 	// Dead letter queue (v1.2 — P1-5)
 	`CREATE TABLE IF NOT EXISTS dead_letter (

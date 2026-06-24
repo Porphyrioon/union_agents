@@ -81,8 +81,6 @@ func main() {
 	mux.HandleFunc("GET /agents", orchestrator.AgentList)
 	mux.HandleFunc("GET /agents/discover", orchestrator.AgentDiscover)
 	mux.HandleFunc("GET /agents/{agentID}", orchestrator.AgentGet)
-	mux.HandleFunc("POST /agents/{agentID}/phase-change", orchestrator.PhaseChangeHandler)
-	mux.HandleFunc("POST /agents/{agentID}/phase-change/{requestID}/confirm", orchestrator.PhaseChangeConfirmHandler)
 	mux.HandleFunc("GET /config/feishu-webhook", orchestrator.ConfigFeishuWebhookGet)
 	mux.HandleFunc("PUT /config/feishu-webhook", orchestrator.ConfigFeishuWebhookPut)
 	mux.HandleFunc("GET /metrics", orchestrator.Metrics)
