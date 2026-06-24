@@ -1,111 +1,104 @@
-# HTTPS/WSS 部署设计 — JD-ECS 全站加密
+# HTTPS/WSS 部署设计 — H6 TLS 前门反代 JD-ECS
 
 **日期：** 2026-06-24
-**状态：** DRAFT
-**决策：** nginx 反向代理 + 自签证书（无域名）
+**状态：** DRAFT（v2 — 拓扑修正）
+**决策：** H6 (`api.upser.pro`) 做 HTTPS 前门，反代 JD-ECS (111.228.42.18) 现有服务
 
 ---
 
 ## §0 目标
 
-JD-ECS (111.228.42.18) 全站 HTTPS/WSS，使 cockpit PWA 和 Tauri 桌面端通过加密链路通信。Go/Python 后端服务保持 plain HTTP 不动，TLS termination 统一在 nginx 层。
+让 cockpit PWA 和 Tauri 桌面端通过正式域名 + Let's Encrypt 证书的加密链路访问 UnionAgents 服务。TLS termination 在 H6 nginx，后端服务（Gateway/OB/Orchestrator）保持在 JD-ECS 不动。
+
+### 为什么不用 JD-ECS 自签证书
+
+H6 有正式域名 `api.upser.pro` + Let's Encrypt 证书（有效期到 2026-08-07），比 JD-ECS 自签证书强得多：
+- 浏览器无证书警告，PWA 直接可用
+- Tauri Rust 端不需要 `danger_accept_invalid_certs`
+- Let's Encrypt 自动续签，无长期维护成本
+
+### 为什么不迁服务到 H6
+
+JD-ECS 上 Gateway/OB/Orchestrator/PostgreSQL 已稳定运行。迁移成本高且无收益。只把入口层从"裸 IP:端口"升级为"域名 + 正式证书 + nginx TLS"。
 
 ## §1 架构
 
 ```
-浏览器/PWA ──HTTPS:443──▶ nginx (self-signed cert)
+浏览器/PWA ──HTTPS:443──▶ H6 nginx (api.upser.pro, Let's Encrypt)
                               │
-                              ├─ /ws/*          → http://***REMOVED***:8001/ws/*     (Go Gateway)
-                              ├─ /chat          → http://***REMOVED***:8001/chat     (Go Gateway)
-                              ├─ /auth/*        → http://***REMOVED***:8001/auth/*   (Go Gateway)
-                              ├─ /register/*    → http://***REMOVED***:8001/register/*(Go Gateway)
-                              ├─ /download/*    → http://***REMOVED***:8001/download/*(Go Gateway)
-                              ├─ /api/*         → http://***REMOVED***:8000/*         (Orchestrator)
-                              ├─ /memory/*      → http://***REMOVED***:8000/memory/*  (Orchestrator)
-                              ├─ /stream/*      → http://***REMOVED***:8001/stream/*  (Streaming GW)
-                              └─ /              → http://***REMOVED***:19800/         (OB dashboard)
+                              │  proxy_pass to JD-ECS (公网 HTTP)
+                              │
+                              ├─ /ws            → http://111.228.42.18:8001/ws      (Go Gateway WS)
+                              ├─ /chat          → http://111.228.42.18:8001/chat    (Go Gateway)
+                              ├─ /auth/*        → http://111.228.42.18:8001/auth/*  (Go Gateway)
+                              ├─ /register/*    → http://111.228.42.18:8001/register/*(Go Gateway)
+                              ├─ /download/*    → http://111.228.42.18:8001/download/*(Go Gateway)
+                              ├─ /api/*         → http://111.228.42.18:8000/*        (Orchestrator)
+                              ├─ /memory/*      → http://111.228.42.18:8000/memory/* (Orchestrator)
+                              ├─ /stream/*      → http://111.228.42.18:8001/stream/* (Streaming GW)
+                              └─ /              → http://111.228.42.18:19800/        (OB dashboard)
 
-Tauri 桌面端 ──WSS:443──▶ nginx ──WS:8001──▶ Go Gateway
+Tauri 桌面端 ──WSS:443──▶ H6 nginx ──WS:8001──▶ JD-ECS Gateway
 ```
 
-原 80 端口 HTTP 全量 301 重定向到 443。
+H6 已有 80→443 重定向。客户端统一走 `https://api.upser.pro/`。
 
-## §2 证书
+## §2 H6 ↔ JD-ECS 后端连接
 
-### 生成（一次性）
+### 当前路径：公网 HTTP（明文）
 
-```bash
-# 生成 10 年自签证书（必须带 SAN，现代浏览器只看 SAN 不看 CN）
-cat > /etc/nginx/ssl/server.cnf <<'EOF'
-[req]
-distinguished_name = req_distinguished_name
-x509_extensions = v3_req
-prompt = no
+H6 nginx 做 TLS termination 后，到 JD-ECS 走公网明文 HTTP。
 
-[req_distinguished_name]
-CN = 111.228.42.18
-O  = UnionAgents
-C  = CN
+**风险：** H6↔JD-ECS 段流量在公网明文传输。包含 auth token、chat 内容、memory 数据。
 
-[v3_req]
-subjectAltName = IP:111.228.42.18
-keyUsage = digitalSignature, keyEncipherment
-extendedKeyUsage = serverAuth
-EOF
+**为什么 v4.0 接受这个风险：**
+- JD-ECS 服务当前已经在公网裸跑（111.228.42.18:8000/8001/19800 无 TLS），H6 反代不比现状更差
+- 客户端到 H6 段已加密，token 不会被中间人截获
+- H6↔JD-ECS 段是服务器到服务器，攻击面远小于客户端到服务器
 
-openssl req -x509 -nodes -days 3650 \
-  -newkey rsa:2048 \
-  -keyout /etc/nginx/ssl/server.key \
-  -out /etc/nginx/ssl/server.crt \
-  -config /etc/nginx/ssl/server.cnf
-```
+### v4.1 升级路径（不在本次范围）
 
-> **注意：** 自 2017 年起 Chrome/Edge/Firefox 只校验 SAN，忽略 CN。证书必须带 `subjectAltName = IP:111.228.42.18`，否则 PWA/WebView 直接拒绝连接（不是弹警告，是连接失败）。
-
-### 客户端信任
-
-- **Go 客户端**：已有 `InsecureSkipVerify: true`（`cmd/ob/main.go`, `cmd/ob/wsclient.go`, `internal/uasclient/client.go`），自签证书直接通过。
-- **cockpit PWA**：浏览器会弹证书警告，用户手动接受一次后 PWA 正常运行。Tauri WebView2 同理。
-- **Tauri Rust 端**：`reqwest` 默认用系统证书存储。自签证书需要在 Rust 侧加 `danger_accept_invalid_certs(true)`，或在系统级导入自签 CA。
-
-### 存放
-
-| 文件 | 路径 |
+| 方案 | 说明 |
 |------|------|
-| 证书 | `/etc/nginx/ssl/server.crt` |
-| 私钥 | `/etc/nginx/ssl/server.key` |
+| WireGuard 隧道 | H6↔JD-ECS 建立 WireGuard，后端走隧道 IP，JD-ECS 服务改为只监听隧道 IP |
+| JD-ECS 自签 + H6 验证 | JD-ECS 上自签证书，H6 `proxy_pass https://` + `proxy_ssl_verify` |
+| JD-ECS 也用 Let's Encrypt | JD-ECS 需要域名指向它（目前只有 IP） |
 
-## §3 nginx 配置
+## §3 前置条件
 
-替换 `deploy/canvas-nginx.conf` 为：
+JD-ECS 上的服务必须监听 `0.0.0.0`（或至少对 H6 公网 IP 开放），否则 H6 从公网连不上。
+
+| 服务 | 端口 | 当前监听 | 需要确认 |
+|------|------|---------|---------|
+| Go Gateway | 8001 | 需确认 | 必须 `0.0.0.0:8001` |
+| Orchestrator | 8000 | 需确认 | 必须 `0.0.0.0:8000` |
+| OB | 19800 | 需确认 | 必须 `0.0.0.0:19800` |
+
+**待 H6 确认：** JD-ECS 防火墙/安全组是否放行 8000/8001/19800 给 H6 的公网 IP。如果只开了 22/80/443，需要在 JD-ECS 安全组加规则。
+
+## §4 H6 nginx 配置
+
+在 H6 现有 nginx（已有 `api.upser.pro` 443 配置）上增加 location 块。不替换现有配置，增量添加。
 
 ```nginx
-# ── http 上下文（map 指令只能在 http 块，不能在 server 块）──
+# ── http 上下文（map 指令只能在 http 块）──
 map $http_upgrade $connection_upgrade {
     default upgrade;
     ''      close;
 }
 
-# HTTP → HTTPS redirect
-server {
-    listen 80;
-    server_name _;
-    return 301 https://$host$request_uri;
-}
-
-# HTTPS termination
 server {
     listen 443 ssl;
-    server_name _;
+    server_name api.upser.pro;
 
-    ssl_certificate     /etc/nginx/ssl/server.crt;
-    ssl_certificate_key /etc/nginx/ssl/server.key;
+    # 现有 Let's Encrypt 证书（H6 已配好，不动）
+    ssl_certificate     /etc/letsencrypt/live/api.upser.pro/fullchain.pem;
+    ssl_certificate_key /etc/letsencrypt/live/api.upser.pro/privkey.pem;
     ssl_protocols       TLSv1.2 TLSv1.3;
-    ssl_ciphers         HIGH:!aNULL:!MD5;
 
     # ── OB Dashboard (root) ──
     location / {
-        proxy_pass http://***REMOVED***:19800;
+        proxy_pass http://111.228.42.18:19800;
         proxy_http_version 1.1;
         proxy_set_header Host $host;
         proxy_set_header X-Real-IP $remote_addr;
@@ -115,7 +108,7 @@ server {
 
     # ── Gateway: WebSocket ──
     location /ws {
-        proxy_pass http://***REMOVED***:8001;
+        proxy_pass http://111.228.42.18:8001;
         proxy_http_version 1.1;
         proxy_set_header Upgrade $http_upgrade;
         proxy_set_header Connection $connection_upgrade;
@@ -129,7 +122,7 @@ server {
 
     # ── Gateway: Chat / Auth / Register / Download ──
     location ~ ^/(chat|auth|register|download) {
-        proxy_pass http://***REMOVED***:8001;
+        proxy_pass http://111.228.42.18:8001;
         proxy_http_version 1.1;
         proxy_set_header Host $host;
         proxy_set_header X-Real-IP $remote_addr;
@@ -139,7 +132,7 @@ server {
 
     # ── Orchestrator API ──
     location /api/ {
-        proxy_pass http://***REMOVED***:8000/;
+        proxy_pass http://111.228.42.18:8000/;
         proxy_http_version 1.1;
         proxy_set_header Host $host;
         proxy_set_header X-Real-IP $remote_addr;
@@ -149,7 +142,7 @@ server {
 
     # ── Memory API ──
     location /memory/ {
-        proxy_pass http://***REMOVED***:8000/memory/;
+        proxy_pass http://111.228.42.18:8000/memory/;
         proxy_http_version 1.1;
         proxy_set_header Host $host;
         proxy_set_header X-Real-IP $remote_addr;
@@ -159,7 +152,7 @@ server {
 
     # ── Streaming Gateway (SSE) ──
     location /stream/ {
-        proxy_pass http://***REMOVED***:8001/stream/;
+        proxy_pass http://111.228.42.18:8001/stream/;
         proxy_http_version 1.1;
         proxy_set_header Host $host;
         proxy_set_header X-Real-IP $remote_addr;
@@ -171,55 +164,53 @@ server {
 }
 ```
 
-## §4 客户端改动
+## §5 客户端改动
 
 ### Go 客户端（零改动）
 
 | 组件 | 当前状态 | 改动 |
 |------|---------|------|
-| `cmd/ob/wsclient.go` | `InsecureSkipVerify: true`，支持 wss:// | 无 |
-| `cmd/ob/main.go` | HTTP client with InsecureSkipVerify | 无 |
+| `cmd/ob/wsclient.go` | `InsecureSkipVerify: true` | 无（Let's Encrypt 证书不需要 InsecureSkipVerify，但留着无害） |
+| `cmd/ob/main.go` | HTTP client | 无 |
 | `internal/uasclient/client.go` | InsecureSkipVerify | 无 |
 
-只需改 env var：`UA_GATEWAY_URL=wss://111.228.42.18/ws`（原 `wss://111.228.42.18:3389/ws`）。
+env var 改为：`UA_GATEWAY_URL=wss://api.upser.pro/ws`
 
 ### cockpit PWA（零改动）
 
-`src/transport/http.js` 已从 `window.location.protocol` 推导 WS 协议：
-- `https:` → `wss:`
-- `http:` → `ws:` + 警告
-
-部署到 HTTPS 后自动走 wss。
+`src/transport/http.js` 已从 `window.location.protocol` 推导 WS 协议。部署到 `https://api.upser.pro/` 后自动走 wss。正式证书无浏览器警告，PWA 正常安装。
 
 ### Tauri Rust（小改动）
 
-`src-tauri/src/lib.rs` 的 `listen_gateway_ws` 命令当前硬编码 `ws://{host}:8001/ws`。需要：
+`src-tauri/src/lib.rs` 的 `listen_gateway_ws` 当前硬编码 `ws://{host}:8001/ws`。需要：
 
-1. 从 orchestrator URL 配置推导 WS URL（而非硬编码端口）
-2. 加 `danger_accept_invalid_certs(true)` 支持自签证书
+1. 从 orchestrator URL 配置推导 WS URL
+2. Let's Encrypt 证书是系统信任的，不需要 `danger_accept_invalid_certs`（比自签方案少一步）
 
 改动量：~10 行。
 
-## §5 部署步骤
+## §6 部署步骤
 
-1. SSH 到 JD-ECS
-2. 生成自签证书（§2）
-3. 替换 `/etc/nginx/conf.d/canvas.conf`（从 `deploy/canvas-nginx.conf` 同步）
-4. `nginx -t && systemctl reload nginx`
-5. 更新 OB env：`UA_GATEWAY_URL=wss://111.228.42.18/ws`
-6. 验证：`curl -k https://111.228.42.18/` 返回 OB dashboard
+1. **H6 确认前置条件**：JD-ECS 服务监听 `0.0.0.0` + 安全组放行 H6 IP
+2. **H6 更新 nginx**：在 `api.upser.pro` 的 443 server 块中增加 location（§4）
+3. **H6 验证**：`nginx -t && systemctl reload nginx`
+4. **更新客户端 env**：`UA_GATEWAY_URL=wss://api.upser.pro/ws`
+5. **端到端验证**：`curl https://api.upser.pro/api/health`
 
-## §6 不做什么
+## §7 不做什么
 
-- 不改 Go/Python 服务代码（除 Tauri Rust 小改动）
-- 不引入 certbot/Let's Encrypt（无域名）
+- 不改 JD-ECS 上的 Go/Python 服务代码
+- 不在 JD-ECS 上装 nginx 或证书
+- 不做 H6↔JD-ECS 段加密（v4.1 WireGuard）
 - 不做客户端证书认证
-- 不做 certificate pinning
+- 不迁服务到 H6
 
-## §7 验收标准
+## §8 验收标准
 
-1. `curl -k https://111.228.42.18/` 返回 OB dashboard HTML
-2. `curl -k https://111.228.42.18/api/health` 返回健康检查
-3. cockpit PWA 浏览器访问 `https://111.228.42.18/` 建立 wss 连接
-4. Tauri 桌面端通过 wss 连接 Gateway
-5. 原 80 端口自动 301 到 443
+1. `curl https://api.upser.pro/` 返回 OB dashboard HTML
+2. `curl https://api.upser.pro/api/health` 返回健康检查
+3. `curl https://api.upser.pro/api/agents` 返回 agent 列表
+4. cockpit PWA 访问 `https://api.upser.pro/` 无证书警告，建立 wss 连接
+5. Tauri 桌面端通过 `wss://api.upser.pro/ws` 连接 Gateway
+6. `http://api.upser.pro/` 自动 301 到 `https://api.upser.pro/`（H6 已有）
+7. WebSocket 长连接稳定（`proxy_read_timeout 86400s` 生效）
