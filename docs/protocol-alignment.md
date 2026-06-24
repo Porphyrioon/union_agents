@@ -106,7 +106,7 @@ TS `bridge.ts` 提供 `recordEnvelopeToLedgerEntry()`——将旧版 `LegacyReco
 1. **P0（已完成 2026-06-24）**：统一 `AssetLedgerEntry`——asset-substrate 直接别名完整版
 2. **P1（已完成 2026-06-24）**：Go 补齐 `AssetType` 12 个枚举常量（对齐 TS）
 3. **P2（已完成 2026-06-24）**：schema.json codegen（`go generate ./internal/protocol` 同步 TS source-of-truth）
-4. **P3**：决定 5 个 Go 独有协议是否需要 TS 镜像
+4. **P3（已 resolved 2026-06-24）**：5 个 Go 独有协议维持 Go-only——TS 侧零消费方，不强制镜像。理由：Memory/Spark/Seat/Collab/OB 是 UnionAgents 特有协议，OMIMA 融合前无 TS 消费场景，写 mirror 增加维护成本无收益。若未来 TS 侧出现消费方，按需补对应模块。
 
 ## 附：import-map 修正
 
