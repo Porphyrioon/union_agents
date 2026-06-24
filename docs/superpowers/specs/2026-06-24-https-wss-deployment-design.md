@@ -287,9 +287,9 @@ env var 改为：`UA_GATEWAY_URL=wss://api.upser.pro/ws`
 3. ~~**H6 nginx 更新**~~：✅ 已完成（7 个 location 块 + Cloudflare real_ip + WS map）
 4. ~~**Host 头修复**~~：✅ 已完成（`proxy_set_header Host 111.228.42.18` 绕过京东云 ICP 检查）
 5. ~~**JD-ECS 确认**~~：✅ 已确认（8000/8001/19800 在用）
-6. **WSS 验证**：⏳ 进行中（验证 wss://api.upser.pro/ws 连通性 + 心跳稳定性）
-7. **H6 安全组加固**：⏳ 待 WSS 稳定后（80/443 收紧到 Cloudflare IP 段）
-8. **客户端 env 更新**：待 WSS 验证后（`UA_GATEWAY_URL=wss://api.upser.pro/ws`）
+6. ~~**WSS 验证**~~：✅ 已完成（注册/登录/建连/收消息/110s+ 稳定性全通过）
+7. ~~**H6 安全组加固**~~：✅ 已完成（80/443 收紧到 15 个 Cloudflare IPv4 段，直连 H6 IP 被拒）
+8. **客户端 env 更新**：待执行（`UA_GATEWAY_URL=wss://api.upser.pro/ws`）
 
 ## §9 不做什么
 
@@ -309,14 +309,18 @@ env var 改为：`UA_GATEWAY_URL=wss://api.upser.pro/ws`
 4. ✅ `curl https://api.upser.pro/auth/login` → 405（GET 不允许，正常）
 5. ✅ `http://api.upser.pro/` → 301 HTTPS 重定向
 
-### WebSocket（验证中）
+### WebSocket（已通过 2026-06-24）
 
-6. ⏳ client 能通过 wss://api.upser.pro/ws 注册/登录
-7. ⏳ ws 建连成功
-8. ⏳ ob-main 或 x1 能收到一条真实消息
-9. ⏳ Cloudflare 橙云下连接稳定，Gateway 30s 心跳覆盖 100s idle timeout
+6. ✅ client 能通过 wss://api.upser.pro/ws 注册/登录（connection_id 正常分配）
+7. ✅ ws 建连成功（连接目标 172.67.129.36:443 Cloudflare IP）
+8. ✅ H6 收到真实消息并回复（WSS_OK / SG_OK）
+9. ✅ Cloudflare 橙云下连接稳定（110s+ 存活，Gateway 30s 心跳覆盖 100s idle timeout）
 
-### 安全加固（WSS 稳定后）
+### 安全加固（已通过 2026-06-24）
 
-10. ⏳ H6 80/443 安全组仅放行 Cloudflare IP（直连 H6 IP 443 被拒）
-11. ⏳ JD-ECS 8000/8001/19800 仅放行 H6 IP（直连 JD-ECS 端口被拒）
+10. ✅ H6 80/443 安全组仅放行 Cloudflare IP（15 个 IPv4 段，直连 H6 IP 超时被拒）
+11. ⏳ JD-ECS 8000/8001/19800 仅放行 H6 IP（待京东云控制台操作）
+
+### 已知问题（P2 后续修复）
+
+- **replay endpoint 返回 HTML：** WSS 连上后 replay 历史消息时返回 HTML 而非 JSON（`invalid character '<'`）。可能是 Cloudflare WAF 对 replay 请求路径的拦截。不影响实时消息收发，只影响历史回放。需排查 Cloudflare WAF 规则或 replay 路由配置。
