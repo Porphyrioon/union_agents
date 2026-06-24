@@ -248,10 +248,14 @@ func applyPhaseChange(ctx context.Context, pool *pgxpool.Pool, agentID, toRole, 
 		"to_role":  toRole,
 		"reason":   reason,
 	})
-	tx.Exec(ctx, `
+	_, err = tx.Exec(ctx, `
 		INSERT INTO events (agent_id, event_type, message, level, payload)
 		VALUES ($1, 'agent.phase_change', $2, 'info', $3)`,
 		agentID, fmt.Sprintf("Phase change → %s (%s)", toRole, reason), payload)
+	if err != nil {
+		slog.Error("phase_change apply audit", "agent", agentID, "err", err)
+		return
+	}
 
 	if err := tx.Commit(ctx); err != nil {
 		slog.Error("phase_change apply commit", "agent", agentID, "err", err)
