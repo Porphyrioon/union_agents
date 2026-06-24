@@ -9,7 +9,7 @@ Phase 4.3 产出。对照 Go (`union_agents`) 与 TS (`@omima/protocol`) 两侧�
 | 协议 | Go 位置 | TS 位置 | 状态 |
 |------|---------|---------|------|
 | Asset Ledger (完整) | `internal/protocol/ledger.go` | `@omima/protocol/src/ledger/schema.ts` | ✅ 已对齐（TS 是 source of truth） |
-| Asset (精简子集) | `packages/asset-substrate/protocol/asset.go` | （无） | ⚠️ Go 独有，与完整版发散 |
+| Asset (asset-substrate 接口) | `packages/asset-substrate/protocol/asset.go` | （无） | ✅ `AssetLedgerEntry` 已别名完整版 |
 | Memory | `packages/asset-substrate/protocol/memory.go` | （无） | Go 独有 |
 | Spark | `packages/asset-substrate/protocol/spark.go` | （无） | Go 独有 |
 | Seat | `packages/asset-substrate/protocol/seat.go` | （无） | Go 独有 |
@@ -49,24 +49,24 @@ Phase 4.3 产出。对照 Go (`union_agents`) 与 TS (`@omima/protocol`) 两侧�
 
 TS `schema.ts` 定义 12 个已知类型：credential, identity, education, policy, tech-credential, service-password, document, note, health-record, finance-record, family-archive, memory-note。
 
-Go `ledger.go` 的 `AssetType` 是裸 `string`（无枚举常量）。Go `asset.go`（精简版）只定义 5 个：credential, identity, policy, document, memory-note。
+Go `ledger.go` 已补齐同一组 12 个 `AssetType` 常量，`packages/asset-substrate/protocol/asset.go` 通过别名复用并导出同一组常量。
 
-**发散点**：TS 有 12 个，Go 精简版有 5 个，Go 完整版无枚举。合并时应以 TS 的 12 个为 source of truth，Go 补齐枚举常量。
+**状态**：P1 已在 2026-06-24 落地。TS 的 12 个已知类型仍是 source of truth。
 
 ### Schema 验证
 
 - TS：用 `ajv` 编译 `schema.json`，`isAssetLedgerEntry()` 运行时验证
 - Go：用 `gojsonschema`（`xeipuuv/gojsonschema`）验证 `testdata/schema.json`（embed）
 
-两侧都基于 JSON Schema 验证，schema 文件应保持同步（目前手写，v0.0.2 codegen）。
+两侧都基于 JSON Schema 验证。2026-06-24 已在 Go 侧加 `go generate ./internal/protocol`，从 TS source-of-truth 同步 `internal/protocol/testdata/schema.json` 并校验 JSON；本机存在 `D:/OMIMA` 时测试会检查 embed schema 未漂移。
 
 ### Bridge（TS 独有）
 
 TS `bridge.ts` 提供 `recordEnvelopeToLedgerEntry()`——将旧版 `LegacyRecordEnvelope` 转为 `AssetLedgerEntry`，含 `LEGACY_RECORD_TYPE_TO_ASSET_TYPE` 映射。Go 侧无对应 bridge 逻辑。这是 TS 侧的迁移辅助工具，Go 侧暂不需要。
 
-## 2. Asset 精简子集（Go 独有，与完整版发散）
+## 2. Asset asset-substrate 接口（Go 独有，已复用完整版）
 
-`packages/asset-substrate/protocol/asset.go` 定义了第二个 `AssetLedgerEntry`，与 `internal/protocol/ledger.go` 的完整版**字段发散**：
+`packages/asset-substrate/protocol/asset.go` 原先定义了第二个 `AssetLedgerEntry`，与 `internal/protocol/ledger.go` 的完整版字段发散。2026-06-24 已改为类型别名，`AssetStore` 和 `MemAssetStore` 仍保留在 asset-substrate 包内，`AssetLedgerEntry` / `AssetType` / `PrivacyLevel` / `ProcessingStatus` / `Provenance` 复用完整版协议定义。
 
 | 字段 | 完整版 (`internal/protocol`) | 精简版 (`packages/.../protocol`) |
 |------|----------------------------|----------------------------------|
@@ -83,9 +83,7 @@ TS `bridge.ts` 提供 `recordEnvelopeToLedgerEntry()`——将旧版 `LegacyReco
 | tags | ✅ | ❌ 缺失 |
 | related | ✅ | ❌ 缺失 |
 
-**source of truth**：完整版（`internal/protocol/ledger.go`，与 TS 对齐）。精简版是 asset-substrate keeper agents 用的最小子集，应视为内部实现细节，**不应作为跨语言协议契约**。
-
-**合并建议**：`packages/asset-substrate/protocol/asset.go` 的 `AssetLedgerEntry` 应重命名（如 `AssetSummary`）或直接引用 `internal/protocol` 的完整版，避免两个同名类型发散。
+**source of truth**：完整版（`internal/protocol/ledger.go`，与 TS 对齐）。asset-substrate 的 asset 模块只是 `vault.read` 存取接口，不再持有独立 ledger 结构体。
 
 ## 3. Memory / Spark / Seat / Collab / OB（Go 独有）
 
@@ -105,9 +103,9 @@ TS `bridge.ts` 提供 `recordEnvelopeToLedgerEntry()`——将旧版 `LegacyReco
 
 ## 合并优先级建议
 
-1. **P0**：统一 `AssetLedgerEntry`——消除 Go 侧两个同名类型的发散（重命名精简版或引用完整版）
-2. **P1**：Go 补齐 `AssetType` 12 个枚举常量（对齐 TS）
-3. **P2**：schema.json codegen（v0.0.2，消除手写同步漂移）
+1. **P0（已完成 2026-06-24）**：统一 `AssetLedgerEntry`——asset-substrate 直接别名完整版
+2. **P1（已完成 2026-06-24）**：Go 补齐 `AssetType` 12 个枚举常量（对齐 TS）
+3. **P2（已完成 2026-06-24）**：schema.json codegen（`go generate ./internal/protocol` 同步 TS source-of-truth）
 4. **P3**：决定 5 个 Go 独有协议是否需要 TS 镜像
 
 ## 附：import-map 修正

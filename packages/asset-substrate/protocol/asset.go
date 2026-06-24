@@ -4,7 +4,8 @@ package protocol
 
 import (
 	"errors"
-	"time"
+
+	ledger "github.com/konspace/***REMOVED***-go/internal/protocol"
 )
 
 // ── Asset Protocol ──────────────────────────────────────────────────
@@ -12,27 +13,44 @@ import (
 // Asset Protocol defines the vault.read operation: retrieving an asset
 // ledger entry by its ID.
 
-// AssetType enumerates the supported asset types.
-type AssetType string
+type AssetType = ledger.AssetType
 
 const (
-	AssetCredential    AssetType = "credential"
-	AssetIdentity      AssetType = "identity"
-	AssetPolicy        AssetType = "policy"
-	AssetDocument      AssetType = "document"
-	AssetMemoryNote    AssetType = "memory-note"
+	AssetCredential      = ledger.AssetCredential
+	AssetIdentity        = ledger.AssetIdentity
+	AssetEducation       = ledger.AssetEducation
+	AssetPolicy          = ledger.AssetPolicy
+	AssetTechCredential  = ledger.AssetTechCredential
+	AssetServicePassword = ledger.AssetServicePassword
+	AssetDocument        = ledger.AssetDocument
+	AssetNote            = ledger.AssetNote
+	AssetHealthRecord    = ledger.AssetHealthRecord
+	AssetFinanceRecord   = ledger.AssetFinanceRecord
+	AssetFamilyArchive   = ledger.AssetFamilyArchive
+	AssetMemoryNote      = ledger.AssetMemoryNote
 )
 
-// AssetLedgerEntry is a minimal asset ledger entry.
-type AssetLedgerEntry struct {
-	AssetID     string    `json:"asset_id"`
-	AssetType   AssetType `json:"asset_type"`
-	Title       string    `json:"title"`
-	Owner       string    `json:"owner"`
-	ContentHash string    `json:"content_hash"`
-	CreatedAt   time.Time `json:"created_at"`
-	UpdatedAt   time.Time `json:"updated_at"`
-}
+type PrivacyLevel = ledger.PrivacyLevel
+
+const (
+	PrivacyPrivate = ledger.PrivacyPrivate
+	PrivacyFamily  = ledger.PrivacyFamily
+	PrivacyPublic  = ledger.PrivacyPublic
+)
+
+type ProcessingStatus = ledger.ProcessingStatus
+
+const (
+	StatusRaw      = ledger.StatusRaw
+	StatusStaging  = ledger.StatusStaging
+	StatusDerived  = ledger.StatusDerived
+	StatusArchived = ledger.StatusArchived
+)
+
+type Provenance = ledger.Provenance
+
+// AssetLedgerEntry aliases the full ledger contract shared with internal/protocol.
+type AssetLedgerEntry = ledger.AssetLedgerEntry
 
 // AssetStore is the interface for vault.read.
 type AssetStore interface {

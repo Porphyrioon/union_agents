@@ -10,7 +10,7 @@ import (
 )
 
 // source-of-truth: D:/OMIMA/packages/protocol/src/ledger/schema.json
-// v0.0.1 手写同步；v0.0.2 加 codegen.
+//go:generate go run generate_schema.go
 
 //go:embed testdata/schema.json
 var assetLedgerEntrySchema []byte
@@ -32,6 +32,23 @@ const (
 	StatusArchived ProcessingStatus = "archived"
 )
 
+type AssetType string
+
+const (
+	AssetCredential      AssetType = "credential"
+	AssetIdentity        AssetType = "identity"
+	AssetEducation       AssetType = "education"
+	AssetPolicy          AssetType = "policy"
+	AssetTechCredential  AssetType = "tech-credential"
+	AssetServicePassword AssetType = "service-password"
+	AssetDocument        AssetType = "document"
+	AssetNote            AssetType = "note"
+	AssetHealthRecord    AssetType = "health-record"
+	AssetFinanceRecord   AssetType = "finance-record"
+	AssetFamilyArchive   AssetType = "family-archive"
+	AssetMemoryNote      AssetType = "memory-note"
+)
+
 type Provenance struct {
 	Source      string    `json:"source"`
 	IngestedAt  time.Time `json:"ingested_at"`
@@ -41,7 +58,7 @@ type Provenance struct {
 
 type AssetLedgerEntry struct {
 	AssetID          string           `json:"asset_id"`
-	AssetType        string           `json:"asset_type"`
+	AssetType        AssetType        `json:"asset_type"`
 	ContentHash      string           `json:"content_hash"`
 	Owner            string           `json:"owner"`
 	PrivacyLevel     PrivacyLevel     `json:"privacy_level"`

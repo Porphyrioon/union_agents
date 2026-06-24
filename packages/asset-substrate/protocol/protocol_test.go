@@ -238,3 +238,52 @@ func TestIndividualProtocols(t *testing.T) {
 		}
 	})
 }
+
+func TestAssetLedgerEntryUsesFullLedgerContract(t *testing.T) {
+	entry := AssetLedgerEntry{
+		AssetID:          "asset-1",
+		AssetType:        AssetFamilyArchive,
+		ContentHash:      "sha256:abc123",
+		Owner:            "user/anniversary-keeper",
+		PrivacyLevel:     PrivacyFamily,
+		ProcessingStatus: StatusRaw,
+		Provenance: Provenance{
+			Source:     "test",
+			IngestedBy: "protocol-test",
+		},
+	}
+
+	if entry.PrivacyLevel != PrivacyFamily {
+		t.Fatalf("privacy_level=%q, want %q", entry.PrivacyLevel, PrivacyFamily)
+	}
+	if entry.ProcessingStatus != StatusRaw {
+		t.Fatalf("processing_status=%q, want %q", entry.ProcessingStatus, StatusRaw)
+	}
+}
+
+func TestAssetProtocolAssetTypesMirrorLedgerContract(t *testing.T) {
+	got := []AssetType{
+		AssetCredential,
+		AssetIdentity,
+		AssetEducation,
+		AssetPolicy,
+		AssetTechCredential,
+		AssetServicePassword,
+		AssetDocument,
+		AssetNote,
+		AssetHealthRecord,
+		AssetFinanceRecord,
+		AssetFamilyArchive,
+		AssetMemoryNote,
+	}
+
+	if len(got) != 12 {
+		t.Fatalf("known asset type count=%d, want 12", len(got))
+	}
+	if got[4] != AssetType("tech-credential") {
+		t.Fatalf("tech asset type=%q, want tech-credential", got[4])
+	}
+	if got[11] != AssetType("memory-note") {
+		t.Fatalf("memory asset type=%q, want memory-note", got[11])
+	}
+}

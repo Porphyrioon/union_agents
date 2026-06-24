@@ -226,8 +226,8 @@ func (c *WSClient) SendRequest(msgType string, payload interface{}, timeout time
 		c.pendingMu.Unlock()
 	}()
 
-	conn.SetWriteDeadline(time.Now().Add(10 * time.Second))
 	c.writeMu.Lock()
+	conn.SetWriteDeadline(time.Now().Add(10 * time.Second))
 	err = conn.WriteMessage(websocket.TextMessage, data)
 	c.writeMu.Unlock()
 	if err != nil {
@@ -321,6 +321,12 @@ func (c *WSClient) Close() {
 	c.disconnect()
 }
 
+func (c *WSClient) isStopped() bool {
+	c.stopMu.Lock()
+	defer c.stopMu.Unlock()
+	return c.stopped
+}
+
 // ── Supervisor ─────────────────────────────────────────────────────────
 
 // run is the long-lived supervisor. initialConn is the conn produced by
@@ -339,7 +345,7 @@ func (c *WSClient) run(initialConn *websocket.Conn) {
 	}
 
 	wasReady, err := c.connectOnce(initialConn)
-	if c.stopped {
+	if c.isStopped() {
 		return
 	}
 
@@ -370,7 +376,7 @@ func (c *WSClient) run(initialConn *websocket.Conn) {
 		}
 
 		wasReady, err := c.connectOnce(nil)
-		if c.stopped {
+		if c.isStopped() {
 			return
 		}
 
@@ -496,8 +502,8 @@ func (c *WSClient) pingLoop(ctx context.Context, conn *websocket.Conn) {
 		case <-c.stopCh:
 			return
 		case <-ticker.C:
-			conn.SetWriteDeadline(time.Now().Add(10 * time.Second))
 			c.writeMu.Lock()
+			conn.SetWriteDeadline(time.Now().Add(10 * time.Second))
 			werr := conn.WriteMessage(websocket.PingMessage, nil)
 			c.writeMu.Unlock()
 			if werr != nil {
