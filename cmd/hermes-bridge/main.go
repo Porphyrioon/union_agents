@@ -34,8 +34,8 @@ func stringsNewReader(s string) io.Reader {
 var (
 	agentID  = envDefault("AGENT_ID", "d322357a-3e2c-42a2-92ac-408e6c7e30a6")
 	agentName = envDefault("AGENT_NAME", "hermes")
-	gwHTTP   = envDefault("GATEWAY_URL", "http://111.228.42.18:8001")
-	gwWS     = envDefault("GATEWAY_WS_URL", "wss://111.228.42.18:3389")
+	gwHTTP   = envDefault("GATEWAY_URL", "https://api.upser.pro")
+	gwWS     = envDefault("GATEWAY_WS_URL", "wss://api.upser.pro")
 	username = envDefault("GATEWAY_USERNAME", "admin")
 	password = os.Getenv("GATEWAY_PASSWORD")
 

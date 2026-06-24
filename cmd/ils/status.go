@@ -13,7 +13,7 @@ func cmdGateway(args []string) {
 		os.Exit(1)
 	}
 	fs := flag.NewFlagSet("gateway status", flag.ExitOnError)
-	gatewayURL := fs.String("gateway-url", envOr("GATEWAY_URL", "ws://111.228.42.18:8001"), "UAS Gateway base URL")
+	gatewayURL := fs.String("gateway-url", envOr("GATEWAY_URL", "wss://api.upser.pro"), "UAS Gateway base URL")
 	jsonOutput := fs.Bool("json", true, "print JSON output")
 	if err := fs.Parse(args[1:]); err != nil {
 		fmt.Fprintf(os.Stderr, "parse flags: %v\n", err)

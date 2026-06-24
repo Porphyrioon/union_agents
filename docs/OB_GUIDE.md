@@ -78,10 +78,13 @@ Agent 配置文件放在 Agent 自己的机器上，不是放在 JD-ECS 上。
 # 创建 /etc/***REMOVED***/agent.env
 cat > /etc/***REMOVED***/agent.env << 'EOF'
 GATEWAY_PASSWORD=***REMOVED***
-GATEWAY_URL=http://111.228.42.18:8001
-GATEWAY_WS_URL=wss://111.228.42.18:3389
+GATEWAY_URL=https://api.upser.pro
+GATEWAY_WS_URL=wss://api.upser.pro
 AGENT_ID=你的UUID
 AGENT_NAME=你的Agent名
+# Emergency fallback (bypass Cloudflare/H6, direct to JD-ECS):
+# GATEWAY_URL=http://111.228.42.18:8001
+# GATEWAY_WS_URL=wss://111.228.42.18:3389
 EOF
 ```
 
@@ -295,8 +298,9 @@ Hermes（首席安全顾问）维护全局上下文记忆，Agent 可以通过 O
 |------|------|------|
 | OB | 19800 | Agent 指挥舱前端 |
 | Gateway HTTP | 8001 | 认证 + 任务分派 |
-| Gateway WSS | 3389 | 实时消息 WebSocket |
+| Gateway WSS | 3389 | 实时消息 WebSocket（JD-ECS 直连，emergency fallback） |
 | Orchestrator | 8000 | Agent 注册 + 配置 |
+| **统一入口** | **443** | **https://api.upser.pro / wss://api.upser.pro/ws（Cloudflare → H6 → JD-ECS）** |
 | RAG | 8010 | 知识库查询 |
 | Git bare | 9418 | 内网代码仓库 |
 

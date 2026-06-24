@@ -16,7 +16,7 @@ func cmdBoundary(args []string) {
 	}
 
 	fs := flag.NewFlagSet("boundary status", flag.ExitOnError)
-	gatewayURL := fs.String("gateway-url", uasEnvOr("GATEWAY_URL", "ws://111.228.42.18:8001"), "UAS Gateway base URL")
+	gatewayURL := fs.String("gateway-url", uasEnvOr("GATEWAY_URL", "wss://api.upser.pro"), "UAS Gateway base URL")
 	orchestratorURL := fs.String("orchestrator-url", uasEnvOr("ORCHESTRATOR_URL", "http://111.228.42.18:8000"), "UAS Orchestrator URL")
 	jsonOutput := fs.Bool("json", false, "print JSON output")
 	if err := fs.Parse(args[1:]); err != nil {

@@ -112,8 +112,8 @@ func printUsage() {
   %[1]s version                  输出版本号
 
 daemon 环境变量:
-  ORCHESTRATOR_URL  编排器地址（默认 http://111.228.42.18:8000）
-  GATEWAY_URL       Gateway WS 地址（默认 ws://111.228.42.18:8001）
+  ORCHESTRATOR_URL  编排器地址（默认 https://api.upser.pro）
+  GATEWAY_URL       Gateway WS 地址（默认 wss://api.upser.pro）
   GATEWAY_PASSWORD  Gateway 登录密码
   AGENT_ID          Agent ID（空则自动注册）
   AGENT_NAME        Agent 显示名（默认 hostname-ils）

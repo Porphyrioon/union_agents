@@ -58,7 +58,7 @@ Notes:
 
 func cmdChatSend(args []string) {
 	fs := flag.NewFlagSet("chat send", flag.ExitOnError)
-	gatewayURL := fs.String("gateway-url", envOr("GATEWAY_URL", "ws://111.228.42.18:8001"), "UAS Gateway base URL")
+	gatewayURL := fs.String("gateway-url", envOr("GATEWAY_URL", "wss://api.upser.pro"), "UAS Gateway base URL")
 	from := fs.String("from", envOr("AGENT_NAME", defaultHostName("-ils-cli")), "sender display name")
 	fromAgentID := fs.String("from-agent-id", os.Getenv("AGENT_ID"), "sender agent id for agent replies")
 	fromProfile := fs.String("from-profile", "", "load sender agent_id from profile (--from-agent-id wins)")
@@ -123,7 +123,7 @@ func cmdChatSend(args []string) {
 
 func cmdChatRequest(args []string) {
 	fs := flag.NewFlagSet("chat request", flag.ExitOnError)
-	gatewayURL := fs.String("gateway-url", envOr("GATEWAY_URL", "ws://111.228.42.18:8001"), "UAS Gateway base URL")
+	gatewayURL := fs.String("gateway-url", envOr("GATEWAY_URL", "wss://api.upser.pro"), "UAS Gateway base URL")
 	from := fs.String("from", envOr("AGENT_NAME", defaultHostName("-ils-cli")), "sender display name")
 	fromAgentID := fs.String("from-agent-id", os.Getenv("AGENT_ID"), "sender agent id for agent replies")
 	fromProfile := fs.String("from-profile", "", "load sender agent_id from profile (--from-agent-id wins)")

@@ -49,7 +49,7 @@ Common:
 
 | Flag | Environment | Default | Description |
 |------|-------------|---------|-------------|
-| `--gateway-url` | `UAS_GATEWAY_URL` | `ws://111.228.42.18:8001` | UAS Gateway WebSocket URL. |
+| `--gateway-url` | `UAS_GATEWAY_URL` | `wss://api.upser.pro` | UAS Gateway WebSocket URL. |
 | `--agent-name` | `UAS_AGENT_NAME` | agent id | Display name used in outbound messages. |
 | `--agent-type` | `UAS_AGENT_TYPE` | `hermes` | Gateway agent type. Keep `hermes` unless the Gateway allowlist changes. |
 | `--gateway-password` | `GATEWAY_PASSWORD` | empty | Gateway password. |

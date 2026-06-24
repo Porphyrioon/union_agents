@@ -16,7 +16,7 @@ import (
 // runLocalDaemon. No GATEWAY_PASSWORD, no task dispatch.
 func cmdLocalDaemon(args []string) {
 	fs := flag.NewFlagSet("local daemon", flag.ExitOnError)
-	gatewayURL := fs.String("gateway-url", envOr("GATEWAY_URL", "ws://111.228.42.18:8001"), "UAS Gateway base URL")
+	gatewayURL := fs.String("gateway-url", envOr("GATEWAY_URL", "wss://api.upser.pro"), "UAS Gateway base URL")
 	baseFlag := fs.String("base", "", "runtime base dir (default: ILS_RUNTIME_HOME or ILS_HOME)")
 	profileSingle := fs.String("profile", "", "single profile name")
 	profilesCSV := fs.String("profiles", "", "comma-separated profile names")

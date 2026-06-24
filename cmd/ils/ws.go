@@ -37,7 +37,7 @@ import (
 //     pending work, and the process exits cleanly.
 func cmdWS(args []string) {
 	fs := flag.NewFlagSet("ws", flag.ExitOnError)
-	gatewayURL := fs.String("gateway", envOr("GATEWAY_URL", "ws://111.228.42.18:8001"), "Gateway WS URL")
+	gatewayURL := fs.String("gateway", envOr("GATEWAY_URL", "wss://api.upser.pro"), "Gateway WS URL")
 	orchestratorURL := fs.String("orchestrator", envOr("ORCHESTRATOR_URL", "http://111.228.42.18:8000"), "Orchestrator URL")
 	agentID := fs.String("agent-id", os.Getenv("AGENT_ID"), "Agent ID (required)")
 	agentName := fs.String("agent-name", envOr("AGENT_NAME", "ils-ws"), "Agent display name")

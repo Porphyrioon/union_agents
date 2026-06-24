@@ -67,8 +67,8 @@ type ChatMessage struct {
 func main() {
 	slog.SetDefault(slog.New(slog.NewTextHandler(os.Stderr, &slog.HandlerOptions{Level: slog.LevelInfo})))
 
-	orchestratorURL = envDefault("UA_ORCHESTRATOR_URL", "http://111.228.42.18:8000")
-	gatewayURL = envDefault("UA_GATEWAY_URL", "wss://111.228.42.18:3389/ws")
+	orchestratorURL = envDefault("UA_ORCHESTRATOR_URL", "https://api.upser.pro")
+	gatewayURL = envDefault("UA_GATEWAY_URL", "wss://api.upser.pro/ws")
 	obAgentID = envDefault("UA_AGENT_ID", "ob-main")
 	port := envDefault("UA_OB_PORT", envDefault("UA_DESKTOP_PORT", "19800"))
 

@@ -45,7 +45,7 @@ func loadDaemonConfig() daemonCfg {
 	hostname, _ := os.Hostname()
 	return daemonCfg{
 		OrchestratorURL: envOr("ORCHESTRATOR_URL", envOr("UAS_ORCHESTRATOR_URL", "http://111.228.42.18:8000")),
-		GatewayURL:      envOr("GATEWAY_URL", "ws://111.228.42.18:8001"),
+		GatewayURL:      envOr("GATEWAY_URL", "wss://api.upser.pro"),
 		AgentID:         os.Getenv("AGENT_ID"),
 		AgentName:       envOr("AGENT_NAME", hostname+"-ils"),
 		AgentType:       envOr("AGENT_TYPE", "claude_code"),

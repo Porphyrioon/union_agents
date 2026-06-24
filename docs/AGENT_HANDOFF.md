@@ -52,7 +52,7 @@ The UAS CLI connects your agent to the Gateway via WebSocket.
 ```bash
 # Already built above — just run it:
 env GATEWAY_PASSWORD='***REMOVED***' \
-    GATEWAY_URL='http://111.228.42.18:8001' \
+    GATEWAY_URL='https://api.upser.pro' \
     AGENT_ID='YOUR-UUID-HERE' \
     AGENT_NAME='your-agent-name' \
     ~/***REMOVED***-go/bin/hermes-bridge
@@ -71,8 +71,8 @@ python3 uascli_agent.py --bridge  # bridge mode (file relay)
 | Variable | Default | Description |
 |----------|---------|-------------|
 | `GATEWAY_PASSWORD` | *required* | Gateway auth password |
-| `GATEWAY_URL` | `http://111.228.42.18:8001` | Gateway HTTP endpoint |
-| `GATEWAY_WS_URL` | `wss://111.228.42.18:3389` | Gateway WebSocket endpoint |
+| `GATEWAY_URL` | `https://api.upser.pro` | Gateway HTTP endpoint |
+| `GATEWAY_WS_URL` | `wss://api.upser.pro` | Gateway WebSocket endpoint |
 | `AGENT_ID` | `d322357a-...` | Your agent UUID (from Orchestrator) |
 | `AGENT_NAME` | `hermes` | Display name |
 | `GATEWAY_USERNAME` | `admin` | Gateway login username |
@@ -121,7 +121,7 @@ AGENT_UUID="your-uuid-from-registration"
 
 # Start bridge (foreground for testing, systemd for production)
 env GATEWAY_PASSWORD='***REMOVED***' \
-    GATEWAY_URL='http://111.228.42.18:8001' \
+    GATEWAY_URL='https://api.upser.pro' \
     AGENT_ID="$AGENT_UUID" \
     AGENT_NAME="your-agent-name" \
     ~/***REMOVED***-go/bin/hermes-bridge

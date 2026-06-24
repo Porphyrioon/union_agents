@@ -69,7 +69,7 @@ Examples:
 func cmdInboxWatch(args []string) {
 	fs := flag.NewFlagSet("inbox watch", flag.ExitOnError)
 	agentID := fs.String("agent-id", os.Getenv("AGENT_ID"), "logical recipient agent id to watch")
-	gatewayURL := fs.String("gateway", envOr("GATEWAY_URL", "ws://111.228.42.18:8001"), "Gateway WS URL")
+	gatewayURL := fs.String("gateway", envOr("GATEWAY_URL", "wss://api.upser.pro"), "Gateway WS URL")
 	format := fs.String("format", "jsonl", "output format: jsonl or text")
 	once := fs.Bool("once", false, "exit after the first message")
 	if err := fs.Parse(args); err != nil {
@@ -124,7 +124,7 @@ func runProfileClient(ctx context.Context, opts profileClientOptions) error {
 		return fmt.Errorf("agent id is required")
 	}
 	if opts.GatewayURL == "" {
-		opts.GatewayURL = envOr("GATEWAY_URL", "ws://111.228.42.18:8001")
+		opts.GatewayURL = envOr("GATEWAY_URL", "wss://api.upser.pro")
 	}
 	if opts.AgentName == "" {
 		opts.AgentName = "ils-profile-" + opts.AgentID
@@ -159,7 +159,7 @@ func runInboxWatch(ctx context.Context, opts inboxWatchOptions, out io.Writer) e
 		return fmt.Errorf("agent id is required")
 	}
 	if opts.GatewayURL == "" {
-		opts.GatewayURL = envOr("GATEWAY_URL", "ws://111.228.42.18:8001")
+		opts.GatewayURL = envOr("GATEWAY_URL", "wss://api.upser.pro")
 	}
 	if opts.Format == "" {
 		opts.Format = "jsonl"

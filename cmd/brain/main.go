@@ -370,7 +370,7 @@ func markReplySent(convID string, inTok, outTok int) {
 
 func main() {
 	fs := flag.NewFlagSet("brain", flag.ExitOnError)
-	gatewayURL := fs.String("gateway-url", envOr("UAS_GATEWAY_URL", "ws://111.228.42.18:8001"), "UAS Gateway base URL")
+	gatewayURL := fs.String("gateway-url", envOr("UAS_GATEWAY_URL", "wss://api.upser.pro"), "UAS Gateway base URL")
 	agentID := fs.String("agent-id", os.Getenv("UAS_AGENT_ID"), "this brain's UAS agent id (required)")
 	agentName := fs.String("agent-name", os.Getenv("UAS_AGENT_NAME"), "display name; defaults to agent-id")
 	agentType := fs.String("agent-type", envOr("UAS_AGENT_TYPE", "hermes"), "agent_type for Gateway whitelist")

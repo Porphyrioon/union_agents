@@ -71,7 +71,7 @@ func cmdEventConsume(args []string) {
 	}
 
 	fs := flag.NewFlagSet("event consume chat", flag.ExitOnError)
-	gatewayURL := fs.String("gateway-url", envOr("GATEWAY_URL", "ws://111.228.42.18:8001"), "UAS Gateway websocket base URL")
+	gatewayURL := fs.String("gateway-url", envOr("GATEWAY_URL", "wss://api.upser.pro"), "UAS Gateway websocket base URL")
 	agentID := fs.String("agent-id", os.Getenv("AGENT_ID"), "only print chat events for this agent id (empty = all)")
 	maxEvents := fs.Int("max-events", 0, "exit after N matching events; 0 means unlimited")
 	timeout := fs.Duration("timeout", 0, "exit after duration; 0 means unlimited")
@@ -152,7 +152,7 @@ func cmdEventConsume(args []string) {
 
 func cmdEventStatus(args []string) {
 	fs := flag.NewFlagSet("event status", flag.ExitOnError)
-	gatewayURL := fs.String("gateway-url", envOr("GATEWAY_URL", "ws://111.228.42.18:8001"), "UAS Gateway base URL")
+	gatewayURL := fs.String("gateway-url", envOr("GATEWAY_URL", "wss://api.upser.pro"), "UAS Gateway base URL")
 	jsonOutput := fs.Bool("json", true, "print JSON output")
 	if err := fs.Parse(args); err != nil {
 		fmt.Fprintf(os.Stderr, "parse flags: %v\n", err)
