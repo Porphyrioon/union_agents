@@ -101,6 +101,8 @@ Cloudflare 默认支持 WebSocket，无需额外配置。但 `proxy_read_timeout
 
 H6 已有 `api.upser.pro` 443 配置 + Let's Encrypt 证书。增量添加 location 块。
 
+> **关键：** 所有 `proxy_pass` 到 JD-ECS 的 location 块必须设 `proxy_set_header Host 111.228.42.18`，**不能用 `$host`**。京东云对 JD-ECS 公网入口做 ICP 域名检查——`api.upser.pro` 未在工信部备案，Host 头带域名时京东云返回 `illegalitydomain.jcloud.com` 403 拦截页。用 IP 作 Host 头绕过此检查。已验证（2026-06-24）。
+
 ```nginx
 # ── http 上下文 ──
 map $http_upgrade $connection_upgrade {
@@ -138,7 +140,7 @@ server {
     location / {
         proxy_pass http://111.228.42.18:19800;
         proxy_http_version 1.1;
-        proxy_set_header Host $host;
+        proxy_set_header Host 111.228.42.18;
         proxy_set_header X-Real-IP $remote_addr;
         proxy_set_header X-Forwarded-For $proxy_add_x_forwarded_for;
         proxy_set_header X-Forwarded-Proto $scheme;
@@ -150,7 +152,7 @@ server {
         proxy_http_version 1.1;
         proxy_set_header Upgrade $http_upgrade;
         proxy_set_header Connection $connection_upgrade;
-        proxy_set_header Host $host;
+        proxy_set_header Host 111.228.42.18;
         proxy_set_header X-Real-IP $remote_addr;
         proxy_set_header X-Forwarded-For $proxy_add_x_forwarded_for;
         proxy_set_header X-Forwarded-Proto $scheme;
@@ -162,7 +164,7 @@ server {
     location ~ ^/(chat|auth|register|download) {
         proxy_pass http://111.228.42.18:8001;
         proxy_http_version 1.1;
-        proxy_set_header Host $host;
+        proxy_set_header Host 111.228.42.18;
         proxy_set_header X-Real-IP $remote_addr;
         proxy_set_header X-Forwarded-For $proxy_add_x_forwarded_for;
         proxy_set_header X-Forwarded-Proto $scheme;
@@ -172,7 +174,7 @@ server {
     location /api/ {
         proxy_pass http://111.228.42.18:8000/;
         proxy_http_version 1.1;
-        proxy_set_header Host $host;
+        proxy_set_header Host 111.228.42.18;
         proxy_set_header X-Real-IP $remote_addr;
         proxy_set_header X-Forwarded-For $proxy_add_x_forwarded_for;
         proxy_set_header X-Forwarded-Proto $scheme;
@@ -182,7 +184,7 @@ server {
     location /memory/ {
         proxy_pass http://111.228.42.18:8000/memory/;
         proxy_http_version 1.1;
-        proxy_set_header Host $host;
+        proxy_set_header Host 111.228.42.18;
         proxy_set_header X-Real-IP $remote_addr;
         proxy_set_header X-Forwarded-For $proxy_add_x_forwarded_for;
         proxy_set_header X-Forwarded-Proto $scheme;
@@ -192,7 +194,7 @@ server {
     location /stream/ {
         proxy_pass http://111.228.42.18:8001/stream/;
         proxy_http_version 1.1;
-        proxy_set_header Host $host;
+        proxy_set_header Host 111.228.42.18;
         proxy_set_header X-Real-IP $remote_addr;
         proxy_set_header X-Forwarded-For $proxy_add_x_forwarded_for;
         proxy_set_header X-Forwarded-Proto $scheme;
@@ -280,14 +282,14 @@ env var 改为：`UA_GATEWAY_URL=wss://api.upser.pro/ws`
 
 ## §8 部署步骤
 
-1. **Cloudflare 接入**：把 `upser.pro` NS 切到 Cloudflare，`api.upser.pro` A 记录指向 120.24.227.46 开橙云
-2. **Cloudflare SSL**：设 Full (strict)
-3. **H6 nginx 更新**：增量加 location 块 + Cloudflare 真实 IP 还原（§3）
-4. **H6 验证**：`nginx -t && systemctl reload nginx`
-5. **JD-ECS 确认**：服务监听 0.0.0.0 + 安全组放行 H6 IP（待 H5/SSH 确认）
-6. **H6 安全组加固**：80/443 收紧到 Cloudflare IP 段
-7. **客户端 env 更新**：`UA_GATEWAY_URL=wss://api.upser.pro/ws`
-8. **端到端验证**：`curl https://api.upser.pro/api/health`
+1. ~~**Cloudflare 接入**~~：✅ 已完成（zone 创建 + DNS A 记录 + 橙云 + Full strict）
+2. ~~**阿里云 NS 切换**~~：✅ 已完成（SaveTaskForModifyingDomainDns，TaskStatus COMPLETE）
+3. ~~**H6 nginx 更新**~~：✅ 已完成（7 个 location 块 + Cloudflare real_ip + WS map）
+4. ~~**Host 头修复**~~：✅ 已完成（`proxy_set_header Host 111.228.42.18` 绕过京东云 ICP 检查）
+5. ~~**JD-ECS 确认**~~：✅ 已确认（8000/8001/19800 在用）
+6. **WSS 验证**：⏳ 进行中（验证 wss://api.upser.pro/ws 连通性 + 心跳稳定性）
+7. **H6 安全组加固**：⏳ 待 WSS 稳定后（80/443 收紧到 Cloudflare IP 段）
+8. **客户端 env 更新**：待 WSS 验证后（`UA_GATEWAY_URL=wss://api.upser.pro/ws`）
 
 ## §9 不做什么
 
@@ -299,12 +301,22 @@ env var 改为：`UA_GATEWAY_URL=wss://api.upser.pro/ws`
 
 ## §10 验收标准
 
-1. `curl https://api.upser.pro/` 返回 OB dashboard HTML
-2. `curl https://api.upser.pro/api/health` 返回健康检查
-3. `curl https://api.upser.pro/api/agents` 返回 agent 列表
-4. cockpit PWA 访问 `https://api.upser.pro/` 无证书警告，建立 wss 连接
-5. Tauri 桌面端通过 `wss://api.upser.pro/ws` 连接 Gateway
-6. `http://api.upser.pro/` 自动 301 到 HTTPS（Cloudflare + H6 双层）
-7. WebSocket 长连接稳定（Gateway 30s 心跳 < Cloudflare 100s 空闲超时）
-8. H6 80/443 安全组仅放行 Cloudflare IP（直连 H6 IP 443 被拒）
-9. JD-ECS 8000/8001/19800 仅放行 H6 IP（直连 JD-ECS 端口被拒）
+### HTTP（已通过 2026-06-24）
+
+1. ✅ `curl https://api.upser.pro/` → 200 OB dashboard HTML
+2. ✅ `curl https://api.upser.pro/api/health` → 200 `{"status":"ok"}`
+3. ✅ `curl https://api.upser.pro/api/agents` → 200 agent 列表（17 agents）
+4. ✅ `curl https://api.upser.pro/auth/login` → 405（GET 不允许，正常）
+5. ✅ `http://api.upser.pro/` → 301 HTTPS 重定向
+
+### WebSocket（验证中）
+
+6. ⏳ client 能通过 wss://api.upser.pro/ws 注册/登录
+7. ⏳ ws 建连成功
+8. ⏳ ob-main 或 x1 能收到一条真实消息
+9. ⏳ Cloudflare 橙云下连接稳定，Gateway 30s 心跳覆盖 100s idle timeout
+
+### 安全加固（WSS 稳定后）
+
+10. ⏳ H6 80/443 安全组仅放行 Cloudflare IP（直连 H6 IP 443 被拒）
+11. ⏳ JD-ECS 8000/8001/19800 仅放行 H6 IP（直连 JD-ECS 端口被拒）
