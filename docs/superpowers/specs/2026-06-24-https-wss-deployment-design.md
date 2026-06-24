@@ -35,13 +35,32 @@ Tauri 桌面端 ──WSS:443──▶ nginx ──WS:8001──▶ Go Gateway
 ### 生成（一次性）
 
 ```bash
-# 生成 10 年自签证书
+# 生成 10 年自签证书（必须带 SAN，现代浏览器只看 SAN 不看 CN）
+cat > /etc/nginx/ssl/server.cnf <<'EOF'
+[req]
+distinguished_name = req_distinguished_name
+x509_extensions = v3_req
+prompt = no
+
+[req_distinguished_name]
+CN = 111.228.42.18
+O  = UnionAgents
+C  = CN
+
+[v3_req]
+subjectAltName = IP:111.228.42.18
+keyUsage = digitalSignature, keyEncipherment
+extendedKeyUsage = serverAuth
+EOF
+
 openssl req -x509 -nodes -days 3650 \
   -newkey rsa:2048 \
   -keyout /etc/nginx/ssl/server.key \
   -out /etc/nginx/ssl/server.crt \
-  -subj "/CN=111.228.42.18/O=UnionAgents/C=CN"
+  -config /etc/nginx/ssl/server.cnf
 ```
+
+> **注意：** 自 2017 年起 Chrome/Edge/Firefox 只校验 SAN，忽略 CN。证书必须带 `subjectAltName = IP:111.228.42.18`，否则 PWA/WebView 直接拒绝连接（不是弹警告，是连接失败）。
 
 ### 客户端信任
 
@@ -61,6 +80,12 @@ openssl req -x509 -nodes -days 3650 \
 替换 `deploy/canvas-nginx.conf` 为：
 
 ```nginx
+# ── http 上下文（map 指令只能在 http 块，不能在 server 块）──
+map $http_upgrade $connection_upgrade {
+    default upgrade;
+    ''      close;
+}
+
 # HTTP → HTTPS redirect
 server {
     listen 80;
@@ -77,12 +102,6 @@ server {
     ssl_certificate_key /etc/nginx/ssl/server.key;
     ssl_protocols       TLSv1.2 TLSv1.3;
     ssl_ciphers         HIGH:!aNULL:!MD5;
-
-    # WebSocket upgrade map
-    map $http_upgrade $connection_upgrade {
-        default upgrade;
-        ''      close;
-    }
 
     # ── OB Dashboard (root) ──
     location / {

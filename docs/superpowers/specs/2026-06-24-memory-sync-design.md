@@ -1,13 +1,29 @@
-# 跨基地 Memory 同步设计
+# 跨基地 Life-Memory 同步设计（非 Vault）
 
 **日期：** 2026-06-24
 **状态：** DRAFT
+**审查修正（X1）：** 限定为 life-memory / working memory / agent sediment 同步 v0。**不碰 vault**——密码、凭证、身份、家庭敏感资产不在此同步范围。
 
 ---
 
-## §0 目标
+## §0 目标与范围
 
-让多个 UnionAgents 基地（各跑独立 PostgreSQL）之间的 life-memory 节点可同步，使任意基地的 agent 能查询到其他基地沉淀的记忆。
+### 同步范围
+
+让多个 UnionAgents 基地（各跑独立 PostgreSQL）之间的 **life-memory 节点**可同步，使任意基地的 agent 能查询到其他基地沉淀的工作记忆。
+
+### 明确不同步的内容（X1 审查边界）
+
+| 类型 | 是否同步 | 原因 |
+|------|---------|------|
+| life-memory（动态沉淀） | ✅ 同步 | 低隐私、高频、工作记忆 |
+| working memory（agent 状态） | ✅ 同步 | 跨基地 agent 协作需要 |
+| agent sediment（经验积累） | ✅ 同步 | 跨基地复用经验 |
+| **vault（凭证/密码）** | ❌ 不同步 | 高隐私、低频、高价值，LWW 不够 |
+| **身份资产** | ❌ 不同步 | 不可降级为 LWW 副本 |
+| **家庭敏感资产** | ❌ 不同步 | 隐私风险，metadata 本身泄漏行为模式 |
+
+> **X1 审查结论：** vault 是高隐私、低频、高价值；life-memory 是动态沉淀，两者不能混。LWW 对工作记忆能接受，对用户重要生活记忆/凭证/资产事实不够。本 spec 严格限定为非 vault 同步。
 
 ## §1 现状
 
@@ -154,14 +170,31 @@ v4.0 采用 **Last-Write-Wins (LWW)**：
 - 无合并逻辑（tags 不做 union，title/content 不做 merge）
 - 这是最简单的策略，适合 v4.0；v4.1 可引入 CRDT 或 tag-based merge
 
-### §2.7 配置
+### §2.7 鉴权与信任边界（X1 审查新增）
+
+**问题：** 跨基地同步在公网传输 memory 内容。即使限定为非 vault，metadata 本身（base_id、更新时间、删除记录、同步频率）也会泄漏行为模式。
+
+**v4.0 方案：**
+
+1. **Peer 鉴权**：`/memory/sync` endpoint 复用现有 Gateway HMAC auth（`AUTH_SECRET`）。每个 peer 持有共享 secret，sync 请求带 HMAC token。未鉴权请求返回 401。
+
+2. **传输加密**：sync 请求走 HTTPS（依赖 §HTTPS spec 的 nginx TLS termination）。明文 HTTP 不允许 sync。
+
+3. **Peer 白名单**：`PEER_ORCHESTRATORS` env var 既是 peer 列表也是信任边界。只有白名单内的 peer 可以拉取 `/memory/sync`。非白名单请求即使带正确 token 也拒绝。
+
+4. **内容过滤**：sync engine 只同步 `base_id != 'local'` 的节点（不回传本地的 vault 相关条目，即使它们错误地落入了 life_memory_nodes 表）。
+
+5. **审计日志**：每次 sync 请求记录 `peer_base_id`、`node_count`、`tombstone_count`、`timestamp`。写入 `events` 表 `event_type='memory.sync'`。
+
+### §2.8 配置
 
 ```env
 # .env / env-template 新增
 BASE_ID=jd-ecs                           # 本基地唯一标识
-PEER_ORCHESTRATORS=http://h5:8000,...     # 已有，复用
+PEER_ORCHESTRATORS=https://h5:8000,...    # 已有，复用（注意：sync 必须走 HTTPS）
 MEMORY_SYNC_INTERVAL=60                  # 同步间隔（秒），默认 60
 MEMORY_SYNC_TOMBSTONE_TTL=720h           # tombstone 保留时长，默认 30 天
+MEMORY_SYNC_AUTH_SECRET=<shared-hmac>    # 与 peer 共享的 HMAC secret
 ```
 
 ## §3 API 变更
@@ -170,7 +203,7 @@ MEMORY_SYNC_TOMBSTONE_TTL=720h           # tombstone 保留时长，默认 30 �
 
 | Method | Path | 说明 |
 |--------|------|------|
-| GET | `/memory/sync?since={RFC3339}` | 增量同步：返回 since 之后变更的节点 + tombstone |
+| GET | `/memory/sync?since={RFC3339}` | 增量同步：返回 since 之后变更的节点 + tombstone（需 HMAC 鉴权） |
 
 ### 现有 endpoint 变更
 
@@ -184,28 +217,34 @@ MEMORY_SYNC_TOMBSTONE_TTL=720h           # tombstone 保留时长，默认 30 �
 
 | 操作 | 文件 | 说明 |
 |------|------|------|
-| 新建 | `internal/orchestrator/memory_sync.go` | Sync engine |
-| 新建 | `internal/orchestrator/memory_sync_test.go` | Sync engine 测试 |
-| 新建 | `internal/orchestrator/handler_memory_sync.go` | `/memory/sync` endpoint |
-| 新建 | `internal/orchestrator/handler_memory_sync_test.go` | endpoint 测试 |
+| 新建 | `internal/orchestrator/memory_sync.go` | Sync engine（含 peer 鉴权校验） |
+| 新建 | `internal/orchestrator/memory_sync_test.go` | Sync engine 测试（含鉴权失败用例） |
+| 新建 | `internal/orchestrator/handler_memory_sync.go` | `/memory/sync` endpoint（HMAC auth middleware） |
+| 新建 | `internal/orchestrator/handler_memory_sync_test.go` | endpoint 测试（含 401/403 用例） |
 | 修改 | `internal/orchestrator/handler_memory.go` | ID 格式改为 `mem_{base_id}_{nanoid}`；新增 base_id 过滤 |
 | 修改 | `internal/db/postgres.go` | DDL 加 `base_id` 列 + `deleted_at` 列 + 索引 |
 | 修改 | `internal/orchestrator/main.go` | 启动时读 `BASE_ID`，初始化 `MemorySyncEngine` |
-| 修改 | `deploy/env-template` | 新增 `BASE_ID`、`MEMORY_SYNC_INTERVAL` |
+| 修改 | `deploy/env-template` | 新增 `BASE_ID`、`MEMORY_SYNC_INTERVAL`、`MEMORY_SYNC_AUTH_SECRET` |
 
 ## §5 不做什么（v4.0 范围外）
 
+- **Vault 同步**——密码、凭证、身份、家庭敏感资产永远不在此 spec 范围（X1 硬边界）
 - Python RAG case memory 同步（独立系统，v4.1 再考虑连接）
-- CRDT 或复杂冲突合并（v4.0 用 LWW）
+- CRDT 或复杂冲突合并（v4.0 用 LWW，仅适用于工作记忆）
 - 实时推送（v4.0 用轮询，v4.1 可考虑 WebSocket push）
 - Protocol KV Memory 同步（仅 MemStore，无 PG）
 - 跨基地 memory 查询聚合 API（v4.0 各基地独立查询自己的 + 同步来的副本）
+- 端到端内容加密（v4.0 依赖 TLS 传输加密；v4.1 可考虑字段级加密）
 
 ## §6 验收标准
 
-1. 两个基地部署后，基地 A 写入的 memory 节点在 60s 内出现在基地 B
+1. 两个基地部署后，基地 A 写入的 life-memory 节点在 60s 内出现在基地 B
 2. 删除操作（tombstone）正确传播到所有 peer
 3. 并发写同一 ID 的节点，以 UpdatedAt 较新的为准，不丢数据
 4. `BASE_ID` 未设置时降级为单基地模式（不启动 sync loop）
-5. `go test ./internal/orchestrator/... -count=50 -race` 全绿
-6. 现有 memory CRUD API 不回归
+5. `/memory/sync` 无 HMAC token 返回 401；非白名单 peer 返回 403
+6. sync 请求走 HTTPS，明文 HTTP 请求被拒绝
+7. vault 相关条目（即使误入 life_memory_nodes）不被同步
+8. 每次 sync 写入 `memory.sync` 审计事件
+9. `go test ./internal/orchestrator/... -count=50 -race` 全绿
+10. 现有 memory CRUD API 不回归
