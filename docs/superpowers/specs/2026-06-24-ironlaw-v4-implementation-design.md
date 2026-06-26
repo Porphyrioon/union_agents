@@ -252,9 +252,29 @@ func (c *OutputChecker) Check(output string, taskType TaskCategory) OutputCheckR
 将嵌入内容从 AGENTS.md v3.1 升级到 v4.0（反映三层校正 + 六类任务 + 相位模型）。
 
 **集成点：**
-- `validator.go` 的 `ValidateTask` 末尾调用 `ClassifyTask` 并将结果写入 task metadata
-- `pre_intake.go` 的 `EnrichTask` 中增加任务类型分类
-- 重锚引擎和输出校正引擎作为独立模块暴露接口，由 orchestrator 在对话循环中调用
+- `validator.go` 的 `ValidateTask` 末尾调用 `ClassifyLifeTask` 并将结果写入 task metadata
+- `pre_intake.go` 的 `EnrichTask` 中增加 life-scenario 任务类型分类
+- 重锚引擎和输出校正引擎作为独立模块暴露接口，**由 worker 自身调用**，不是 keeper 监管
+
+### Phase E.1：执行主体边界（2026-06-26 校准）
+
+> **来源：** `ironlaw-v4-spec.md` §10.8 + X1 总规划校准。此节修正铁律的执行主体假设。
+
+铁律三层校正（Layer 1/2/3）的执行主体是 **worker 自身**，不是 keeper：
+
+| 层 | 执行主体 | keeper 角色 |
+|----|---------|------------|
+| Layer 1 入口校正 | worker（任务入口时自检） | 不参与 |
+| Layer 2 重锚 | worker（对话循环中自检） | 不参与 |
+| Layer 3 输出校正 | worker（交付前自检） | 不参与 |
+| 异常检测（心跳/超时/进程） | 基地 runtime 确定性设施 | 不是铁律职责 |
+| keeper 接管后 | keeper 作为新 worker 执行同一套 Layer 1/2/3 | 相变为 worker |
+
+**实现约束：**
+- `ReanchorEngine.CheckTurn` 和 `OutputChecker.Check` 的调用者是 worker 的对话循环，不是 keeper
+- keeper 冷备期间不调用铁律任何接口
+- keeper 接管后走和 worker 完全相同的铁律路径，不切换到"监管模式"
+- 异常检测（心跳/超时/进程存活）由基地 runtime 的确定性设施负责，不在 ironlaw 包内实现
 
 ## §3 文件清单
 
@@ -282,6 +302,8 @@ func (c *OutputChecker) Check(output string, taskType TaskCategory) OutputCheckR
 - 跨框架重锚协议（v4.2）
 - 完整 Loop 状态机（用关键词近似替代）
 - 任务类型中途重判（schema 预留但不实现）
+- keeper 常态监管（铁律由 worker 自治执行，keeper 只在接管后作为新 worker 运行同一套规则）
+- 异常检测实现（心跳/超时/进程存活归基地 runtime，不在 ironlaw 包内）
 
 ## §5 验收标准
 
