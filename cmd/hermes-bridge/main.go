@@ -32,12 +32,12 @@ func stringsNewReader(s string) io.Reader {
 
 // Config
 var (
-	agentID  = envDefault("AGENT_ID", "d322357a-3e2c-42a2-92ac-408e6c7e30a6")
+	agentID   = envDefault("AGENT_ID", "d322357a-3e2c-42a2-92ac-408e6c7e30a6")
 	agentName = envDefault("AGENT_NAME", "hermes")
-	gwHTTP   = envDefault("GATEWAY_URL", "https://api.upser.pro")
-	gwWS     = envDefault("GATEWAY_WS_URL", "wss://api.upser.pro")
-	username = envDefault("GATEWAY_USERNAME", "admin")
-	password = os.Getenv("GATEWAY_PASSWORD")
+	gwHTTP    = envDefault("GATEWAY_URL", "https://api.upser.pro")
+	gwWS      = envDefault("GATEWAY_WS_URL", "wss://api.upser.pro")
+	username  = envDefault("GATEWAY_USERNAME", "admin")
+	password  = os.Getenv("GATEWAY_PASSWORD")
 
 	inboxFile  = fmt.Sprintf("/tmp/uascli_%s_in.json", agentName)
 	outboxFile = fmt.Sprintf("/tmp/uascli_%s_out.json", agentName)
@@ -46,12 +46,14 @@ var (
 )
 
 var dialer = &websocket.Dialer{
-	TLSClientConfig: &tls.Config{InsecureSkipVerify: true},
+	TLSClientConfig:  &tls.Config{InsecureSkipVerify: true},
 	HandshakeTimeout: 10 * time.Second,
 }
 
 func envDefault(k, d string) string {
-	if v := os.Getenv(k); v != "" { return v }
+	if v := os.Getenv(k); v != "" {
+		return v
+	}
 	return d
 }
 
@@ -149,10 +151,14 @@ func readLoop(conn *websocket.Conn, done chan struct{}) {
 		}
 
 		var msg map[string]interface{}
-		if json.Unmarshal(raw, &msg) != nil { continue }
+		if json.Unmarshal(raw, &msg) != nil {
+			continue
+		}
 
 		t, _ := msg["type"].(string)
-		if t != "chat:receive" { continue }
+		if t != "chat:receive" {
+			continue
+		}
 
 		from, _ := msg["from"].(string)
 		content, _ := msg["content"].(string)
@@ -182,24 +188,35 @@ func outboxLoop(conn *websocket.Conn, done chan struct{}) {
 
 	for {
 		select {
-		case <-done: return
+		case <-done:
+			return
 		case <-t.C:
 		}
 		info, err := os.Stat(outboxFile)
-		if err != nil { continue }
-		if !info.ModTime().After(lastMod) { continue }
+		if err != nil {
+			continue
+		}
+		if !info.ModTime().After(lastMod) {
+			continue
+		}
 
 		time.Sleep(100 * time.Millisecond)
 		data, _ := os.ReadFile(outboxFile)
-		if len(data) == 0 { continue }
+		if len(data) == 0 {
+			continue
+		}
 		lastMod = info.ModTime()
 
 		var entry struct {
 			ReplyTo string `json:"reply_to"`
 			Content string `json:"content"`
 		}
-		if json.Unmarshal(data, &entry) != nil { continue }
-		if entry.ReplyTo == "" || entry.Content == "" { continue }
+		if json.Unmarshal(data, &entry) != nil {
+			continue
+		}
+		if entry.ReplyTo == "" || entry.Content == "" {
+			continue
+		}
 
 		sendReply(conn, entry.ReplyTo, entry.Content)
 		log.Printf("[OUT] -> %s: %s", entry.ReplyTo, entry.Content)
@@ -217,7 +234,9 @@ func sendReply(conn *websocket.Conn, to, content string) {
 		"type": "chat:reply", "reply_to": to, "from_agent": agentID, "content": content,
 	})
 	conn.SetWriteDeadline(time.Now().Add(10 * time.Second))
-	conn.WriteMessage(websocket.TextMessage, reply)
+	if err := conn.WriteMessage(websocket.TextMessage, reply); err != nil {
+		log.Printf("reply write failed: %v", err)
+	}
 }
 
 func pingLoop(conn *websocket.Conn, done chan struct{}) {
@@ -225,10 +244,17 @@ func pingLoop(conn *websocket.Conn, done chan struct{}) {
 	defer t.Stop()
 	for {
 		select {
-		case <-done: return
+		case <-done:
+			return
 		case <-t.C:
+			mu.Lock()
 			conn.SetWriteDeadline(time.Now().Add(10 * time.Second))
-			conn.WriteMessage(websocket.PingMessage, nil)
+			err := conn.WriteMessage(websocket.PingMessage, nil)
+			mu.Unlock()
+			if err != nil {
+				log.Printf("ping failed: %v", err)
+				return
+			}
 		}
 	}
 }
