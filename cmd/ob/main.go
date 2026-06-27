@@ -403,7 +403,6 @@ func handleWSMessage(msg WSMessage) {
 					Text:            content,
 					FromAgent:       fromAgent,
 					Subtype:         chatReply.Subtype,
-					Status:          MessageStatusAcked,
 					Timestamp:       time.Now().UnixMilli(),
 					Direction:       "received",
 					LegacyFromAgent: fromAgent,

@@ -453,3 +453,23 @@ func TestChatSendWSNotConnected(t *testing.T) {
 		t.Fatalf("status=%d body=%s", rec.Code, rec.Body.String())
 	}
 }
+
+func TestHandleWSMessageReceivedDoesNotMarkAcked(t *testing.T) {
+	resetChatTestState(t)
+
+	raw := json.RawMessage(`{"type":"chat","from_agent_id":"agent-1","text":"reply"}`)
+	handleWSMessage(WSMessage{Type: "chat", Raw: raw})
+
+	chatMsgMu.Lock()
+	defer chatMsgMu.Unlock()
+	if len(chatMessages) != 1 {
+		t.Fatalf("len(chatMessages)=%d", len(chatMessages))
+	}
+	msg := chatMessages[0]
+	if msg.Direction != "received" {
+		t.Fatalf("direction=%q", msg.Direction)
+	}
+	if msg.Status != "" {
+		t.Fatalf("received message status=%q, want empty", msg.Status)
+	}
+}
