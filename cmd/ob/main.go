@@ -407,7 +407,7 @@ func handleWSMessage(msg WSMessage) {
 					LegacyFromAgent: fromAgent,
 					LegacyContent:   content,
 				})
-				acked, ackedOK := markLatestSentAckedLocked()
+				acked, ackedOK := markLatestSentAckedLocked(fromAgent)
 				chatMsgMu.Unlock()
 
 				if ackedOK {
@@ -642,13 +642,17 @@ func ackGatewayEvent(eventID string) {
 		slog.Warn("gateway ack non-2xx", "event_id", eventID, "status", resp.StatusCode)
 	}
 }
-func markLatestSentAckedLocked() (ChatMessage, bool) {
+func markLatestSentAckedLocked(fromAgentID string) (ChatMessage, bool) {
 	for i := len(chatMessages) - 1; i >= 0; i-- {
 		message := chatMessages[i]
-		if message.Direction == "sent" && message.Status != MessageStatusAcked {
-			chatMessages[i].Status = MessageStatusAcked
-			return chatMessages[i], true
+		if message.Direction != "sent" || message.Status == MessageStatusAcked {
+			continue
 		}
+		if fromAgentID != "" && message.ToAgent != "" && message.ToAgent != fromAgentID {
+			continue
+		}
+		chatMessages[i].Status = MessageStatusAcked
+		return chatMessages[i], true
 	}
 	return ChatMessage{}, false
 }

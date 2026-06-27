@@ -683,3 +683,46 @@ func TestSSEAckedTransition(t *testing.T) {
 		t.Fatalf("received status=%q", chatMessages[1].Status)
 	}
 }
+
+func TestSSEAckedTransitionMatchesReplyAgent(t *testing.T) {
+	ensureTestSSEHub()
+	resetChatTestState(t)
+	ackCh := make(chan map[string]any, 1)
+	gateway := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+		var payload map[string]any
+		if err := json.NewDecoder(r.Body).Decode(&payload); err != nil {
+			t.Fatalf("decode ack payload: %v", err)
+		}
+		ackCh <- payload
+		writeJSON(w, http.StatusOK, map[string]any{"ok": true})
+	}))
+	defer gateway.Close()
+	gatewayURL = "ws" + strings.TrimPrefix(gateway.URL, "http") + "/ws"
+	obAgentID = "ob-main"
+
+	chatMsgMu.Lock()
+	appendChatMessage(ChatMessage{Text: "to A", ToAgent: "agent-a", Direction: "sent", Status: MessageStatusAccepted, EventID: "evt_a", Timestamp: 1})
+	appendChatMessage(ChatMessage{Text: "to B", ToAgent: "agent-b", Direction: "sent", Status: MessageStatusAccepted, EventID: "evt_b", Timestamp: 2})
+	chatMsgMu.Unlock()
+
+	raw := json.RawMessage(`{"type":"chat","from_agent_id":"agent-a","text":"reply from A"}`)
+	handleWSMessage(WSMessage{Type: "chat", Raw: raw})
+
+	select {
+	case payload := <-ackCh:
+		if payload["event_id"] != "evt_a" {
+			t.Fatalf("acked wrong event: %#v", payload)
+		}
+	case <-time.After(2 * time.Second):
+		t.Fatal("gateway ack was not called")
+	}
+
+	chatMsgMu.Lock()
+	defer chatMsgMu.Unlock()
+	if chatMessages[0].Status != MessageStatusAcked {
+		t.Fatalf("agent-a sent status=%q", chatMessages[0].Status)
+	}
+	if chatMessages[1].Status != MessageStatusAccepted {
+		t.Fatalf("agent-b sent status=%q", chatMessages[1].Status)
+	}
+}
