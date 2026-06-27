@@ -99,6 +99,11 @@ func main() {
 		"gateway_ws", gatewayURL,
 		"port", port)
 
+	if err := initAuthConfig(); err != nil {
+		slog.Error("auth config invalid", "err", err)
+		os.Exit(1)
+	}
+
 	// ── Start WebSocket client (Feishu-style persistent channel) ──────
 	token := os.Getenv("UA_AUTH_TOKEN")
 	if token == "" {
@@ -137,6 +142,8 @@ func main() {
 	mux.HandleFunc("GET /", serveIndex)
 
 	// API
+	mux.HandleFunc("POST /api/auth/login", handleAuthLogin)
+	mux.HandleFunc("POST /api/auth/logout", handleAuthLogout)
 	mux.HandleFunc("GET /api/agents", handleAgents)
 	mux.HandleFunc("GET /api/tasks", handleTasks)
 	mux.HandleFunc("GET /api/config", handleGetConfig)
@@ -147,7 +154,9 @@ func main() {
 	mux.HandleFunc("GET /api/chat/messages", handleChatMessages)
 	mux.HandleFunc("GET /api/chat/stream", handleChatStream)
 
-	handler := loggingMiddleware(mux)
+	// authMiddleware gates /api/* behind a session when OB_OPERATOR_PASSWORD
+	// is set; loggingMiddleware stays outermost so 401/403 are logged too.
+	handler := loggingMiddleware(authMiddleware(mux))
 	server := &http.Server{
 		Addr:         ":" + port,
 		Handler:      handler,
@@ -880,7 +889,10 @@ func handleChatStream(w http.ResponseWriter, r *http.Request) {
 	w.Header().Set("Content-Type", "text/event-stream")
 	w.Header().Set("Cache-Control", "no-cache")
 	w.Header().Set("Connection", "keep-alive")
-	w.Header().Set("Access-Control-Allow-Origin", "*")
+	// No Access-Control-Allow-Origin: the chat stream is same-origin in
+	// production (served via reverse proxy). A wildcard here would let any
+	// site the operator visits cross-origin read all agent comms. Origin
+	// policy belongs in the auth layer (see ob-auth-layer spec), not here.
 
 	// Register this client
 	ch := make(chan []byte, 32)
