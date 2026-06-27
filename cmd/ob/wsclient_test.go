@@ -5,6 +5,7 @@ import (
 	"fmt"
 	"net/http"
 	"net/http/httptest"
+	"strings"
 	"sync"
 	"sync/atomic"
 	"testing"
@@ -331,4 +332,124 @@ func TestClose_UnblocksPending(t *testing.T) {
 
 	// Close is idempotent.
 	client.Close()
+}
+
+func resetChatTestState(t *testing.T) {
+	t.Helper()
+	chatMsgMu.Lock()
+	chatMessages = nil
+	chatMsgCounter = 0
+	chatMsgMu.Unlock()
+
+	oldGatewayURL := gatewayURL
+	oldObAgentID := obAgentID
+	oldWSClient := wsClient
+	oldHTTPClient := httpClient
+	t.Cleanup(func() {
+		gatewayURL = oldGatewayURL
+		obAgentID = oldObAgentID
+		wsClient = oldWSClient
+		httpClient = oldHTTPClient
+		chatMsgMu.Lock()
+		chatMessages = nil
+		chatMsgCounter = 0
+		chatMsgMu.Unlock()
+	})
+}
+
+type stubConnectedWSClient struct{}
+
+func TestChatSendAcceptsGatewayReceipt(t *testing.T) {
+	resetChatTestState(t)
+
+	var gotPayload map[string]any
+	gateway := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+		if r.URL.Path != "/chat" {
+			t.Fatalf("unexpected path: %s", r.URL.Path)
+		}
+		if err := json.NewDecoder(r.Body).Decode(&gotPayload); err != nil {
+			t.Fatalf("decode gateway payload: %v", err)
+		}
+		writeJSON(w, http.StatusOK, map[string]any{
+			"status":                   "accepted",
+			"event_id":                 "evt_test_1",
+			"route":                    "gateway.ws.agent_app",
+			"target_connected":         false,
+			"delivered_to_connections": 0,
+			"ack_required":             true,
+		})
+	}))
+	defer gateway.Close()
+
+	gatewayURL = "ws" + strings.TrimPrefix(gateway.URL, "http") + "/ws"
+	obAgentID = "ob-main"
+	wsClient = &WSClient{conn: nil}
+	// IsConnected checks conn != nil, so use a live client against miniGateway.
+	mg := newMiniGateway()
+	defer mg.close()
+	client := newTestClient(mg)
+	if err := client.Connect(); err != nil {
+		t.Fatalf("Connect: %v", err)
+	}
+	waitForConnected(t, client, 2*time.Second)
+	wsClient = client
+
+	body := strings.NewReader(`{"target_agent_id":"agent-1","text":"hello"}`)
+	req := httptest.NewRequest(http.MethodPost, "/api/chat/send", body)
+	rec := httptest.NewRecorder()
+	handleChatSend(rec, req)
+
+	if rec.Code != http.StatusOK {
+		t.Fatalf("status=%d body=%s", rec.Code, rec.Body.String())
+	}
+	var resp map[string]any
+	if err := json.NewDecoder(rec.Body).Decode(&resp); err != nil {
+		t.Fatalf("decode response: %v", err)
+	}
+	if resp["status"] != "accepted" || resp["event_id"] != "evt_test_1" {
+		t.Fatalf("unexpected response: %#v", resp)
+	}
+	if gotPayload["target_agent_id"] != "agent-1" || gotPayload["text"] != "hello" {
+		t.Fatalf("gateway payload used non-canonical fields: %#v", gotPayload)
+	}
+
+	chatMsgMu.Lock()
+	defer chatMsgMu.Unlock()
+	if len(chatMessages) != 1 {
+		t.Fatalf("len(chatMessages)=%d", len(chatMessages))
+	}
+	msg := chatMessages[0]
+	if msg.Status != MessageStatusAccepted || msg.EventID != "evt_test_1" || msg.Route != "gateway.ws.agent_app" {
+		t.Fatalf("message missing receipt: %#v", msg)
+	}
+	if msg.TargetConnected == nil || *msg.TargetConnected != false {
+		t.Fatalf("target_connected not preserved as explicit false: %#v", msg.TargetConnected)
+	}
+	if msg.DeliveredToConnections == nil || *msg.DeliveredToConnections != 0 {
+		t.Fatalf("delivered_to_connections not preserved as explicit zero: %#v", msg.DeliveredToConnections)
+	}
+}
+
+func TestChatSendValidation(t *testing.T) {
+	resetChatTestState(t)
+	wsClient = nil
+
+	req := httptest.NewRequest(http.MethodPost, "/api/chat/send", strings.NewReader(`{"to_agent":"old","content":"old"}`))
+	rec := httptest.NewRecorder()
+	handleChatSend(rec, req)
+	if rec.Code != http.StatusBadRequest {
+		t.Fatalf("status=%d body=%s", rec.Code, rec.Body.String())
+	}
+}
+
+func TestChatSendWSNotConnected(t *testing.T) {
+	resetChatTestState(t)
+	wsClient = nil
+
+	req := httptest.NewRequest(http.MethodPost, "/api/chat/send", strings.NewReader(`{"target_agent_id":"agent-1","text":"hello"}`))
+	rec := httptest.NewRecorder()
+	handleChatSend(rec, req)
+	if rec.Code != http.StatusServiceUnavailable {
+		t.Fatalf("status=%d body=%s", rec.Code, rec.Body.String())
+	}
 }

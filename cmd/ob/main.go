@@ -1,6 +1,7 @@
 package main
 
 import (
+	"bytes"
 	"crypto/tls"
 	"embed"
 	"encoding/json"
@@ -56,13 +57,33 @@ var (
 // ChatMessage represents a single chat message in the conversation.
 type ChatMessage struct {
 	ID        int64  `json:"id"`
-	FromAgent string `json:"from_agent,omitempty"`
-	ToAgent   string `json:"to_agent,omitempty"`
-	Content   string `json:"content"`
-	Subtype   string `json:"subtype,omitempty"` // thinking / tool_call / result (empty=normal)
+	Text      string `json:"text"`
+	FromAgent string `json:"from_agent_id,omitempty"`
+	ToAgent   string `json:"target_agent_id,omitempty"`
+	Subtype   string `json:"subtype,omitempty"` // thinking / tool_call / tool_result (empty=normal)
+	Status    string `json:"status,omitempty"`
 	Timestamp int64  `json:"timestamp"`
 	Direction string `json:"direction"` // "sent" or "received"
+
+	EventID                string `json:"event_id,omitempty"`
+	Route                  string `json:"route,omitempty"`
+	TargetConnected        *bool  `json:"target_connected,omitempty"`
+	DeliveredToConnections *int   `json:"delivered_to_connections,omitempty"`
+	AckRequired            *bool  `json:"ack_required,omitempty"`
+	RetryOf                int64  `json:"retry_of,omitempty"`
+	RetryCount             int    `json:"retry_count,omitempty"`
+	FailureReason          string `json:"failure_reason,omitempty"`
+
+	LegacyFromAgent string `json:"from_agent,omitempty"`
+	LegacyToAgent   string `json:"to_agent,omitempty"`
+	LegacyContent   string `json:"content,omitempty"`
 }
+
+const (
+	MessageStatusAccepted = "accepted"
+	MessageStatusAcked    = "acked"
+	MessageStatusFailed   = "failed"
+)
 
 func main() {
 	slog.SetDefault(slog.New(slog.NewTextHandler(os.Stderr, &slog.HandlerOptions{Level: slog.LevelInfo})))
@@ -378,12 +399,15 @@ func handleWSMessage(msg WSMessage) {
 				chatMsgMu.Lock()
 				chatMsgCounter++
 				cm := ChatMessage{
-					ID:        chatMsgCounter,
-					FromAgent: fromAgent,
-					Content:   content,
-					Subtype:   chatReply.Subtype,
-					Timestamp: time.Now().UnixMilli(),
-					Direction: "received",
+					ID:              chatMsgCounter,
+					Text:            content,
+					FromAgent:       fromAgent,
+					Subtype:         chatReply.Subtype,
+					Status:          MessageStatusAcked,
+					Timestamp:       time.Now().UnixMilli(),
+					Direction:       "received",
+					LegacyFromAgent: fromAgent,
+					LegacyContent:   content,
 				}
 				chatMessages = append(chatMessages, cm)
 				if len(chatMessages) > 200 {
@@ -533,14 +557,23 @@ func detectTaskType(text string) string {
 
 // ── Chat API ──────────────────────────────────────────────────────────
 
+type gatewayChatReceipt struct {
+	Status                 string `json:"status"`
+	EventID                string `json:"event_id"`
+	Route                  string `json:"route"`
+	TargetConnected        *bool  `json:"target_connected"`
+	DeliveredToConnections *int   `json:"delivered_to_connections"`
+	AckRequired            *bool  `json:"ack_required"`
+}
+
 // handleChatSend sends a chat message to a target agent via Gateway WSS.
 func handleChatSend(w http.ResponseWriter, r *http.Request) {
 	var req struct {
-		ToAgent string `json:"to_agent"`
-		Content string `json:"content"`
+		TargetAgentID string `json:"target_agent_id"`
+		Text          string `json:"text"`
 	}
-	if err := json.NewDecoder(r.Body).Decode(&req); err != nil || req.ToAgent == "" || req.Content == "" {
-		writeJSON(w, 400, map[string]any{"error": "to_agent and content required"})
+	if err := json.NewDecoder(r.Body).Decode(&req); err != nil || req.TargetAgentID == "" || req.Text == "" {
+		writeJSON(w, 400, map[string]any{"error": "target_agent_id and text required"})
 		return
 	}
 
@@ -549,47 +582,68 @@ func handleChatSend(w http.ResponseWriter, r *http.Request) {
 		return
 	}
 
-	// POST to Gateway HTTP /chat (WS only handles control messages, not chat delivery)
-	httpGateway := strings.Replace(gatewayURL, "ws://", "http://", 1)
-	httpGateway = strings.Replace(httpGateway, "wss://", "https://", 1)
-	httpGateway = strings.Replace(httpGateway, "/ws", "", 1)
-
 	chatPayload := map[string]any{
 		"from":            "老板",
 		"from_agent_id":   obAgentID,
-		"target_agent_id": req.ToAgent,
-		"text":            req.Content,
+		"target_agent_id": req.TargetAgentID,
+		"text":            req.Text,
 		"conv_id":         obAgentID,
 	}
 	chatBody, _ := json.Marshal(chatPayload)
-	resp, err := httpClient.Post(httpGateway+"/chat", "application/json", strings.NewReader(string(chatBody)))
+	resp, err := httpClient.Post(gatewayHTTPBase()+"/chat", "application/json", bytes.NewReader(chatBody))
 	if err != nil {
 		writeJSON(w, 502, map[string]any{"error": "gateway post failed: " + err.Error()})
 		return
 	}
-	resp.Body.Close()
+	defer resp.Body.Close()
 	if resp.StatusCode >= 300 {
 		writeJSON(w, 502, map[string]any{"error": fmt.Sprintf("gateway returned %d", resp.StatusCode)})
 		return
 	}
 
-	// Record sent message
+	var receipt gatewayChatReceipt
+	if err := json.NewDecoder(resp.Body).Decode(&receipt); err != nil {
+		writeJSON(w, 502, map[string]any{"error": "gateway receipt decode failed"})
+		return
+	}
+	if receipt.Status == "" {
+		receipt.Status = MessageStatusAccepted
+	}
+
 	chatMsgMu.Lock()
 	chatMsgCounter++
-	chatMessages = append(chatMessages, ChatMessage{
-		ID:        chatMsgCounter,
-		ToAgent:   req.ToAgent,
-		Content:   req.Content,
-		Timestamp: time.Now().UnixMilli(),
-		Direction: "sent",
-	})
+	messageID := chatMsgCounter
+	cm := ChatMessage{
+		ID:                     messageID,
+		Text:                   req.Text,
+		ToAgent:                req.TargetAgentID,
+		Status:                 receipt.Status,
+		Timestamp:              time.Now().UnixMilli(),
+		Direction:              "sent",
+		EventID:                receipt.EventID,
+		Route:                  receipt.Route,
+		TargetConnected:        receipt.TargetConnected,
+		DeliveredToConnections: receipt.DeliveredToConnections,
+		AckRequired:            receipt.AckRequired,
+		LegacyToAgent:          req.TargetAgentID,
+		LegacyContent:          req.Text,
+	}
+	chatMessages = append(chatMessages, cm)
 	if len(chatMessages) > 200 {
 		chatMessages = chatMessages[len(chatMessages)-200:]
 	}
 	chatMsgMu.Unlock()
 
-	slog.Info("chat sent", "to", req.ToAgent)
-	writeJSON(w, 200, map[string]any{"status": "sent"})
+	slog.Info("chat accepted", "to", req.TargetAgentID, "event_id", receipt.EventID, "route", receipt.Route)
+	writeJSON(w, 200, map[string]any{
+		"status":                   receipt.Status,
+		"event_id":                 receipt.EventID,
+		"route":                    receipt.Route,
+		"target_connected":         receipt.TargetConnected,
+		"delivered_to_connections": receipt.DeliveredToConnections,
+		"ack_required":             receipt.AckRequired,
+		"message_id":               messageID,
+	})
 }
 
 // handleChatMessages returns new messages since a given ID for polling.
