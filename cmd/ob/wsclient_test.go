@@ -366,6 +366,20 @@ func resetChatTestState(t *testing.T) {
 
 type stubConnectedWSClient struct{}
 
+func setupChatSendTestClient(t *testing.T, gateway *httptest.Server) {
+	t.Helper()
+	gatewayURL = "ws" + strings.TrimPrefix(gateway.URL, "http") + "/ws"
+	obAgentID = "ob-main"
+	mg := newMiniGateway()
+	t.Cleanup(mg.close)
+	client := newTestClient(mg)
+	if err := client.Connect(); err != nil {
+		t.Fatalf("Connect: %v", err)
+	}
+	waitForConnected(t, client, 2*time.Second)
+	wsClient = client
+}
+
 func TestChatSendAcceptsGatewayReceipt(t *testing.T) {
 	resetChatTestState(t)
 
@@ -381,25 +395,14 @@ func TestChatSendAcceptsGatewayReceipt(t *testing.T) {
 			"status":                   "accepted",
 			"event_id":                 "evt_test_1",
 			"route":                    "gateway.ws.agent_app",
-			"target_connected":         false,
-			"delivered_to_connections": 0,
+			"target_connected":         true,
+			"delivered_to_connections": 1,
 			"ack_required":             true,
 		})
 	}))
 	defer gateway.Close()
 
-	gatewayURL = "ws" + strings.TrimPrefix(gateway.URL, "http") + "/ws"
-	obAgentID = "ob-main"
-	wsClient = &WSClient{conn: nil}
-	// IsConnected checks conn != nil, so use a live client against miniGateway.
-	mg := newMiniGateway()
-	defer mg.close()
-	client := newTestClient(mg)
-	if err := client.Connect(); err != nil {
-		t.Fatalf("Connect: %v", err)
-	}
-	waitForConnected(t, client, 2*time.Second)
-	wsClient = client
+	setupChatSendTestClient(t, gateway)
 
 	body := strings.NewReader(`{"target_agent_id":"agent-1","text":"hello"}`)
 	req := httptest.NewRequest(http.MethodPost, "/api/chat/send", body)
@@ -429,11 +432,93 @@ func TestChatSendAcceptsGatewayReceipt(t *testing.T) {
 	if msg.Status != MessageStatusAccepted || msg.EventID != "evt_test_1" || msg.Route != "gateway.ws.agent_app" {
 		t.Fatalf("message missing receipt: %#v", msg)
 	}
-	if msg.TargetConnected == nil || *msg.TargetConnected != false {
-		t.Fatalf("target_connected not preserved as explicit false: %#v", msg.TargetConnected)
+	if msg.TargetConnected == nil || *msg.TargetConnected != true {
+		t.Fatalf("target_connected not preserved as explicit true: %#v", msg.TargetConnected)
 	}
-	if msg.DeliveredToConnections == nil || *msg.DeliveredToConnections != 0 {
-		t.Fatalf("delivered_to_connections not preserved as explicit zero: %#v", msg.DeliveredToConnections)
+	if msg.DeliveredToConnections == nil || *msg.DeliveredToConnections != 1 {
+		t.Fatalf("delivered_to_connections not preserved as explicit one: %#v", msg.DeliveredToConnections)
+	}
+}
+
+func TestChatSendOfflineTargetFailed(t *testing.T) {
+	resetChatTestState(t)
+
+	gateway := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+		writeJSON(w, http.StatusOK, map[string]any{
+			"status":                   "accepted",
+			"event_id":                 "evt_offline",
+			"route":                    "gateway.ws.agent_legacy",
+			"target_connected":         false,
+			"delivered_to_connections": 0,
+			"ack_required":             true,
+		})
+	}))
+	defer gateway.Close()
+	setupChatSendTestClient(t, gateway)
+
+	req := httptest.NewRequest(http.MethodPost, "/api/chat/send", strings.NewReader(`{"target_agent_id":"offline-agent","text":"hello"}`))
+	rec := httptest.NewRecorder()
+	handleChatSend(rec, req)
+	if rec.Code != http.StatusOK {
+		t.Fatalf("status=%d body=%s", rec.Code, rec.Body.String())
+	}
+	var resp map[string]any
+	if err := json.NewDecoder(rec.Body).Decode(&resp); err != nil {
+		t.Fatalf("decode response: %v", err)
+	}
+	if resp["status"] != MessageStatusFailed || resp["failure_reason"] != "target_offline" {
+		t.Fatalf("unexpected response: %#v", resp)
+	}
+
+	chatMsgMu.Lock()
+	defer chatMsgMu.Unlock()
+	if len(chatMessages) != 1 {
+		t.Fatalf("len(chatMessages)=%d", len(chatMessages))
+	}
+	msg := chatMessages[0]
+	if msg.Status != MessageStatusFailed || msg.FailureReason != "target_offline" {
+		t.Fatalf("offline target not marked failed: %#v", msg)
+	}
+	if msg.EventID != "evt_offline" || msg.TargetConnected == nil || *msg.TargetConnected || msg.DeliveredToConnections == nil || *msg.DeliveredToConnections != 0 {
+		t.Fatalf("offline evidence not preserved: %#v", msg)
+	}
+}
+
+func TestChatSendNilDeliveryFallsBackAccepted(t *testing.T) {
+	resetChatTestState(t)
+
+	gateway := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+		writeJSON(w, http.StatusOK, map[string]any{
+			"status":   "accepted",
+			"event_id": "evt_nil_delivery",
+			"route":    "gateway.ws.agent_app",
+		})
+	}))
+	defer gateway.Close()
+	setupChatSendTestClient(t, gateway)
+
+	req := httptest.NewRequest(http.MethodPost, "/api/chat/send", strings.NewReader(`{"target_agent_id":"agent-1","text":"hello"}`))
+	rec := httptest.NewRecorder()
+	handleChatSend(rec, req)
+	if rec.Code != http.StatusOK {
+		t.Fatalf("status=%d body=%s", rec.Code, rec.Body.String())
+	}
+	var resp map[string]any
+	if err := json.NewDecoder(rec.Body).Decode(&resp); err != nil {
+		t.Fatalf("decode response: %v", err)
+	}
+	if resp["status"] != MessageStatusAccepted || resp["failure_reason"] != "" {
+		t.Fatalf("unexpected response: %#v", resp)
+	}
+
+	chatMsgMu.Lock()
+	defer chatMsgMu.Unlock()
+	if len(chatMessages) != 1 {
+		t.Fatalf("len(chatMessages)=%d", len(chatMessages))
+	}
+	msg := chatMessages[0]
+	if msg.Status != MessageStatusAccepted || msg.FailureReason != "" || msg.TargetConnected != nil || msg.DeliveredToConnections != nil {
+		t.Fatalf("nil delivery should fall back to accepted: %#v", msg)
 	}
 }
 

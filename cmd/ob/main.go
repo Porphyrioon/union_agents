@@ -642,6 +642,19 @@ type gatewayChatReceipt struct {
 	AckRequired            *bool  `json:"ack_required"`
 }
 
+func chatReceiptStatus(receipt gatewayChatReceipt) (string, string) {
+	if receipt.TargetConnected != nil && !*receipt.TargetConnected {
+		return MessageStatusFailed, "target_offline"
+	}
+	if receipt.DeliveredToConnections != nil && *receipt.DeliveredToConnections == 0 {
+		return MessageStatusFailed, "target_offline"
+	}
+	if receipt.Status != "" {
+		return receipt.Status, ""
+	}
+	return MessageStatusAccepted, ""
+}
+
 type streamEvent struct {
 	Kind string `json:"kind"`
 	Data any    `json:"data"`
@@ -778,15 +791,13 @@ func handleChatSend(w http.ResponseWriter, r *http.Request) {
 		writeJSON(w, 502, map[string]any{"error": "gateway receipt decode failed"})
 		return
 	}
-	if receipt.Status == "" {
-		receipt.Status = MessageStatusAccepted
-	}
+	obStatus, failureReason := chatReceiptStatus(receipt)
 
 	chatMsgMu.Lock()
 	cm := appendChatMessage(ChatMessage{
 		Text:                   req.Text,
 		ToAgent:                req.TargetAgentID,
-		Status:                 receipt.Status,
+		Status:                 obStatus,
 		Timestamp:              time.Now().UnixMilli(),
 		Direction:              "sent",
 		EventID:                receipt.EventID,
@@ -794,23 +805,29 @@ func handleChatSend(w http.ResponseWriter, r *http.Request) {
 		TargetConnected:        receipt.TargetConnected,
 		DeliveredToConnections: receipt.DeliveredToConnections,
 		AckRequired:            receipt.AckRequired,
+		FailureReason:          failureReason,
 		LegacyToAgent:          req.TargetAgentID,
 		LegacyContent:          req.Text,
 	})
 	messageID := cm.ID
 	chatMsgMu.Unlock()
 
-	publishStreamEvent("status", statusEvent{MessageID: messageID, Status: receipt.Status, EventID: receipt.EventID, Source: "gateway_receipt"})
-	publishStreamEvent("workflow", workflowEvent{MessageID: messageID, Text: "Gateway 已接收，等待目标 Agent...", Source: "local_derived", Category: "comm"})
+	publishStreamEvent("status", statusEvent{MessageID: messageID, Status: obStatus, EventID: receipt.EventID, Source: "gateway_receipt"})
+	workflowText := "Gateway 已接收，等待目标 Agent..."
+	if obStatus == MessageStatusFailed {
+		workflowText = "Gateway 已接收，但目标 Agent 未在线或未投递"
+	}
+	publishStreamEvent("workflow", workflowEvent{MessageID: messageID, Text: workflowText, Source: "local_derived", Category: "comm"})
 
-	slog.Info("chat accepted", "to", req.TargetAgentID, "event_id", receipt.EventID, "route", receipt.Route)
+	slog.Info("chat accepted", "to", req.TargetAgentID, "event_id", receipt.EventID, "route", receipt.Route, "status", obStatus)
 	writeJSON(w, 200, map[string]any{
-		"status":                   receipt.Status,
+		"status":                   obStatus,
 		"event_id":                 receipt.EventID,
 		"route":                    receipt.Route,
 		"target_connected":         receipt.TargetConnected,
 		"delivered_to_connections": receipt.DeliveredToConnections,
 		"ack_required":             receipt.AckRequired,
+		"failure_reason":           failureReason,
 		"message_id":               messageID,
 	})
 }
@@ -1019,6 +1036,13 @@ func truncate(s string, max int) string {
 func loggingMiddleware(next http.Handler) http.Handler {
 	return http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
 		start := time.Now()
+		w.Header().Set("Access-Control-Allow-Origin", "*")
+		w.Header().Set("Access-Control-Allow-Methods", "GET, POST, PUT, OPTIONS")
+		w.Header().Set("Access-Control-Allow-Headers", "Content-Type, Accept")
+		if r.Method == http.MethodOptions {
+			w.WriteHeader(http.StatusNoContent)
+			return
+		}
 		next.ServeHTTP(w, r)
 		slog.Info("http",
 			"method", r.Method,
