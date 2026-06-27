@@ -142,6 +142,7 @@ func main() {
 	mux.HandleFunc("GET /api/config", handleGetConfig)
 	mux.HandleFunc("PUT /api/config", handlePutConfig)
 	mux.HandleFunc("GET /api/health", handleHealth)
+	mux.HandleFunc("GET /api/system/lamp", handleSystemLamp)
 	mux.HandleFunc("POST /api/chat/send", handleChatSend)
 	mux.HandleFunc("GET /api/chat/messages", handleChatMessages)
 	mux.HandleFunc("GET /api/chat/stream", handleChatStream)
@@ -203,37 +204,117 @@ func handleAgents(w http.ResponseWriter, r *http.Request) {
 	proxyToOrchestrator(w, "/agents")
 }
 
-func gatewayAgents() (map[string]any, bool) {
+type gatewayStatusSnapshot struct {
+	Connections []gatewayConnection `json:"connections"`
+}
+
+type gatewayConnection struct {
+	ConnectionID string `json:"connection_id"`
+	ConsumerID   string `json:"consumer_id"`
+	AppID        string `json:"app_id"`
+	Kind         string `json:"kind"`
+	AgentID      string `json:"agent_id"`
+	AgentType    string `json:"agent_type"`
+	Ready        bool   `json:"ready"`
+	ReadyType    string `json:"ready_type"`
+	ConnectedAt  string `json:"connected_at"`
+	LastSeenAt   string `json:"last_seen_at"`
+}
+
+type systemLamp struct {
+	State            string              `json:"state"`
+	Label            string              `json:"label"`
+	Reason           string              `json:"reason"`
+	ReadyAgents      int                 `json:"ready_agents"`
+	TotalAgents      int                 `json:"total_agents"`
+	GatewayConnected bool                `json:"gateway_connected"`
+	Sources          []string            `json:"sources"`
+	NextActions      []string            `json:"next_actions,omitempty"`
+	Agents           []gatewayConnection `json:"agents,omitempty"`
+}
+
+func fetchGatewayStatus() (gatewayStatusSnapshot, bool) {
 	resp, err := httpClient.Get(gatewayHTTPBase() + "/events/status")
 	if err != nil {
-		slog.Warn("gateway agents status failed", "err", err)
-		return nil, false
+		slog.Warn("gateway status failed", "err", err)
+		return gatewayStatusSnapshot{}, false
 	}
 	defer resp.Body.Close()
 	if resp.StatusCode >= 300 {
-		slog.Warn("gateway agents status non-2xx", "status", resp.StatusCode)
-		return nil, false
+		slog.Warn("gateway status non-2xx", "status", resp.StatusCode)
+		return gatewayStatusSnapshot{}, false
 	}
-
-	var status struct {
-		Connections []struct {
-			ConnectionID string `json:"connection_id"`
-			ConsumerID   string `json:"consumer_id"`
-			AppID        string `json:"app_id"`
-			Kind         string `json:"kind"`
-			AgentID      string `json:"agent_id"`
-			AgentType    string `json:"agent_type"`
-			Ready        bool   `json:"ready"`
-			ReadyType    string `json:"ready_type"`
-			ConnectedAt  string `json:"connected_at"`
-			LastSeenAt   string `json:"last_seen_at"`
-		} `json:"connections"`
-	}
+	var status gatewayStatusSnapshot
 	if err := json.NewDecoder(resp.Body).Decode(&status); err != nil {
-		slog.Warn("gateway agents decode failed", "err", err)
+		slog.Warn("gateway status decode failed", "err", err)
+		return gatewayStatusSnapshot{}, false
+	}
+	return status, true
+}
+
+func aggregateSystemLamp(status gatewayStatusSnapshot, gatewayConnected bool) systemLamp {
+	lamp := systemLamp{
+		State:            "green",
+		Label:            "系统正常",
+		Reason:           "至少两个 Agent ready，通信正常",
+		GatewayConnected: gatewayConnected,
+		Sources:          []string{"gateway_events_status", "ob_ws"},
+	}
+	for _, conn := range status.Connections {
+		if conn.AgentID == "" || conn.AgentID == obAgentID {
+			continue
+		}
+		lamp.TotalAgents++
+		lamp.Agents = append(lamp.Agents, conn)
+		if conn.Ready {
+			lamp.ReadyAgents++
+		}
+	}
+	if !gatewayConnected {
+		lamp.State = "red"
+		lamp.Label = "需要处理"
+		lamp.Reason = "OB 到 Gateway 的连接不可用"
+		lamp.NextActions = []string{"检查 Gateway 连接", "稍后重试", "查看详情"}
+		return lamp
+	}
+	if lamp.ReadyAgents == 0 {
+		lamp.State = "red"
+		lamp.Label = "需要处理"
+		lamp.Reason = "没有 ready Agent"
+		lamp.NextActions = []string{"切换目标", "等待 Agent 恢复", "查看详情"}
+		return lamp
+	}
+	if lamp.ReadyAgents < 2 {
+		lamp.State = "yellow"
+		lamp.Label = "部分退化"
+		lamp.Reason = "ready Agent 少于两个"
+		lamp.NextActions = []string{"可继续使用", "必要时切换目标", "查看详情"}
+		return lamp
+	}
+	return lamp
+}
+
+func handleSystemLamp(w http.ResponseWriter, r *http.Request) {
+	gatewayConnected := wsClient != nil && wsClient.IsConnected()
+	status, ok := fetchGatewayStatus()
+	if !ok {
+		writeJSON(w, 200, systemLamp{
+			State:            "red",
+			Label:            "需要处理",
+			Reason:           "无法读取 Gateway 状态",
+			GatewayConnected: gatewayConnected,
+			Sources:          []string{"gateway_events_status", "ob_ws"},
+			NextActions:      []string{"检查 Gateway", "稍后重试", "查看详情"},
+		})
+		return
+	}
+	writeJSON(w, 200, aggregateSystemLamp(status, gatewayConnected))
+}
+func gatewayAgents() (map[string]any, bool) {
+	status, ok := fetchGatewayStatus()
+	if !ok {
 		return nil, false
 	}
-
 	agents := make(map[string]any)
 	for _, conn := range status.Connections {
 		if conn.AgentID == "" || conn.AgentID == obAgentID {

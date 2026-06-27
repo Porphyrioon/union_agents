@@ -726,3 +726,63 @@ func TestSSEAckedTransitionMatchesReplyAgent(t *testing.T) {
 		t.Fatalf("agent-b sent status=%q", chatMessages[1].Status)
 	}
 }
+
+func TestAggregateSystemLampStates(t *testing.T) {
+	resetChatTestState(t)
+	obAgentID = "ob-main"
+	status := gatewayStatusSnapshot{Connections: []gatewayConnection{
+		{AgentID: "agent-a", Ready: true},
+		{AgentID: "agent-b", Ready: true},
+	}}
+	green := aggregateSystemLamp(status, true)
+	if green.State != "green" || green.Label != "系统正常" || green.ReadyAgents != 2 {
+		t.Fatalf("green lamp mismatch: %#v", green)
+	}
+
+	yellow := aggregateSystemLamp(gatewayStatusSnapshot{Connections: []gatewayConnection{{AgentID: "agent-a", Ready: true}}}, true)
+	if yellow.State != "yellow" || yellow.Label != "部分退化" || len(yellow.NextActions) == 0 {
+		t.Fatalf("yellow lamp mismatch: %#v", yellow)
+	}
+
+	red := aggregateSystemLamp(status, false)
+	if red.State != "red" || red.Label != "需要处理" || len(red.NextActions) == 0 {
+		t.Fatalf("red lamp mismatch: %#v", red)
+	}
+}
+
+func TestHandleSystemLampUsesGatewayStatus(t *testing.T) {
+	resetChatTestState(t)
+	gateway := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+		if r.URL.Path != "/events/status" {
+			t.Fatalf("unexpected path: %s", r.URL.Path)
+		}
+		writeJSON(w, http.StatusOK, map[string]any{"connections": []map[string]any{
+			{"agent_id": "agent-a", "ready": true, "kind": "agent"},
+			{"agent_id": "agent-b", "ready": true, "kind": "agent"},
+		}})
+	}))
+	defer gateway.Close()
+	gatewayURL = "ws" + strings.TrimPrefix(gateway.URL, "http") + "/ws"
+	mg := newMiniGateway()
+	defer mg.close()
+	client := newTestClient(mg)
+	if err := client.Connect(); err != nil {
+		t.Fatalf("Connect: %v", err)
+	}
+	waitForConnected(t, client, 2*time.Second)
+	wsClient = client
+
+	req := httptest.NewRequest(http.MethodGet, "/api/system/lamp", nil)
+	rec := httptest.NewRecorder()
+	handleSystemLamp(rec, req)
+	if rec.Code != http.StatusOK {
+		t.Fatalf("status=%d body=%s", rec.Code, rec.Body.String())
+	}
+	var lamp systemLamp
+	if err := json.NewDecoder(rec.Body).Decode(&lamp); err != nil {
+		t.Fatalf("decode lamp: %v", err)
+	}
+	if lamp.State != "green" || lamp.ReadyAgents != 2 || !lamp.GatewayConnected {
+		t.Fatalf("unexpected lamp: %#v", lamp)
+	}
+}
