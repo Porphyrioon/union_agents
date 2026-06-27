@@ -492,3 +492,51 @@ OMIMA vault 主界面
 
 > 长期稳定、易运维、真实状态、可验证交付。
 
+
+---
+
+## 11. 2026-06-27 UI/UX 定型节点
+
+### 11.1 产品对象最终口径
+
+OB M1 正式 UI 对象是 `D:\omima_beside\omima-cockpit` Tauri 桌面客户端，不是 `cmd/ob/web/index.html` 的 Go 内嵌页面。`cmd/ob` / Gateway / SSE / WSS 是通信和状态来源，`omima-cockpit` 是用户真正打开和使用的客户端表面。
+
+### 11.2 视觉方向定型
+
+本轮 Trae 设计探索最终定型为：**科幻无人值守通信驾驶舱 + 聊天主控强化版**。
+
+保留的最终设计成果：
+
+- 设计项目：`D:\ALL_SETS\Trea Work\ob-m1-cockpit-fusion`
+- 定型页面：`pages/cockpit-chat-primary.html`
+- 对照页面：`pages/cockpit-fusion-preview.html`
+- 底图资产：`assets/cockpit-map-no-seat.png`
+
+被放弃的方向：
+
+- 普通温馨原木客厅图；
+- 赛博网络客厅图；
+- 有沙发、茶几、文件柜或座椅的驾驶舱图；
+- 在照片或底图上硬叠功能热点。
+
+### 11.3 定型原则
+
+1. 聊天框是用户真正使用的地方，必须成为主操作区，而不是背景地图上的一个小面板。
+2. 主通信区使用重度玻璃化，但不能与驾驶舱底图冲突；配色应保持深灰、石墨、紫灰边线、低透明玻璃。
+3. 启动动效采用“从上向下徐徐拉开”的舱体唤醒/玻璃幕扫描，而不是强 HUD、霓虹或游戏化动效。
+4. 功能板块必须贴合驾驶舱结构：中央主屏是通信手台，左侧舱壁是目标选择，底部控制桥是当前任务，右侧舱体是证据和诊断恢复。
+5. 失败态保持灰度、静默、可恢复，不使用红色恐吓式告警。
+6. 状态机必须贴近发送动作，覆盖 `draft`、`sending`、`sent`、`accepted`、`acked`、`failed`、`retrying`。
+7. Gateway 证据必须靠近聊天输入/发送区展示，包括 `event_id`、`route`、`target_connected`、`delivered_to_connections`。
+8. 周边基地态势、证据湾、诊断舱是辅助层，不能抢聊天主控的视觉权重。
+
+### 11.4 应用到客户端的实现对象
+
+X1 后续应用时应优先改 `D:\omima_beside\omima-cockpit`：
+
+- `src/chat.js`：聊天主控区、消息状态机、输入发射轨、Gateway 证据抽屉、工作流流；
+- `src/main.js`：首页/壳层入口、聚合灯、导航到聊天主控；
+- `src/global.css`：只补必要 token 或组件样式，保持 `DESIGN.md` 的单一紫色主色原则；
+- `DESIGN.md`：追加本次定型原则，作为 cockpit 实现约束。
+
+注意：截至本节点，`D:\omima_beside\omima-cockpit` 已存在大量未提交改动，X1 开始前必须先确认工作树并保护现场，不要直接覆盖。
