@@ -83,6 +83,7 @@ const (
 	MessageStatusAccepted = "accepted"
 	MessageStatusAcked    = "acked"
 	MessageStatusFailed   = "failed"
+	MessageStatusRetrying = "retrying"
 )
 
 func main() {
@@ -397,9 +398,7 @@ func handleWSMessage(msg WSMessage) {
 			}
 			if fromAgent != "" && content != "" {
 				chatMsgMu.Lock()
-				chatMsgCounter++
-				cm := ChatMessage{
-					ID:              chatMsgCounter,
+				cm := appendChatMessage(ChatMessage{
 					Text:            content,
 					FromAgent:       fromAgent,
 					Subtype:         chatReply.Subtype,
@@ -407,19 +406,16 @@ func handleWSMessage(msg WSMessage) {
 					Direction:       "received",
 					LegacyFromAgent: fromAgent,
 					LegacyContent:   content,
-				}
-				chatMessages = append(chatMessages, cm)
-				if len(chatMessages) > 200 {
-					chatMessages = chatMessages[len(chatMessages)-200:]
-				}
+				})
+				acked, ackedOK := markLatestSentAckedLocked()
 				chatMsgMu.Unlock()
 
-				// Push to SSE clients
-				if data, err := json.Marshal(cm); err == nil {
-					select {
-					case sseBroadcast <- data:
-					default:
-					}
+				if ackedOK {
+					ackGatewayEvent(acked.EventID)
+				}
+				publishStreamEvent("message", cm)
+				if ackedOK {
+					publishStreamEvent("status", statusEvent{MessageID: acked.ID, Status: MessageStatusAcked, EventID: acked.EventID, Source: "agent_reply"})
 				}
 				slog.Info("chat reply stored", "from", chatReply.From, "agent_id", fromAgent, "subtype", chatReply.Subtype)
 			}
@@ -565,6 +561,98 @@ type gatewayChatReceipt struct {
 	AckRequired            *bool  `json:"ack_required"`
 }
 
+type streamEvent struct {
+	Kind string `json:"kind"`
+	Data any    `json:"data"`
+}
+
+type statusEvent struct {
+	MessageID int64  `json:"message_id"`
+	Status    string `json:"status"`
+	EventID   string `json:"event_id,omitempty"`
+	Source    string `json:"source"`
+}
+
+type workflowEvent struct {
+	MessageID int64  `json:"message_id,omitempty"`
+	Text      string `json:"text"`
+	Source    string `json:"source"`
+	Category  string `json:"category"`
+}
+
+func appendChatMessage(message ChatMessage) ChatMessage {
+	chatMsgCounter++
+	if message.ID == 0 {
+		message.ID = chatMsgCounter
+	}
+	chatMessages = append(chatMessages, message)
+	trimChatMessagesLocked()
+	return message
+}
+
+func trimChatMessagesLocked() {
+	const softLimit = 200
+	const hardLimit = 250
+	for len(chatMessages) > softLimit {
+		removeIndex := -1
+		for i, message := range chatMessages {
+			if message.Status != MessageStatusFailed && message.Status != MessageStatusRetrying {
+				removeIndex = i
+				break
+			}
+		}
+		if removeIndex == -1 {
+			if len(chatMessages) <= hardLimit {
+				return
+			}
+			removeIndex = 0
+		}
+		chatMessages = append(chatMessages[:removeIndex], chatMessages[removeIndex+1:]...)
+	}
+}
+
+func publishStreamEvent(kind string, data any) {
+	payload, err := json.Marshal(streamEvent{Kind: kind, Data: data})
+	if err != nil {
+		return
+	}
+	select {
+	case sseBroadcast <- payload:
+	default:
+	}
+}
+
+func ackGatewayEvent(eventID string) {
+	if eventID == "" {
+		return
+	}
+	body, _ := json.Marshal(map[string]any{
+		"event_id":    eventID,
+		"event_key":   "chat",
+		"consumer_id": obAgentID,
+		"status":      "ack",
+	})
+	resp, err := httpClient.Post(gatewayHTTPBase()+"/events/ack", "application/json", bytes.NewReader(body))
+	if err != nil {
+		slog.Warn("gateway ack failed", "event_id", eventID, "err", err)
+		return
+	}
+	defer resp.Body.Close()
+	if resp.StatusCode >= 300 {
+		slog.Warn("gateway ack non-2xx", "event_id", eventID, "status", resp.StatusCode)
+	}
+}
+func markLatestSentAckedLocked() (ChatMessage, bool) {
+	for i := len(chatMessages) - 1; i >= 0; i-- {
+		message := chatMessages[i]
+		if message.Direction == "sent" && message.Status != MessageStatusAcked {
+			chatMessages[i].Status = MessageStatusAcked
+			return chatMessages[i], true
+		}
+	}
+	return ChatMessage{}, false
+}
+
 // handleChatSend sends a chat message to a target agent via Gateway WSS.
 func handleChatSend(w http.ResponseWriter, r *http.Request) {
 	var req struct {
@@ -610,10 +698,7 @@ func handleChatSend(w http.ResponseWriter, r *http.Request) {
 	}
 
 	chatMsgMu.Lock()
-	chatMsgCounter++
-	messageID := chatMsgCounter
-	cm := ChatMessage{
-		ID:                     messageID,
+	cm := appendChatMessage(ChatMessage{
 		Text:                   req.Text,
 		ToAgent:                req.TargetAgentID,
 		Status:                 receipt.Status,
@@ -626,12 +711,12 @@ func handleChatSend(w http.ResponseWriter, r *http.Request) {
 		AckRequired:            receipt.AckRequired,
 		LegacyToAgent:          req.TargetAgentID,
 		LegacyContent:          req.Text,
-	}
-	chatMessages = append(chatMessages, cm)
-	if len(chatMessages) > 200 {
-		chatMessages = chatMessages[len(chatMessages)-200:]
-	}
+	})
+	messageID := cm.ID
 	chatMsgMu.Unlock()
+
+	publishStreamEvent("status", statusEvent{MessageID: messageID, Status: receipt.Status, EventID: receipt.EventID, Source: "gateway_receipt"})
+	publishStreamEvent("workflow", workflowEvent{MessageID: messageID, Text: "Gateway 已接收，等待目标 Agent...", Source: "local_derived", Category: "comm"})
 
 	slog.Info("chat accepted", "to", req.TargetAgentID, "event_id", receipt.EventID, "route", receipt.Route)
 	writeJSON(w, 200, map[string]any{
@@ -726,7 +811,7 @@ func handleChatStream(w http.ResponseWriter, r *http.Request) {
 		start = len(chatMessages) - 20
 	}
 	for _, m := range chatMessages[start:] {
-		data, _ := json.Marshal(m)
+		data, _ := json.Marshal(streamEvent{Kind: "message", Data: m})
 		fmt.Fprintf(w, "data: %s\n\n", data)
 	}
 	chatMsgMu.Unlock()

@@ -1,6 +1,7 @@
 package main
 
 import (
+	"context"
 	"encoding/json"
 	"fmt"
 	"net/http"
@@ -13,6 +14,12 @@ import (
 
 	"github.com/gorilla/websocket"
 )
+
+var testSSEHubOnce sync.Once
+
+func ensureTestSSEHub() {
+	testSSEHubOnce.Do(func() { go sseHub() })
+}
 
 // miniGateway simulates a Gateway for wsclient reconnect tests. It does
 // not require a /register handshake — the OB wsclient passes token + app_id
@@ -471,5 +478,208 @@ func TestHandleWSMessageReceivedDoesNotMarkAcked(t *testing.T) {
 	}
 	if msg.Status != "" {
 		t.Fatalf("received message status=%q, want empty", msg.Status)
+	}
+}
+
+func TestChatMessagesIncludesReceipt(t *testing.T) {
+	resetChatTestState(t)
+	connected := false
+	delivered := 0
+	ackRequired := true
+	chatMsgMu.Lock()
+	appendChatMessage(ChatMessage{
+		Text:                   "hello",
+		ToAgent:                "agent-1",
+		Status:                 MessageStatusAccepted,
+		Direction:              "sent",
+		Timestamp:              time.Now().UnixMilli(),
+		EventID:                "evt_test_1",
+		Route:                  "gateway.ws.agent_app",
+		TargetConnected:        &connected,
+		DeliveredToConnections: &delivered,
+		AckRequired:            &ackRequired,
+	})
+	chatMsgMu.Unlock()
+
+	req := httptest.NewRequest(http.MethodGet, "/api/chat/messages", nil)
+	rec := httptest.NewRecorder()
+	handleChatMessages(rec, req)
+	if rec.Code != http.StatusOK {
+		t.Fatalf("status=%d body=%s", rec.Code, rec.Body.String())
+	}
+	var resp struct {
+		Messages []ChatMessage `json:"messages"`
+	}
+	if err := json.NewDecoder(rec.Body).Decode(&resp); err != nil {
+		t.Fatalf("decode response: %v", err)
+	}
+	if len(resp.Messages) != 1 {
+		t.Fatalf("len(messages)=%d", len(resp.Messages))
+	}
+	msg := resp.Messages[0]
+	if msg.EventID != "evt_test_1" || msg.Route != "gateway.ws.agent_app" || msg.Status != MessageStatusAccepted {
+		t.Fatalf("message missing receipt: %#v", msg)
+	}
+	if msg.TargetConnected == nil || *msg.TargetConnected != false {
+		t.Fatalf("target_connected not preserved: %#v", msg.TargetConnected)
+	}
+	if msg.DeliveredToConnections == nil || *msg.DeliveredToConnections != 0 {
+		t.Fatalf("delivered_to_connections not preserved: %#v", msg.DeliveredToConnections)
+	}
+}
+
+func TestChatMessagesSince(t *testing.T) {
+	resetChatTestState(t)
+	chatMsgMu.Lock()
+	appendChatMessage(ChatMessage{Text: "one", Direction: "sent", Timestamp: 1})
+	appendChatMessage(ChatMessage{Text: "two", Direction: "sent", Timestamp: 2})
+	appendChatMessage(ChatMessage{Text: "three", Direction: "sent", Timestamp: 3})
+	chatMsgMu.Unlock()
+
+	req := httptest.NewRequest(http.MethodGet, "/api/chat/messages?since=2", nil)
+	rec := httptest.NewRecorder()
+	handleChatMessages(rec, req)
+	var resp struct {
+		Messages []ChatMessage `json:"messages"`
+	}
+	if err := json.NewDecoder(rec.Body).Decode(&resp); err != nil {
+		t.Fatalf("decode response: %v", err)
+	}
+	if len(resp.Messages) != 1 || resp.Messages[0].ID != 3 {
+		t.Fatalf("unexpected messages: %#v", resp.Messages)
+	}
+}
+
+func TestChatMessagesEvictionKeepsFailed(t *testing.T) {
+	resetChatTestState(t)
+	chatMsgMu.Lock()
+	appendChatMessage(ChatMessage{Text: "failed", Direction: "sent", Status: MessageStatusFailed, Timestamp: 1})
+	for i := 0; i < 205; i++ {
+		appendChatMessage(ChatMessage{Text: fmt.Sprintf("ok-%d", i), Direction: "sent", Status: MessageStatusAccepted, Timestamp: int64(i + 2)})
+	}
+	chatMsgMu.Unlock()
+
+	chatMsgMu.Lock()
+	defer chatMsgMu.Unlock()
+	foundFailed := false
+	for _, msg := range chatMessages {
+		if msg.Status == MessageStatusFailed && msg.Text == "failed" {
+			foundFailed = true
+			break
+		}
+	}
+	if !foundFailed {
+		t.Fatal("failed evidence was evicted")
+	}
+	if len(chatMessages) > 200 {
+		t.Fatalf("len(chatMessages)=%d, want <=200", len(chatMessages))
+	}
+}
+
+func TestSSEInitialMessagesUseEnvelope(t *testing.T) {
+	ensureTestSSEHub()
+	resetChatTestState(t)
+	chatMsgMu.Lock()
+	appendChatMessage(ChatMessage{Text: "hello", Direction: "sent", Status: MessageStatusAccepted, Timestamp: time.Now().UnixMilli()})
+	chatMsgMu.Unlock()
+
+	req := httptest.NewRequest(http.MethodGet, "/api/chat/stream", nil)
+	ctx, cancel := context.WithCancel(req.Context())
+	req = req.WithContext(ctx)
+	rec := httptest.NewRecorder()
+	done := make(chan struct{})
+	go func() {
+		handleChatStream(rec, req)
+		close(done)
+	}()
+	time.Sleep(100 * time.Millisecond)
+	cancel()
+	select {
+	case <-done:
+	case <-time.After(2 * time.Second):
+		t.Fatal("stream did not close")
+	}
+	body := rec.Body.String()
+	if !strings.Contains(body, `"kind":"message"`) || !strings.Contains(body, `"text":"hello"`) {
+		t.Fatalf("unexpected SSE body: %s", body)
+	}
+}
+
+func TestSSEAckedTransition(t *testing.T) {
+	ensureTestSSEHub()
+	resetChatTestState(t)
+	ackCh := make(chan map[string]any, 1)
+	gateway := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+		if r.URL.Path != "/events/ack" {
+			t.Fatalf("unexpected path: %s", r.URL.Path)
+		}
+		var payload map[string]any
+		if err := json.NewDecoder(r.Body).Decode(&payload); err != nil {
+			t.Fatalf("decode ack payload: %v", err)
+		}
+		ackCh <- payload
+		writeJSON(w, http.StatusOK, map[string]any{"ok": true})
+	}))
+	defer gateway.Close()
+	gatewayURL = "ws" + strings.TrimPrefix(gateway.URL, "http") + "/ws"
+	obAgentID = "ob-main"
+
+	chatMsgMu.Lock()
+	appendChatMessage(ChatMessage{Text: "out", Direction: "sent", Status: MessageStatusAccepted, EventID: "evt_sent", Timestamp: 1})
+	chatMsgMu.Unlock()
+
+	ch := make(chan []byte, 8)
+	sseClientsMu.Lock()
+	sseClients[ch] = struct{}{}
+	sseClientsMu.Unlock()
+	defer func() {
+		sseClientsMu.Lock()
+		delete(sseClients, ch)
+		sseClientsMu.Unlock()
+	}()
+
+	raw := json.RawMessage(`{"type":"chat","from_agent_id":"agent-1","text":"reply"}`)
+	handleWSMessage(WSMessage{Type: "chat", Raw: raw})
+
+	var gotMessage bool
+	var gotAcked bool
+	deadline := time.After(2 * time.Second)
+	for !gotMessage || !gotAcked {
+		select {
+		case data := <-ch:
+			var evt streamEvent
+			if err := json.Unmarshal(data, &evt); err != nil {
+				t.Fatalf("decode stream event: %v", err)
+			}
+			if evt.Kind == "message" {
+				gotMessage = true
+			}
+			if evt.Kind == "status" {
+				encoded, _ := json.Marshal(evt.Data)
+				if strings.Contains(string(encoded), `"status":"acked"`) && strings.Contains(string(encoded), `"event_id":"evt_sent"`) {
+					gotAcked = true
+				}
+			}
+		case <-deadline:
+			t.Fatalf("missing events: message=%v acked=%v", gotMessage, gotAcked)
+		}
+	}
+
+	select {
+	case payload := <-ackCh:
+		if payload["event_id"] != "evt_sent" || payload["event_key"] != "chat" || payload["consumer_id"] != "ob-main" || payload["status"] != "ack" {
+			t.Fatalf("unexpected ack payload: %#v", payload)
+		}
+	case <-time.After(2 * time.Second):
+		t.Fatal("gateway ack was not called")
+	}
+
+	chatMsgMu.Lock()
+	defer chatMsgMu.Unlock()
+	if chatMessages[0].Status != MessageStatusAcked {
+		t.Fatalf("sent status=%q", chatMessages[0].Status)
+	}
+	if chatMessages[1].Status != "" {
+		t.Fatalf("received status=%q", chatMessages[1].Status)
 	}
 }
