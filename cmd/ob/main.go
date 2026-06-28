@@ -7,6 +7,7 @@ import (
 	"encoding/json"
 	"fmt"
 	"io"
+	"io/fs"
 	"log/slog"
 	"net/http"
 	"os"
@@ -139,7 +140,7 @@ func main() {
 	mux := http.NewServeMux()
 
 	// Static
-	mux.HandleFunc("GET /", serveIndex)
+	mux.Handle("GET /", staticHandler())
 
 	// API
 	mux.HandleFunc("POST /api/auth/login", handleAuthLogin)
@@ -173,14 +174,12 @@ func main() {
 
 // ── Handlers ──────────────────────────────────────────────────────────
 
-func serveIndex(w http.ResponseWriter, r *http.Request) {
-	data, err := webFS.ReadFile("web/index.html")
+func staticHandler() http.Handler {
+	sub, err := fs.Sub(webFS, "web")
 	if err != nil {
-		http.Error(w, "index not found", 500)
-		return
+		panic(err)
 	}
-	w.Header().Set("Content-Type", "text/html; charset=utf-8")
-	w.Write(data)
+	return http.FileServer(http.FS(sub))
 }
 
 // handleAgents returns active Gateway connections as chat targets, falling back
