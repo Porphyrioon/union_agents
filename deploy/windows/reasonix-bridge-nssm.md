@@ -113,8 +113,8 @@ nssm set ***REMOVED***-ils-daemon AppRestartDelay 5000
 # 先创建批处理文件 run-bridge-runtime.bat：
 @"
 @echo off
-REM Wrapper for NSSM — calls ils bridge runtime with proper args
-D:\ua-workspaces\union_agents\ils.exe bridge runtime --dir D:\ua-workspaces\r3-bridge --cmd "<reasonix CLI 命令>" --timeout 600s
+REM Wrapper for NSSM — calls ils bridge runtime with stdin-to-arg pipe
+D:\ua-workspaces\union_agents\ils.exe bridge runtime --dir D:\ua-workspaces\r3-bridge --cmd "$Input | ForEach-Object { node C:\Users\admin\AppData\Roaming\npm\node_modules\reasonix\bin\reasonix.js run $_ --max-steps 40 }" --timeout 600s
 "@ | Set-Content -Path D:\ua-workspaces\run-bridge-runtime.bat -NoNewline
 
 nssm install ***REMOVED***-reasonix-runtime D:\ua-workspaces\run-bridge-runtime.bat
@@ -135,10 +135,15 @@ Start-Sleep -Seconds 5
 nssm start ***REMOVED***-reasonix-runtime
 ```
 
-> Reasonix CLI 命令根据安装方式调整：
-> - npm 全局安装：`node C:\Users\admin\AppData\Roaming\npm\node_modules\reasonix\bin\reasonix.js run --stdin`
-> - Go 安装（`go install`）：`reasonix run --stdin`
-> - 自定义路径：`D:\path\to\reasonix run --stdin`
+> ⚠️ **关键：`reasonix run` 没有 `--stdin` 参数！** 必须用 PowerShell stdin 包装器将消息文本通过管道传给 reasonix：
+> - npm 全局安装：`$Input | ForEach-Object { node C:\Users\admin\AppData\Roaming\npm\node_modules\reasonix\bin\reasonix.js run $_ --max-steps 40 }`
+> - Go 安装（`go install`）：`$Input | ForEach-Object { reasonix run $_ --max-steps 40 }`
+> - 自定义路径：`$Input | ForEach-Object { D:\path\to\reasonix run $_ --max-steps 40 }`
+>
+> 同时必须在 runtime 服务的环境变量中加入 LLM API key（否则 Reasonix 会因缺少凭证失败）：
+> ```
+> nssm set ***REMOVED***-reasonix-runtime AppEnvironmentExtra "DEEPSEEK_API_KEY=sk-xxxxxx"
+> ```
 
 ## 验证（照着做，不要默认装上就能用）
 
@@ -160,9 +165,9 @@ nssm start ***REMOVED***-reasonix-runtime
    ```
    应看到 `🤖 bridge runtime: shell="..." cmd="..." reading inbox...`。
 
-4. 从另一台已知好用的 agent 发测试任务：
+4. 从另一台已知好用的 agent 发测试任务（必须带 `--from-agent-id`，否则桥接运行时因 Feishu 模型（无回复目标）丢弃消息）：
    ```
-   ils chat send --target-agent-id <R3 的 UUID> --text "在当前目录创建一个 ping.txt，内容写 pong"
+   ils chat send --target-agent-id <R3 的 UUID> --from-agent-id <发送方的 agent_id> --text "在当前目录创建一个 ping.txt，内容写 pong"
    ```
 
 5. 确认文件被创建：
@@ -184,3 +189,6 @@ nssm start ***REMOVED***-reasonix-runtime
 - `ils.exe` 必须从 `deploy/r3-r4-reasonix-bridge-20260628` 分支构建——v3.1.0 版本
   不含 `bridge runtime` 子命令。
 - NSSM 的 `AppParameters` 对包含引号的复杂命令行处理不可靠——使用批处理包装器。
+- **`reasonix run` 不支持 `--stdin`**——必须用 `$Input | ForEach-Object { reasonix run $_ }` 包装。
+- **运行时服务必须有 LLM API key 环境变量**——Reasonix 需要 API key 调用模型，NSSM SYSTEM 账户无用户环境变量，必须在 `AppEnvironmentExtra` 中显式设置。
+- **发往桥接的消息必须有 `from_agent_id`**——桥接运行时遵循 Feishu 模型，没有回复目标的消息会被静默丢弃。发消息时必须用 `--from-agent-id` 指定发送方 ID。

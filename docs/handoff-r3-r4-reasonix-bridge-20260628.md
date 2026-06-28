@@ -118,6 +118,41 @@ daemon 的注册逻辑：如果 `AGENT_ID` 环境变量已设置，daemon **跳�
 **正确做法**：不在 NSSM env 里设 `AGENT_ID`，让 daemon 自动注册获取 UUID。这个
 UUID 就是 R3 的正式 agent ID，通过 `ils agent status` 查到的。
 
+### 关键发现：`reasonix run` 不支持 `--stdin`
+
+npm 安装的 `reasonix v1.0.0` 的 `run` 子命令不支持 `--stdin` 参数。任务文本必须
+作为位置参数传入。桥接运行时通过 stdin 管道传消息给 shell，所以需要用 PowerShell
+包装器读取 stdin 再传给 reasonix：
+
+```
+$Input | ForEach-Object { node ...\reasonix.js run $_ --max-steps 40 }
+```
+
+### 关键发现：运行时需要 API key 环境变量
+
+NSSM 服务以 SYSTEM 账户运行，没有用户环境变量。Reasonix 需要 `DEEPSEEK_API_KEY`
+或对应 LLM 的 API key。必须在运行时服务的 NSSM 环境变量中显式设置：
+
+```
+nssm set ***REMOVED***-reasonix-runtime AppEnvironmentExtra "DEEPSEEK_API_KEY=sk-xxxxxx"
+```
+
+### 关键发现：发消息必须带 `from_agent_id`
+
+桥接运行时遵循 Feishu 模型——所有回复必须有明确目标。如果 Gateway 事件中
+`from_agent_id` 为空，运行时不会处理该消息。`ils chat send` 默认不设
+`from-agent-id`，必须显式传入。
+
+### 实装验证结果
+
+| 检查项 | 结果 |
+|---|---|
+| 消息送达（target_connected） | ✅ true |
+| inbox socket 广播 | ✅ msg_len=240 |
+| 运行时收到消息 | ✅ 708 bytes reply |
+| Reasonix 执行任务 | ✅ ping.txt created |
+| 回复回传 Gateway | ✅ outbox reply forwarded |
+
 ### 调用方式
 
 给 R3 发任务时，target_agent_id 用 Orchestrator 分配的 UUID：
