@@ -479,13 +479,12 @@ func (c *WSClient) disconnect() {
 // after the next successful dial.
 func (c *WSClient) cancelAllPending() {
 	c.discMu.Lock()
-	sig := c.discSignal
-	c.discMu.Unlock()
+	defer c.discMu.Unlock()
 	select {
-	case <-sig:
+	case <-c.discSignal:
 		// already closed
 	default:
-		close(sig)
+		close(c.discSignal)
 	}
 }
 
