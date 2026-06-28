@@ -114,7 +114,7 @@ nssm set ***REMOVED***-ils-daemon AppRestartDelay 5000
 @"
 @echo off
 REM Wrapper for NSSM — calls ils bridge runtime with stdin-to-arg pipe
-D:\ua-workspaces\union_agents\ils.exe bridge runtime --dir D:\ua-workspaces\r3-bridge --cmd "$Input | ForEach-Object { node C:\Users\admin\AppData\Roaming\npm\node_modules\reasonix\bin\reasonix.js run $_ --max-steps 40 }" --timeout 600s
+D:\ua-workspaces\union_agents\ils.exe bridge runtime --dir D:\ua-workspaces\r3-bridge --cmd "$Input | ForEach-Object { node C:\Users\admin\AppData\Roaming\npm\node_modules\reasonix\bin\reasonix.js run --max-steps 40 $_ }" --timeout 600s
 "@ | Set-Content -Path D:\ua-workspaces\run-bridge-runtime.bat -NoNewline
 
 nssm install ***REMOVED***-reasonix-runtime D:\ua-workspaces\run-bridge-runtime.bat
@@ -136,9 +136,9 @@ nssm start ***REMOVED***-reasonix-runtime
 ```
 
 > ⚠️ **关键：`reasonix run` 没有 `--stdin` 参数！** 必须用 PowerShell stdin 包装器将消息文本通过管道传给 reasonix：
-> - npm 全局安装：`$Input | ForEach-Object { node C:\Users\admin\AppData\Roaming\npm\node_modules\reasonix\bin\reasonix.js run $_ --max-steps 40 }`
-> - Go 安装（`go install`）：`$Input | ForEach-Object { reasonix run $_ --max-steps 40 }`
-> - 自定义路径：`$Input | ForEach-Object { D:\path\to\reasonix run $_ --max-steps 40 }`
+> - npm 全局安装：`$Input | ForEach-Object { node C:\Users\admin\AppData\Roaming\npm\node_modules\reasonix\bin\reasonix.js run --max-steps 40 $_ }`
+> - Go 安装（`go install`）：`$Input | ForEach-Object { reasonix run --max-steps 40 $_ }`
+> - 自定义路径：`$Input | ForEach-Object { D:\path\to\reasonix run --max-steps 40 $_ }`
 >
 > 同时必须在 runtime 服务的环境变量中加入 LLM API key（否则 Reasonix 会因缺少凭证失败）：
 > ```
