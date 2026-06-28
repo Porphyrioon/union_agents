@@ -32,7 +32,10 @@ type AuditEntry struct {
 func (e *AuditEntry) ComputeHash() string {
 	h := sha256.New()
 	_, _ = fmt.Fprintf(h, "%d", e.Index)
-	_, _ = fmt.Fprintf(h, "%s", e.Timestamp.Format(time.RFC3339Nano))
+	// Truncate to microsecond precision: PostgreSQL TIMESTAMPTZ stores only
+	// microsecond resolution, so a hash computed at nanosecond precision at
+	// write time would never match recomputation after a Postgres round-trip.
+	_, _ = fmt.Fprintf(h, "%s", e.Timestamp.UTC().Truncate(time.Microsecond).Format(time.RFC3339Nano))
 	_, _ = fmt.Fprintf(h, "%s", e.EventType)
 	_, _ = fmt.Fprintf(h, "%s", e.Actor)
 	_, _ = fmt.Fprintf(h, "%s", e.Target)
