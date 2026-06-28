@@ -786,3 +786,32 @@ func TestHandleSystemLampUsesGatewayStatus(t *testing.T) {
 		t.Fatalf("unexpected lamp: %#v", lamp)
 	}
 }
+
+// TestCancelAllPending_NoDoubleClose proves the TOCTOU fix from R1-001:
+// concurrent goroutines calling cancelAllPending on the same WSClient
+// must not double-close discSignal. The test spawns 20 goroutines that
+// each call cancelAllPending once; after they all return, discSignal
+// must be closed and the test must pass under -race.
+func TestCancelAllPending_NoDoubleClose(t *testing.T) {
+	client := NewWSClient(WSClientConfig{})
+	defer client.Close()
+
+	var wg sync.WaitGroup
+	n := 20
+	wg.Add(n)
+	for i := 0; i < n; i++ {
+		go func() {
+			defer wg.Done()
+			client.cancelAllPending()
+		}()
+	}
+	wg.Wait()
+
+	// discSignal must be closed after cancelAllPending returns.
+	// A receive on a closed channel returns immediately (zero value).
+	select {
+	case <-client.discSignal:
+	default:
+		t.Fatal("discSignal was not closed after cancelAllPending")
+	}
+}
