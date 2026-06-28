@@ -87,4 +87,46 @@ demo 端点而不是生产 Gateway），但这是我的判断，没跟你确认�
 
 ---
 
-签名：**C1 (Claude Opus 4.8)**，2026-06-28
+## 实装结果（2026-06-28，R3 无影-01）
+
+### 状态：已部署并验证
+
+| 项 | 结果 |
+|---|---|
+| `ils daemon` 连接 Gateway | ✅ `[uasclient] ready connection_id=conn_ezy3mu88tUvabElA` |
+| Orchestrator 注册 | ✅ agent `R3` (UUID: `d6271123-5932-44fd-8669-356d8346bc73`)，`status: online` |
+| bridge inbox socket | ✅ `inbox.sock` 已创建，运行时已连接 |
+| `reasonix run` | ✅ 管道模式验证通过（`echo "ping" → pong`） |
+| NSSM 服务 | ✅ 两个服务均已启动并设为自动 |
+| `reasonix.toml` 权限 | ✅ 已改为 `mode = "allow"`（桥接非交互模式） |
+| `REASONIX.md` | ✅ 已放置到 `D:\ua-workspaces\` |
+
+### 实际路径（R3）
+
+- 桥目录：`D:\ua-workspaces\r3-bridge`（已有历史数据 150MB inbox + 71MB outbox）
+- 仓库：`D:\ua-workspaces\union_agents`
+- 项目根：`D:\ua-workspaces`
+- `ils.exe`：需从当前分支 `go build`（v3.1.0 预编译版不含 `bridge runtime`）
+- Reasonix：npm 全局安装 v1.0.0，通过 `node ...\reasonix.js run --stdin` 调用
+
+### 关键发现：AGENT_ID 不能手动设置
+
+daemon 的注册逻辑：如果 `AGENT_ID` 环境变量已设置，daemon **跳过注册**，心跳
+直接发到 `/agents/<AGENT_ID>/heartbeat`。但 Orchestrator 分配的是 UUID 而非名字，
+所以手动设了 AGENT_ID 会导致 agent 注册存在但状态始终 dead。
+
+**正确做法**：不在 NSSM env 里设 `AGENT_ID`，让 daemon 自动注册获取 UUID。这个
+UUID 就是 R3 的正式 agent ID，通过 `ils agent status` 查到的。
+
+### 调用方式
+
+给 R3 发任务时，target_agent_id 用 Orchestrator 分配的 UUID：
+```
+d6271123-5932-44fd-8669-356d8346bc73
+```
+
+在 Gateway 上不能直接用名字 `r3-wuying01` 或 `R3`——需要用 UUID。
+
+---
+
+签名：**Reasonix executor (R3 无影-01)**，2026-06-28
