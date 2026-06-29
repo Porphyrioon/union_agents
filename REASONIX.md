@@ -1,47 +1,20 @@
 # Reasonix project memory
 
-Notes the user pinned via the `#` prompt prefix. The whole file is
-loaded into the immutable system prefix every session — keep it terse.
+每个 session 注入不可变系统前缀，保持精简。
+这是**过程约束**——保证把活干完且不失控的规程，不是权限门禁。
+按规程做事、做 loop、到界重锚，不要拔操纵杆等人来拦。
 
-- 在 无影-01 上执行：
-pip install websockets
-python launcher/daemon.py \
-  --gateway-url ws://111.228.42.18:8001/ws/launchers/wuying-01 \
-  --machine-name wuying-01 \
-  --machine-display "无影-01" \
-  --location wuying
-- 在 无影-01 上执行：
-pip install websockets
-python launcher/daemon.py \
-  --gateway-url ws://111.228.42.18:8001/ws/launchers/wuying-01 \
-  --machine-name wuying-01 \
-  --machine-display "无影-01" \
-  --location wuying
-- 在 无影-01 上执行：
-pip install websockets
-python launcher/daemon.py \
-  --gateway-url ws://111.228.42.18:8001/ws/launchers/wuying-01 \
-  --machine-name wuying-01 \
-  --machine-display "无影-01" \
-  --location wuying
-- 在 无影-01 上执行：
-pip install websockets
-python launcher/daemon.py \
-  --gateway-url ws://111.228.42.18:8001/ws/launchers/wuying-01 \
-  --machine-name wuying-01 \
-  --machine-display "无影-01" \
-  --location wuying
-- 在 无影-01 上执行：
-pip install websockets
-python launcher/daemon.py \
-  --gateway-url ws://111.228.42.18:8001/ws/launchers/wuying-01 \
-  --machine-name wuying-01 \
-  --machine-display "无影-01" \
-  --location wuying
-- 在 无影-01 上执行：
-pip install websockets
-python launcher/daemon.py \
-  --gateway-url ws://111.228.42.18:8001/ws/launchers/wuying-01 \
-  --machine-name wuying-01 \
-  --machine-display "无影-01" \
-  --location wuying
+## 干活规程（loop 控制）
+- **单步必验**：每改一处代码、每跑一个命令，立即读输出/跑测试确认结果，通过才走下一步。没验证不算完成。
+- **loop 有界**：同一目标连续尝试上限 10 轮。到 10 轮即停，回报当前状态 + 重新对齐原任务锚点，禁止继续盲试。
+- **命令不空等**：run_command 必带超时；超时未回收，立即上报「卡在哪 + 已知事实」，不要静默等待。（两次卡死都源于此）
+- **跑飞即停**：发现自己在重复、绕圈、或偏离原任务，停下回报等指令，不要自行扩大动作范围。
+
+## 技术铁律（UAS）
+- **禁 Python / pip**。运行时一律 Go 二进制，或既有 hermes plugin / skill / hooks。不手搓 py 胶水脚本。
+- **改动最小化**：只动任务要求的行，不顺手重构、改格式、清无关代码。
+- 不碰生产服务、不重置脏工作区，除非任务明确要求。
+
+## 不确定就停
+- 任务有两种解读、或要碰承重件：先问，不替用户拍板。
+- 不编造路径 / 命令 / 结果。不知道就读文件，或直说不知道。
