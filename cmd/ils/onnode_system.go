@@ -54,8 +54,12 @@ func (linuxProber) ProbeBinary(t BinaryTarget) BinaryState {
 	if _, err := os.Stat(t.Path); err != nil {
 		return BinaryState{Path: t.Path, Present: false}
 	}
-	// --version is the convergence check (decision B: executor verifies, never fetches).
-	ver, err := runOut(t.Path, "--version")
+	// `ils version` is the convergence check (decision B: executor verifies,
+	// never fetches). Note: it is the `version` *subcommand*, NOT a `--version`
+	// flag — `ils --version` falls into the default "unknown command" branch,
+	// exits 1, and yields an empty version, which would spuriously fail every
+	// binary as a version mismatch.
+	ver, err := runOut(t.Path, "version")
 	if err != nil {
 		// Binary exists but won't report a version — treat as present but unknown.
 		return BinaryState{Path: t.Path, Present: true, Version: ""}
@@ -63,9 +67,9 @@ func (linuxProber) ProbeBinary(t BinaryTarget) BinaryState {
 	return BinaryState{Path: t.Path, Present: true, Version: extractVersion(ver)}
 }
 
-// extractVersion pulls the first version-looking token out of a --version
-// line. ils prints "0.9.0" or "ils version 0.9.0"; we take the last
-// dotted-numeric token.
+// extractVersion pulls the first version-looking token out of a `ils version`
+// line. `ils version` prints just the version (e.g. "3.1.0"); we take the
+// first dotted-numeric token defensively in case the format ever gains a prefix.
 func extractVersion(s string) string {
 	for _, f := range strings.Fields(s) {
 		if hasDotAndDigits(f) {
@@ -104,17 +108,28 @@ func (linuxProber) ProbePostgres(t PostgresTarget) PostgresState {
 	}
 }
 
-func (linuxProber) ProbeSchema(t SchemaTarget) SchemaState {
+func (linuxProber) ProbeSchema(t SchemaTarget, pg PostgresTarget) SchemaState {
 	if t.MigrationFile == "" {
 		return SchemaState{}
 	}
+	if pg.ContainerName == "" {
+		// No container to query means we cannot tell whether the schema is
+		// applied — fail safe (report not-applied) rather than guessing.
+		return SchemaState{Version: "", Applied: false}
+	}
+	// Postgres runs *inside the container* (StartPostgres puts it there with
+	// -p port:5432 — there is no host socket). So probe via `docker exec`
+	// against the container, not a bare `psql` (which would hit the missing
+	// host socket /var/run/postgresql/.s.PGSQL.5432).
+	//
 	// The idempotent schema.sql records its own application in the
 	// schema_migrations table (filename, applied_at) via an
 	// INSERT ... ON CONFLICT DO NOTHING at the end of the file. A row for
 	// 'schema.sql' = already applied. Probe existence of that row; absence =
 	// not applied. Version tracking is per-filename (the migration file is
 	// the version unit), so Version is the declared target version when applied.
-	row, err := runOut("psql", "-U", envOr("POSTGRES_USER", "postgres"),
+	row, err := runOut("docker", "exec", pg.ContainerName,
+		"psql", "-U", envOr("POSTGRES_USER", "postgres"),
 		"-d", envOr("POSTGRES_DB", "***REMOVED***"),
 		"-tAc", "SELECT 1 FROM schema_migrations WHERE filename='schema.sql' LIMIT 1")
 	if err != nil {
@@ -227,38 +242,56 @@ func mirrorPrefix() string {
 	return envOr("UA_IMAGE_MIRROR", "")
 }
 
-func (a linuxActor) MigrateSchema(t SchemaTarget) error {
+func (a linuxActor) MigrateSchema(t SchemaTarget, pg PostgresTarget) error {
 	if t.MigrationFile == "" {
 		return fmt.Errorf("schema target has no migration_file")
 	}
+	if pg.ContainerName == "" {
+		return fmt.Errorf("schema migrate needs a postgres container_name to docker exec into")
+	}
 	path := t.MigrationFile
-	if _, err := os.Stat(path); err != nil {
+	data, err := os.ReadFile(path)
+	if err != nil {
 		// Allow a repo-relative path resolved from the cwd; if not found, fail
 		// with a concrete reason rather than letting psql report a mystery.
 		return fmt.Errorf("migration file %s not found: %w", path, err)
 	}
-	// Bounded retry around psql: a transient DB-connect blip (the container
-	// was just started by StartPostgres and may still be settling) should
-	// self-heal, not fail the whole converge. The schema file itself is
-	// idempotent so a successful retry does no damage.
+	// Postgres runs *inside the container* — there is no host socket and the
+	// host filesystem path is not visible inside the container. So pipe the
+	// schema file into `docker exec -i <container> psql` (stdin), which runs
+	// psql inside the container against the container's own postgres. This is
+	// the same model C1 used to manually validate schema idempotency (§4.2).
+	//
+	// Bounded retry: a transient DB-connect blip (the container was just
+	// started by StartPostgres and may still be settling) should self-heal,
+	// not fail the whole converge. The schema file itself is idempotent so a
+	// successful retry does no damage.
 	apply := func() error {
-		if err := runQuiet("psql", "-U", envOr("POSTGRES_USER", "postgres"),
-			"-d", envOr("POSTGRES_DB", "***REMOVED***"),
-			"-v", "ON_ERROR_STOP=1",
-			"-f", path); err != nil {
-			return fmt.Errorf("apply schema %s: %w", path, err)
+		if err := dockerExecPsql(pg.ContainerName, data); err != nil {
+			return fmt.Errorf("apply schema %s via docker exec %s: %w", path, pg.ContainerName, err)
 		}
 		return nil
 	}
-	if err := BoundedRetry(apply, DefaultRetryPolicy()); err != nil {
+	return BoundedRetry(apply, DefaultRetryPolicy())
+}
+
+// dockerExecPsql runs psql inside the postgres container, feeding the given
+// SQL bytes on stdin (-f - reads stdin). Used for schema migration because
+// the host has no direct socket into the containerized postgres.
+func dockerExecPsql(container string, sql []byte) error {
+	cmd := exec.Command("docker", "exec", "-i", container,
+		"psql", "-U", envOr("POSTGRES_USER", "postgres"),
+		"-d", envOr("POSTGRES_DB", "***REMOVED***"),
+		"-v", "ON_ERROR_STOP=1",
+		"-f", "-")
+	cmd.Stdin = strings.NewReader(string(sql))
+	out, err := cmd.CombinedOutput()
+	if err != nil {
+		if ee, ok := err.(*exec.ExitError); ok {
+			return fmt.Errorf("exit %d: %s", ee.ExitCode(), strings.TrimSpace(string(ee.Stderr)+string(out)))
+		}
 		return err
 	}
-	// No separate version-record step: the idempotent schema.sql already ends
-	// with `INSERT INTO schema_migrations (filename) VALUES ('schema.sql')
-	// ON CONFLICT DO NOTHING`, so the file itself records its application. The
-	// next ProbeSchema reads that row. Re-running this method is a no-op
-	// because every DDL statement in the file is guarded (IF NOT EXISTS /
-	// CREATE OR REPLACE / DO $ EXCEPTION).
 	return nil
 }
 

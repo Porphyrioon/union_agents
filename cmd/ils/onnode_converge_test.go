@@ -136,13 +136,17 @@ type fakeProbe struct {
 	binaryState   BinaryState
 	postgresState PostgresState
 	schemaState   SchemaState
+	schemaProbePG PostgresTarget // records the postgres connection target passed to ProbeSchema
 	systemdState  map[string]SystemdState
 	envState      EnvFileState
 }
 
-func (f *fakeProbe) ProbeBinary(BinaryTarget) BinaryState   { return f.binaryState }
+func (f *fakeProbe) ProbeBinary(BinaryTarget) BinaryState       { return f.binaryState }
 func (f *fakeProbe) ProbePostgres(PostgresTarget) PostgresState { return f.postgresState }
-func (f *fakeProbe) ProbeSchema(SchemaTarget) SchemaState     { return f.schemaState }
+func (f *fakeProbe) ProbeSchema(t SchemaTarget, pg PostgresTarget) SchemaState {
+	f.schemaProbePG = pg
+	return f.schemaState
+}
 func (f *fakeProbe) ProbeSystemd(t SystemdTarget) SystemdState {
 	if f.systemdState == nil {
 		return SystemdState{Unit: t.Unit}
@@ -152,10 +156,11 @@ func (f *fakeProbe) ProbeSystemd(t SystemdTarget) SystemdState {
 func (f *fakeProbe) ProbeEnvFile(EnvFileTarget) EnvFileState { return f.envState }
 
 type fakeActor struct {
-	calls       []string // ordered, human-readable record of every mutating call
-	binaryCalls []string
-	failOn      string
-	failErr     string
+	calls          []string // ordered, human-readable record of every mutating call
+	binaryCalls    []string
+	schemaMigratePG PostgresTarget // records the postgres target passed to MigrateSchema
+	failOn         string
+	failErr        string
 }
 
 func (a *fakeActor) record(call string) error {
@@ -169,7 +174,10 @@ func (a *fakeActor) record(call string) error {
 func (a *fakeActor) StartPostgres(t PostgresTarget) error {
 	return a.record("start_postgres")
 }
-func (a *fakeActor) MigrateSchema(SchemaTarget) error { return a.record("migrate_schema") }
+func (a *fakeActor) MigrateSchema(t SchemaTarget, pg PostgresTarget) error {
+	a.schemaMigratePG = pg
+	return a.record("migrate_schema")
+}
 func (a *fakeActor) InstallSystemdUnit(t SystemdTarget) error {
 	return a.record("install_systemd:" + t.Unit)
 }

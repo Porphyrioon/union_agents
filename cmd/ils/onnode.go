@@ -87,10 +87,14 @@ type EnvFileState struct {
 
 // Prober reads the current state of each dimension. Read-only: it never
 // mutates the node. Implementations must be safe to call repeatedly.
+//
+// ProbeSchema receives the PostgresTarget because the schema lives inside the
+// postgres container that StartPostgres runs — probing it requires connecting
+// via `docker exec <container>`, not a host socket.
 type Prober interface {
 	ProbeBinary(target BinaryTarget) BinaryState
 	ProbePostgres(target PostgresTarget) PostgresState
-	ProbeSchema(target SchemaTarget) SchemaState
+	ProbeSchema(target SchemaTarget, pg PostgresTarget) SchemaState
 	ProbeSystemd(target SystemdTarget) SystemdState
 	ProbeEnvFile(target EnvFileTarget) EnvFileState
 }
@@ -101,7 +105,7 @@ type Prober interface {
 // already-converged dimension reports no gap.
 type Actor interface {
 	StartPostgres(target PostgresTarget) error
-	MigrateSchema(target SchemaTarget) error
+	MigrateSchema(target SchemaTarget, pg PostgresTarget) error
 	InstallSystemdUnit(target SystemdTarget) error
 	EnableSystemdUnit(unit string) error
 	WriteEnvFile(target EnvFileTarget, missing []string) error
@@ -162,11 +166,11 @@ func Converge(target TargetState, p Prober, a Actor) ConvergeResult {
 	}
 
 	// Schema migration.
-	sc := p.ProbeSchema(target.Schema)
+	sc := p.ProbeSchema(target.Schema, target.Postgres)
 	if sc.Applied && sc.Version == target.Schema.Version {
 		res.appendItem("schema", ItemAlreadyAtTarget, "")
 	} else {
-		if err := a.MigrateSchema(target.Schema); err != nil {
+		if err := a.MigrateSchema(target.Schema, target.Postgres); err != nil {
 			res.appendItem("schema", ItemFailed, err.Error())
 		} else {
 			res.appendItem("schema", ItemJustConverged, "")
