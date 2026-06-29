@@ -121,13 +121,15 @@ env_file:
 {
   "status": "fail",
   "items": [
-    {"name": "preflight:port_5432", "status": "failed",
-     "error": "port 5432 is already in use by PID 1234 — stop that process or change the target port before applying"},
+    {"name": "preflight:docker", "status": "failed",
+     "error": "container runtime is not running — start docker (or your containerd/podman) service first"},
     {"name": "postgres", "status": "failed",
-     "error": "start postgres container ua-pg (image ...): exit ...: port 5432 occupied ..."}
+     "error": "start postgres container ua-pg (image ...): exit 125: Bind for ***REMOVED***:5432 failed: port is already allocated"}
   ]
 }
 ```
+
+注意：**preflight 不再检查端口**（Bug 3 修复）。端口冲突不在 preflight 报，而是在 `StartPostgres` 的 `docker run` 失败时报（如上例 postgres 项），带可操作原因。preflight 只管 arch/sudo/disk/egress/docker 这五个"能不能开始干活"的检查。
 
 每项 status 三态：`already_at_target`（探测已是目标态，零动作）/ `just_converged`（刚补了缺）/ `failed`（失败 + 可操作原因）。
 
@@ -175,13 +177,13 @@ docker stop pg-idem-test
 
 **预期**：round1 exit 0、round2 exit 0（关键）、schema_migrations count=1、约束数两轮相同。若 round2 报错，说明 schema 没真正幂等——把报错贴回来。
 
-### 4.3 验收 B：onnode apply 两轮（幂等硬指标）
+### 4.3 验收 B：onnode apply 三轮（幂等硬指标）
 
 ```bash
 cat > /tmp/onnode-state.yaml <<'EOF'
 binary:
   path: /usr/local/bin/ils
-  version: "0.9.0"
+  version: "3.1.0"            # 必须填节点上 `ils version` 的真实输出，否则正确报 mismatch
 postgres:
   container_name: ua-pg
   image: pgvector/pgvector:pg16
@@ -199,25 +201,37 @@ EOF
 # 第一轮：空节点 → 全部 just_converged（或 preflight fail 如果节点没 docker）
 ils onnode apply --file /tmp/onnode-state.yaml
 
-# 第二轮：已收敛 → 全部 already_at_target，零 mutate
+# 第二轮：已收敛 → 全部 already_at_target，零 mutate，进得去 Converge()（Bug 3 修复后才行）
+ils onnode apply --file /tmp/onnode-state.yaml
+
+# 第三轮：再跑一遍仍然全 already_at_target（防退化）
 ils onnode apply --file /tmp/onnode-state.yaml
 ```
 
-**预期**：第二轮所有 item 都是 `already_at_target`，docker inspect 不会看到二次创建。这是 handoff step 3 的验收标准。
+**预期（三轮都要对）**：
+- round1：postgres/schema/systemd 是 `just_converged`，binary 若已在目标版本则 `already_at_target`。status=ok。
+- round2：**进得去 Converge()**（关键——Bug 3 修复前 round2 在 preflight 就因 5432 被自己 round1 拉起的容器占住而 fail）。所有 item `already_at_target`，`docker inspect ua-pg` 不会看到二次创建/重启。status=ok。
+- round3：同 round2，全 `already_at_target`。
 
-### 4.4 验收 C：preflight 阻塞分类（handoff step 4）
+这是 handoff step 3 的验收标准。**特别确认 round2 进得去 Converge**——preflight 不再因端口被自己容器占用而 fail。若 round2 仍 fail 在 `preflight:port_*`，说明 Bug 3 没修干净。
+
+### 4.4 验收 C：preflight 阻塞 + 端口冲突分类（handoff step 4）
 
 ```bash
-# 故意占住 5432，看 preflight 是否 fail-fast + 给 PID
+# 故意占住 5432（不是目标容器，而是外部进程），看冲突在哪一层报
 docker run -d --rm --name port-hog -p 5432:5432 -e POSTGRES_PASSWORD=x postgres:16
-ils onnode apply --file /tmp/onnode-state.yaml   # 应在有限时间内报 port_5432 失败 + PID
+ils onnode apply --file /tmp/onnode-state.yaml   # preflight 不再报 port_*；StartPostgres 的 docker run 在 postgres 项报 "port is already allocated"
 docker stop port-hog
 
 # 故意断镜像源（设一个不可达 mirror），看 bounded retry + fallback 是否在有限时间内停
 UA_IMAGE_MIRROR=registry.invalid.invalid/ ils onnode apply --file /tmp/onnode-state.yaml
 ```
 
-**预期**：都不卡死，有限时间内（<1分钟）给出带原因的 fail 状态卡片。handoff step 4 的"永不无限 spin"。
+**预期**：
+- 端口被外部进程占：preflight **放过**（Bug 3 修复——preflight 不检查端口），进入 `Converge()` 后 `StartPostgres` 的 `docker run` 失败 → `postgres` 项 `failed` + error 带 "port is already allocated" 之类可操作原因。不会卡死，有限时间内停。
+- 断镜像源：`StartPostgres` 的主镜像失败 → bounded retry → fallback（mirror）也失败 → `postgres` 项 `failed` + error 同时说主和 fallback 都失败。有限时间内停。
+
+handoff step 4 的"永不无限 spin"。注意：preflight 现在只管 arch/sudo/disk/egress/docker 五项；端口冲突归 `StartPostgres` 报，这是 Bug 3 修复的取舍（见 runbook §3 说明）。
 
 ### 4.5 验收 D：step 5 控制协议端到端（bridge 模式）
 

@@ -33,29 +33,24 @@ type PreflightDeps struct {
 	PortHolders  map[int]int    // port → holding PID (0 = free)
 }
 
-// preflight runs the checks. It carries the deps and the target ports to
-// verify are free (extracted from the TargetState by the caller).
+// preflight carries the probed node facts and runs the checks. It deliberately
+// does NOT know the target state — preflight answers only "can we start
+// working here?" (arch/sudo/disk/egress/docker), not "are the target ports
+// free". Port conflicts are owned by the mutate step (see Bug 3 fix note in
+// Check).
 type preflight struct {
-	deps        PreflightDeps
-	targetPorts []int
+	deps PreflightDeps
 }
 
 // Preflight returns a preflight bound to the real node: it probes the live
-// system for each dimension. targetPorts are the ports the converge step will
-// bind (postgres, gateway, …).
+// system for each dimension.
 func Preflight() preflight {
-	return preflight{deps: probeLiveDeps(), targetPorts: defaultTargetPorts()}
+	return preflight{deps: probeLiveDeps()}
 }
-
-func defaultTargetPorts() []int { return []int{5432, 8001} }
 
 // PreflightWith returns a preflight bound to injected deps (for tests).
 func PreflightWith(deps PreflightDeps) preflight {
-	return preflight{
-		deps: deps,
-		// Mirror the production default target ports so the port check runs.
-		targetPorts: defaultTargetPorts(),
-	}
+	return preflight{deps: deps}
 }
 
 // Check runs every preflight dimension and returns all failures (not just
@@ -103,16 +98,15 @@ func (p preflight) Check() []PreflightFailure {
 		})
 	}
 
-	// target ports free, with the holding PID named.
-	for _, port := range p.targetPorts {
-		pid, held := p.deps.PortHolders[port]
-		if held && pid > 0 {
-			errs = append(errs, PreflightFailure{
-				Check:   fmt.Sprintf("port_%d", port),
-				Message: fmt.Sprintf("port %d is already in use by PID %d — stop that process or change the target port before applying", port, pid),
-			})
-		}
-	}
+	// NOTE: target-port conflict checks used to live here (Bug 3, C1 review-2).
+	// They were removed because preflight is target-state-blind: it cannot tell
+	// "port 5432 held by my own target postgres container" (a converged state —
+	// not a failure) from "held by a foreign process" (a real conflict). That
+	// blindness made round2 of an idempotent apply always fail at preflight,
+	// breaking the idempotency guarantee for any postgres target. Port
+	// conflicts now surface via StartPostgres's docker run failure path, which
+	// already returns a clear, actionable error (and has BoundedRetry +
+	// fallback). Preflight keeps only the "can we start working" checks.
 
 	return errs
 }
@@ -120,22 +114,17 @@ func (p preflight) Check() []PreflightFailure {
 // --- live probing (production) ---
 
 func probeLiveDeps() PreflightDeps {
-	d := PreflightDeps{
-		Arch:        liveArch(),
-		SudoOK:      sudoOK(),
-		DiskFreeMB:  diskFreeMB(),
-		DockerUp:    dockerUp(),
-		PortHolders: map[int]int{},
+	// PortHolders is left populated/empty — preflight no longer checks ports
+	// (Bug 3 fix). The field stays on PreflightDeps so tests that set it
+	// still compile, but Check() never reads it.
+	return PreflightDeps{
+		Arch:         liveArch(),
+		SudoOK:       sudoOK(),
+		DiskFreeMB:   diskFreeMB(),
+		DockerUp:     dockerUp(),
+		CanPullImage: canPullImage(),
+		PortHolders:  map[int]int{},
 	}
-	for _, port := range defaultTargetPorts() {
-		if pid := portHolder(port); pid > 0 {
-			d.PortHolders[port] = pid
-		} else {
-			d.PortHolders[port] = 0
-		}
-	}
-	d.CanPullImage = canPullImage()
-	return d
 }
 
 func liveArch() string {
@@ -173,36 +162,6 @@ func dockerUp() bool {
 		return true
 	}
 	return runQuiet("systemctl", "is-active", "--quiet", "docker") == nil
-}
-
-// portHolder returns the PID listening on port, or 0 if free.
-func portHolder(port int) int {
-	// `ss -ltnpH` line for the port looks like:
-	//   LISTEN ... 0.0.0.0:5432 ... users:(("docker-proxy",pid=1234,fd=4))
-	out, err := runOut("ss", "-ltnp")
-	if err != nil {
-		return 0
-	}
-	for _, line := range strings.Split(out, "\n") {
-		if !strings.Contains(line, fmt.Sprintf(":%d ", port)) {
-			continue
-		}
-		if i := strings.Index(line, "pid="); i >= 0 {
-			rest := line[i+len("pid="):]
-			num := ""
-			for _, r := range rest {
-				if r >= '0' && r <= '9' {
-					num += string(r)
-				} else {
-					break
-				}
-			}
-			if pid, err := strconv.Atoi(num); err == nil && pid > 0 {
-				return pid
-			}
-		}
-	}
-	return 0
 }
 
 // canPullImage does a bounded egress probe to a registry. It uses docker's
