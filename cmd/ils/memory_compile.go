@@ -5,6 +5,7 @@ import (
 	"flag"
 	"fmt"
 	"net/http"
+	neturl "net/url"
 	"os"
 	"path/filepath"
 	"sort"
@@ -45,9 +46,11 @@ func cmdMemoryCompile(args []string) {
 		}
 	}
 
-	// Fetch nodes.
+	// Fetch nodes. RFC3339 timestamps contain '+' in timezone offset which
+	// Go's URL query parser decodes as space; use url.Values to encode properly.
 	from := time.Now().Add(-time.Duration(days) * 24 * time.Hour).Format(time.RFC3339)
-	resp, err := http.Get(url + "/memory/nodes?from=" + from)
+	params := neturl.Values{"from": {from}}
+	resp, err := http.Get(url + "/memory/nodes?" + params.Encode())
 	if err != nil {
 		fmt.Fprintln(os.Stderr, "memory compile: fetch error:", err)
 		os.Exit(1)

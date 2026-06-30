@@ -114,9 +114,18 @@ func main() {
 	mux.HandleFunc("GET /events/stream", sseBus.ServeHTTP)
 
 
-	// Middleware chain: recover → log → timeout
-	handler := recoverMiddleware(loggingMiddleware(mux))
-	handler = http.TimeoutHandler(handler, 60*time.Second, "")
+	// Middleware chain: recover → log → timeout.
+	// SSE (/events/stream) must bypass TimeoutHandler — its wrapped
+	// ResponseWriter does not implement http.Flusher, breaking streaming.
+	base := recoverMiddleware(loggingMiddleware(mux))
+	withTimeout := http.TimeoutHandler(base, 60*time.Second, "")
+	handler := http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+		if r.URL.Path == "/events/stream" {
+			base.ServeHTTP(w, r)
+		} else {
+			withTimeout.ServeHTTP(w, r)
+		}
+	})
 
 	// ── Start HTTP server ────────────────────────────────────────
 	port := os.Getenv("ORCHESTRATOR_PORT")
