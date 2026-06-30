@@ -39,6 +39,7 @@ const (
 var (
 	authEnabled        bool
 	obPublicMode       bool
+	obSecureCookie     bool // true only when OB_SECURE_COOKIE=1 (behind TLS proxy)
 	obOperatorPassword string
 	obAllowedOrigin    string
 	obSessionTTL       time.Duration
@@ -68,6 +69,7 @@ type loginAttempt struct {
 // Returns an error (not os.Exit) so it is unit-testable; main() exits on it.
 func initAuthConfig() error {
 	obPublicMode = os.Getenv("OB_BIND_PUBLIC") == "1"
+	obSecureCookie = os.Getenv("OB_SECURE_COOKIE") == "1"
 	obOperatorPassword = os.Getenv("OB_OPERATOR_PASSWORD")
 	obAllowedOrigin = os.Getenv("OB_ALLOWED_ORIGIN")
 
@@ -154,7 +156,7 @@ func handleAuthLogin(w http.ResponseWriter, r *http.Request) {
 		Value:    id,
 		Path:     "/",
 		HttpOnly: true,
-		Secure:   true,
+		Secure:   obSecureCookie,
 		SameSite: http.SameSiteStrictMode,
 		MaxAge:   int(obSessionTTL.Seconds()),
 	})
@@ -170,7 +172,7 @@ func handleAuthLogout(w http.ResponseWriter, r *http.Request) {
 		Value:    "",
 		Path:     "/",
 		HttpOnly: true,
-		Secure:   true,
+		Secure:   obSecureCookie,
 		SameSite: http.SameSiteStrictMode,
 		MaxAge:   -1,
 	})
