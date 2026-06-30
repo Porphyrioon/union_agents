@@ -14,6 +14,7 @@ import (
 
 	"github.com/jackc/pgx/v5/pgxpool"
 	"github.com/konspace/***REMOVED***-go/internal/ironlaw"
+	"github.com/konspace/***REMOVED***-go/packages/asset-substrate/lifememory"
 )
 
 // ── shared db ref ──────────────────────────────────────────────────────────
@@ -82,6 +83,14 @@ type CompleteTaskRequest struct {
 	// handoff (Phase 2.5) can pick up where it left off. Written to
 	// tasks.partial_result only when Status indicates failure/timeout.
 	PartialResult json.RawMessage `json:"partial_result,omitempty"`
+	// MemoryNodes are optional life-memory entries the agent wants to
+	// persist on completion. Written after the task tx commits so a
+	// memory failure never rolls back the task status.
+	MemoryNodes []struct {
+		Title   string   `json:"title"`
+		Content string   `json:"content"`
+		Tags    []string `json:"tags,omitempty"`
+	} `json:"memory_nodes,omitempty"`
 }
 
 // GetTask handles GET /tasks/{taskID} — returns task status + latest attempt summary.
@@ -468,6 +477,25 @@ func CompleteTask(w http.ResponseWriter, r *http.Request) {
 		fireTaskDone(taskID, "", *req.Summary)
 	}
 
+	// Write-back: persist any memory nodes the agent explicitly submitted.
+	if len(req.MemoryNodes) > 0 && globalMemoryStore != nil {
+		go func() {
+			for _, mn := range req.MemoryNodes {
+				if mn.Title == "" {
+					continue
+				}
+				node := &lifememory.MemoryNode{
+					Title:   mn.Title,
+					Content: mn.Content,
+					Tags:    mn.Tags,
+				}
+				if err := globalMemoryStore.Insert(node); err != nil {
+					slog.Warn("memory write-back failed", "title", mn.Title, "err", err)
+				}
+			}
+		}()
+	}
+
 	// Broadcast task completion to Gateway for client notification
 	go broadcastToGateway("task:complete", taskID, map[string]interface{}{
 		"status":  req.Status,
@@ -781,6 +809,12 @@ func PollTask(w http.ResponseWriter, r *http.Request) {
 		if json.Unmarshal(task.PartialResult, &pr) == nil {
 			resp["partial_result"] = pr
 		}
+	}
+
+	// Attach recent memory context so agents receive shared state with
+	// every task, requiring no local file configuration.
+	if mc := buildMemoryContext(); mc != "" {
+		resp["memory_context"] = mc
 	}
 
 	writeJSON(w, map[string]interface{}{"task": resp})
