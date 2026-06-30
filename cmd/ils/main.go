@@ -78,6 +78,8 @@ func main() {
 		}
 	case "version":
 		cmdVersion()
+	case "memory":
+		cmdMemory(os.Args[2:])
 	case "help":
 		printUsage()
 	default:

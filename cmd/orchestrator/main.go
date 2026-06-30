@@ -108,6 +108,11 @@ func main() {
 	mux.HandleFunc("GET /memory/nodes/{nodeID}", orchestrator.MemoryGetNode)
 	mux.HandleFunc("DELETE /memory/nodes/{nodeID}", orchestrator.MemoryDeleteNode)
 
+	// ── SSE event stream ────────────────────────────────────────
+	sseBus := orchestrator.NewSSEBus()
+	orchestrator.SetSSEBus(sseBus)
+	mux.HandleFunc("GET /events/stream", sseBus.ServeHTTP)
+
 
 	// Middleware chain: recover → log → timeout
 	handler := recoverMiddleware(loggingMiddleware(mux))

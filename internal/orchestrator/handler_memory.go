@@ -67,6 +67,12 @@ func MemoryCreateNode(w http.ResponseWriter, r *http.Request) {
 		"tags":    node.Tags,
 	})
 
+	if globalSSEBus != nil {
+		globalSSEBus.Publish("memory.created", map[string]interface{}{
+			"node_id": node.ID, "title": node.Title, "tags": node.Tags,
+		})
+	}
+
 	w.Header().Set("Content-Type", "application/json")
 	w.WriteHeader(http.StatusCreated)
 	writeJSON(w, node)
