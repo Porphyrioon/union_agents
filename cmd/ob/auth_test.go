@@ -17,6 +17,7 @@ func resetAuthTestState(t *testing.T) {
 	oldPass := obOperatorPassword
 	oldOrigin := obAllowedOrigin
 	oldTTL := obSessionTTL
+	oldSecure := obSecureCookie
 
 	sessionMu.Lock()
 	sessions = make(map[string]time.Time)
@@ -33,6 +34,7 @@ func resetAuthTestState(t *testing.T) {
 		obOperatorPassword = oldPass
 		obAllowedOrigin = oldOrigin
 		obSessionTTL = oldTTL
+		obSecureCookie = oldSecure
 		sessionMu.Lock()
 		sessions = make(map[string]time.Time)
 		sessionMu.Unlock()
@@ -88,6 +90,7 @@ func TestAuthLoginSetsSecureCookie(t *testing.T) {
 	resetAuthTestState(t)
 	authEnabled = true
 	obOperatorPassword = "s3cret"
+	obSecureCookie = true
 
 	rec := httptest.NewRecorder()
 	req := httptest.NewRequest(http.MethodPost, "/api/auth/login", strings.NewReader(`{"password":"s3cret"}`))
