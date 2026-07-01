@@ -4,7 +4,9 @@ import (
 	"crypto/hmac"
 	"crypto/sha256"
 	"encoding/hex"
+	"net"
 	"net/http"
+	"net/url"
 	"os"
 	"strconv"
 	"strings"
@@ -41,6 +43,17 @@ func MemorySync(w http.ResponseWriter, r *http.Request) {
 	}
 	if !verifyMemorySyncAuth(secret, r.Header.Get("X-Memory-Sync-Auth")) {
 		http.Error(w, `{"error":"unauthorized"}`, http.StatusUnauthorized)
+		return
+	}
+
+	// Peer IP whitelist (Z1-002): defense-in-depth on top of the shared
+	// secret. Only requests from IPs listed in PEER_ORCHESTRATORS are
+	// accepted. When PEER_ORCHESTRATORS is unset (single-base deployments)
+	// the check is skipped — the secret remains the sole trust boundary,
+	// preserving backward compatibility.
+	allowedPeers := parsePeerOrchestrators(os.Getenv("PEER_ORCHESTRATORS"))
+	if len(allowedPeers) > 0 && !isAllowedPeer(r, allowedPeers) {
+		http.Error(w, `{"error":"forbidden"}`, http.StatusForbidden)
 		return
 	}
 
@@ -101,4 +114,52 @@ func hmacSHA256Hex(secret, data string) string {
 	h := hmac.New(sha256.New, []byte(secret))
 	h.Write([]byte(data))
 	return hex.EncodeToString(h.Sum(nil))
+}
+
+// isAllowedPeer checks whether the request's real TCP source IP matches
+// any host in allowedURLs. Uses r.RemoteAddr (the actual TCP peer address)
+// and deliberately ignores X-Forwarded-For / X-Real-IP — those headers are
+// client-controlled and cannot be trusted for a security decision.
+//
+// For each allowed URL the host is extracted via url.Parse. If the host is
+// an IP literal it is compared directly; if it's a hostname it is resolved
+// via net.LookupHost and any matching A/AAAA record passes. DNS failures
+// for one peer don't block others.
+func isAllowedPeer(r *http.Request, allowedURLs []string) bool {
+	reqIP, _, err := net.SplitHostPort(r.RemoteAddr)
+	if err != nil {
+		// No port in RemoteAddr — treat the whole string as the IP.
+		reqIP = r.RemoteAddr
+	}
+
+	for _, raw := range allowedURLs {
+		u, err := url.Parse(raw)
+		if err != nil {
+			continue
+		}
+		host := u.Hostname()
+		if host == "" {
+			continue
+		}
+
+		// Fast path: host is already an IP literal.
+		if net.ParseIP(host) != nil {
+			if host == reqIP {
+				return true
+			}
+			continue
+		}
+
+		// Hostname: resolve and check if reqIP is among the results.
+		addrs, err := net.LookupHost(host)
+		if err != nil {
+			continue
+		}
+		for _, addr := range addrs {
+			if addr == reqIP {
+				return true
+			}
+		}
+	}
+	return false
 }

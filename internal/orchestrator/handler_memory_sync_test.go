@@ -93,3 +93,81 @@ func TestVerifyMemorySyncAuth(t *testing.T) {
 		t.Error("empty token must not verify")
 	}
 }
+
+// ── Peer IP whitelist tests (Z1-002) ──────────────────────────────────
+
+// withPeerOrchestrators sets PEER_ORCHESTRATORS for the test and restores
+// the previous value on cleanup.
+func withPeerOrchestrators(t *testing.T, val string) {
+	t.Helper()
+	prev, had := os.LookupEnv("PEER_ORCHESTRATORS")
+	os.Setenv("PEER_ORCHESTRATORS", val)
+	t.Cleanup(func() {
+		if had {
+			os.Setenv("PEER_ORCHESTRATORS", prev)
+		} else {
+			os.Unsetenv("PEER_ORCHESTRATORS")
+		}
+	})
+}
+
+// TestMemorySync_Whitelist_RejectsUnknownIP: a valid HMAC from an IP not
+// in PEER_ORCHESTRATORS is rejected with 403.
+func TestMemorySync_Whitelist_RejectsUnknownIP(t *testing.T) {
+	secret := "test-secret"
+	withMemorySyncSecret(t, secret)
+	withPeerOrchestrators(t, "http://10.0.0.1:8000")
+	setupMemoryStore(t)
+
+	req := httptest.NewRequest("GET", "/memory/sync", nil)
+	req.Header.Set("X-Memory-Sync-Auth", signMemorySyncAuth(secret))
+	// httptest.NewRequest sets RemoteAddr to "192.0.2.1:1234" by default,
+	// which is NOT 10.0.0.1 → must be rejected.
+	w := httptest.NewRecorder()
+	MemorySync(w, req)
+
+	if w.Code != 403 {
+		t.Errorf("expected 403 for non-whitelisted IP, got %d", w.Code)
+	}
+}
+
+// TestMemorySync_Whitelist_AllowsKnownIP: a valid HMAC from a whitelisted
+// IP passes the whitelist and returns 200.
+func TestMemorySync_Whitelist_AllowsKnownIP(t *testing.T) {
+	secret := "test-secret"
+	withMemorySyncSecret(t, secret)
+	withPeerOrchestrators(t, "http://192.0.2.1:8000")
+	store := setupMemoryStore(t)
+
+	n1 := &lifememory.MemoryNode{ID: "wl-1", Title: "t1", BaseID: "h5", UpdatedAt: time.Now().Add(-time.Minute)}
+	store.Insert(n1)
+
+	req := httptest.NewRequest("GET", "/memory/sync", nil)
+	req.Header.Set("X-Memory-Sync-Auth", signMemorySyncAuth(secret))
+	// Default RemoteAddr is 192.0.2.1:1234 → matches the whitelist entry.
+	w := httptest.NewRecorder()
+	MemorySync(w, req)
+
+	if w.Code != 200 {
+		t.Fatalf("expected 200 for whitelisted IP, got %d: %s", w.Code, w.Body.String())
+	}
+}
+
+// TestMemorySync_Whitelist_UnsetPeers_NoCheck: when PEER_ORCHESTRATORS is
+// not set, the whitelist is skipped — the request still succeeds with
+// valid HMAC (backward compat for single-base deployments).
+func TestMemorySync_Whitelist_UnsetPeers_NoCheck(t *testing.T) {
+	secret := "test-secret"
+	withMemorySyncSecret(t, secret)
+	os.Unsetenv("PEER_ORCHESTRATORS")
+	setupMemoryStore(t)
+
+	req := httptest.NewRequest("GET", "/memory/sync", nil)
+	req.Header.Set("X-Memory-Sync-Auth", signMemorySyncAuth(secret))
+	w := httptest.NewRecorder()
+	MemorySync(w, req)
+
+	if w.Code != 200 {
+		t.Errorf("expected 200 with no whitelist configured, got %d", w.Code)
+	}
+}
