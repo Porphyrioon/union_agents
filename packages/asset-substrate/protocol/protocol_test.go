@@ -5,12 +5,11 @@ import (
 	"time"
 )
 
-// TestCrossProtocolIntegration tests the full flow across all four protocols:
-// Asset → Memory → Spark → Seat, verifying end-to-end integration.
+// TestCrossProtocolIntegration tests the full flow across the remaining
+// protocols: Asset → Spark → Seat, verifying end-to-end integration.
 func TestCrossProtocolIntegration(t *testing.T) {
 	// ── Setup stores ──────────────────────────────────────────────
 	assetStore := NewMemAssetStore()
-	memStore := NewMemMemoryStore()
 	sparkStore := NewMemSparkStore()
 	seatStore := NewMemSeatStore()
 
@@ -85,30 +84,6 @@ func TestCrossProtocolIntegration(t *testing.T) {
 		t.Errorf("expected owner 'user/anniversary-keeper', got '%s'", readAsset.Owner)
 	}
 
-	// ── Step 4: Memory Protocol (memory.set + memory.get) ─────────
-	if err := memStore.Set("life-memory", "anniv-date", "2026-06-22", []string{"anniversary"}); err != nil {
-		t.Fatalf("memory set: %v", err)
-	}
-	if err := memStore.Set("life-memory", "anniv-message", "Happy Anniversary!", []string{"anniversary", "greeting"}); err != nil {
-		t.Fatalf("memory set 2: %v", err)
-	}
-
-	entry, err := memStore.Get("life-memory", "anniv-date")
-	if err != nil {
-		t.Fatalf("memory get: %v", err)
-	}
-	if entry.Value != "2026-06-22" {
-		t.Errorf("expected '2026-06-22', got '%s'", entry.Value)
-	}
-	if len(entry.Tags) != 1 || entry.Tags[0] != "anniversary" {
-		t.Errorf("expected tag 'anniversary', got %v", entry.Tags)
-	}
-
-	_, err = memStore.Get("life-memory", "nonexistent")
-	if err != ErrMemoryNotFound {
-		t.Errorf("expected ErrMemoryNotFound, got %v", err)
-	}
-
 	// ── Step 5: Spark Protocol (spark.recall) ─────────────────────
 	sparkStore.Put(Spark{
 		ID:      "spark-001",
@@ -174,25 +149,6 @@ func TestIndividualProtocols(t *testing.T) {
 		_, err = s.Read("nonexistent")
 		if err != ErrAssetNotFound {
 			t.Errorf("expected ErrAssetNotFound, got %v", err)
-		}
-	})
-
-	t.Run("Memory", func(t *testing.T) {
-		s := NewMemMemoryStore()
-		if err := s.Set("ns", "k1", "v1", nil); err != nil {
-			t.Fatalf("Set: %v", err)
-		}
-		e, err := s.Get("ns", "k1")
-		if err != nil {
-			t.Fatalf("Get: %v", err)
-		}
-		if e.Value != "v1" {
-			t.Errorf("value: got %s, want v1", e.Value)
-		}
-
-		_, err = s.Get("ns", "nonexistent")
-		if err != ErrMemoryNotFound {
-			t.Errorf("expected ErrMemoryNotFound, got %v", err)
 		}
 	})
 

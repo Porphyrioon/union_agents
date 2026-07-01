@@ -17,6 +17,7 @@ type MemoryNode struct {
 	Title     string    `json:"title"`
 	Content   string    `json:"content"`
 	Tags      []string  `json:"tags"`
+	BaseID    string    `json:"base_id,omitempty"`
 	CreatedAt time.Time `json:"created_at"`
 	UpdatedAt time.Time `json:"updated_at"`
 }
@@ -63,6 +64,21 @@ type TimelineStore interface {
 	// (case-insensitive). Empty keyword returns an empty slice, not all
 	// nodes — a search with no term is a caller bug, not a wildcard.
 	Search(keyword string) ([]*MemoryNode, error)
+}
+
+// SyncableStore extends Store with the operations the cross-base memory
+// sync engine needs. MemStore and PGStore both implement it so the sync
+// engine can be tested without a database.
+type SyncableStore interface {
+	Store
+	// QueryUpdatedSince returns nodes with UpdatedAt > since, oldest
+	// first — the outbound feed for /memory/sync.
+	QueryUpdatedSince(since time.Time) ([]*MemoryNode, error)
+	// Upsert inserts node if its ID is absent, or overwrites the stored
+	// copy only when node.UpdatedAt is strictly newer (Last-Write-Wins).
+	// Used by the inbound sync merge; unlike Insert it never errors on
+	// a duplicate ID.
+	Upsert(node *MemoryNode) error
 }
 
 // ── In-Memory Store (for testing, no SQL driver needed) ─────────────
@@ -220,6 +236,46 @@ func (s *MemStore) Search(keyword string) ([]*MemoryNode, error) {
 		}
 	}
 	return out, nil
+}
+
+// QueryUpdatedSince returns nodes with UpdatedAt > since, oldest-first.
+func (s *MemStore) QueryUpdatedSince(since time.Time) ([]*MemoryNode, error) {
+	var out []*MemoryNode
+	for _, n := range s.nodes {
+		if n.UpdatedAt.After(since) {
+			out = append(out, n)
+		}
+	}
+	sort.Slice(out, func(i, j int) bool {
+		return out[i].UpdatedAt.Before(out[j].UpdatedAt)
+	})
+	return out, nil
+}
+
+// Upsert inserts node if absent, or overwrites it only if node.UpdatedAt
+// is strictly newer than the stored copy (Last-Write-Wins).
+func (s *MemStore) Upsert(node *MemoryNode) error {
+	existing, ok := s.nodes[node.ID]
+	if ok && !node.UpdatedAt.After(existing.UpdatedAt) {
+		return nil
+	}
+	if ok {
+		// Re-index tags: drop the old entry's tag references first.
+		for _, tag := range existing.Tags {
+			ids := s.tagIdx[tag]
+			for i, tid := range ids {
+				if tid == node.ID {
+					s.tagIdx[tag] = append(ids[:i], ids[i+1:]...)
+					break
+				}
+			}
+		}
+	}
+	s.nodes[node.ID] = node
+	for _, tag := range node.Tags {
+		s.tagIdx[tag] = append(s.tagIdx[tag], node.ID)
+	}
+	return nil
 }
 
 // sortByCreatedAsc orders nodes oldest-first in place.
