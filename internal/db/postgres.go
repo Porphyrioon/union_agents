@@ -317,4 +317,12 @@ $$ LANGUAGE plpgsql`,
 	`ALTER TABLE life_memory_nodes ADD COLUMN IF NOT EXISTS base_id text NOT NULL DEFAULT 'local'`,
 	`CREATE INDEX IF NOT EXISTS idx_life_memory_base_id ON life_memory_nodes (base_id)`,
 	`CREATE INDEX IF NOT EXISTS idx_life_memory_updated ON life_memory_nodes (updated_at)`,
+
+	// Tombstone / soft-delete support (Z1-001). deleted_at is NULL for
+	// live nodes, non-NULL for tombstones. Delete() sets it + bumps
+	// updated_at so QueryUpdatedSince propagates the deletion to peers.
+	// The column is nullable (not NOT NULL DEFAULT) so existing rows and
+	// INSERTs that don't specify it stay NULL = "alive".
+	`ALTER TABLE life_memory_nodes ADD COLUMN IF NOT EXISTS deleted_at timestamptz`,
+	`CREATE INDEX IF NOT EXISTS idx_life_memory_deleted_at ON life_memory_nodes (deleted_at)`,
 }

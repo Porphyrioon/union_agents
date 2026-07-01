@@ -98,16 +98,17 @@ func (s *PGStore) Upsert(node *MemoryNode) error {
 	ctx, cancel := context.WithTimeout(context.Background(), queryTimeout)
 	defer cancel()
 	_, err := s.pool.Exec(ctx, `
-		INSERT INTO life_memory_nodes (id, title, content, tags, base_id, created_at, updated_at)
-		VALUES ($1, $2, $3, $4, $5, $6, $7)
+		INSERT INTO life_memory_nodes (id, title, content, tags, base_id, created_at, updated_at, deleted_at)
+		VALUES ($1, $2, $3, $4, $5, $6, $7, $8)
 		ON CONFLICT (id) DO UPDATE SET
 			title = EXCLUDED.title,
 			content = EXCLUDED.content,
 			tags = EXCLUDED.tags,
 			base_id = EXCLUDED.base_id,
-			updated_at = EXCLUDED.updated_at
+			updated_at = EXCLUDED.updated_at,
+			deleted_at = EXCLUDED.deleted_at
 		WHERE life_memory_nodes.updated_at < EXCLUDED.updated_at`,
-		node.ID, node.Title, node.Content, node.Tags, node.BaseID, node.CreatedAt, node.UpdatedAt,
+		node.ID, node.Title, node.Content, node.Tags, node.BaseID, node.CreatedAt, node.UpdatedAt, node.DeletedAt,
 	)
 	if err != nil {
 		return fmt.Errorf("lifememory upsert: %w", err)
@@ -122,7 +123,10 @@ func (s *PGStore) Upsert(node *MemoryNode) error {
 func (s *PGStore) QueryUpdatedSince(since time.Time) ([]*MemoryNode, error) {
 	ctx, cancel := context.WithTimeout(context.Background(), queryTimeout)
 	defer cancel()
-	return s.scanNodes(ctx, `SELECT id, title, content, tags, base_id, created_at, updated_at
+	// No deleted_at IS NULL filter here — this is the sync outbound feed
+	// and must emit tombstones (deleted_at IS NOT NULL) so peer bases
+	// learn about deletions. Every other query method filters them out.
+	return s.scanNodes(ctx, `SELECT id, title, content, tags, base_id, created_at, updated_at, deleted_at
 		FROM life_memory_nodes WHERE updated_at > $1 AND base_id <> 'local'
 		ORDER BY updated_at ASC`, since)
 }
@@ -132,8 +136,8 @@ func (s *PGStore) QueryUpdatedSince(since time.Time) ([]*MemoryNode, error) {
 func (s *PGStore) GetByID(id string) (*MemoryNode, error) {
 	ctx, cancel := context.WithTimeout(context.Background(), queryTimeout)
 	defer cancel()
-	n, err := s.scanNode(ctx, `SELECT id, title, content, tags, base_id, created_at, updated_at
-		FROM life_memory_nodes WHERE id = $1`, id)
+	n, err := s.scanNode(ctx, `SELECT id, title, content, tags, base_id, created_at, updated_at, deleted_at
+		FROM life_memory_nodes WHERE id = $1 AND deleted_at IS NULL`, id)
 	if errors.Is(err, pgx.ErrNoRows) {
 		return nil, ErrNodeNotFound
 	}
@@ -145,8 +149,8 @@ func (s *PGStore) GetByID(id string) (*MemoryNode, error) {
 func (s *PGStore) QueryByTag(tag string) ([]*MemoryNode, error) {
 	ctx, cancel := context.WithTimeout(context.Background(), queryTimeout)
 	defer cancel()
-	return s.scanNodes(ctx, `SELECT id, title, content, tags, base_id, created_at, updated_at
-		FROM life_memory_nodes WHERE tags @> ARRAY[$1]::text[]
+	return s.scanNodes(ctx, `SELECT id, title, content, tags, base_id, created_at, updated_at, deleted_at
+		FROM life_memory_nodes WHERE tags @> ARRAY[$1]::text[] AND deleted_at IS NULL
 		ORDER BY created_at DESC`, tag)
 }
 
@@ -157,16 +161,22 @@ func (s *PGStore) QueryByTags(tags []string) ([]*MemoryNode, error) {
 	}
 	ctx, cancel := context.WithTimeout(context.Background(), queryTimeout)
 	defer cancel()
-	return s.scanNodes(ctx, `SELECT id, title, content, tags, base_id, created_at, updated_at
-		FROM life_memory_nodes WHERE tags @> $1::text[]
+	return s.scanNodes(ctx, `SELECT id, title, content, tags, base_id, created_at, updated_at, deleted_at
+		FROM life_memory_nodes WHERE tags @> $1::text[] AND deleted_at IS NULL
 		ORDER BY created_at DESC`, tags)
 }
 
-// Delete removes a node by ID. ErrNodeNotFound if absent.
+// Delete soft-deletes a node by ID (sets deleted_at + bumps updated_at so
+// the tombstone propagates via QueryUpdatedSince). Returns ErrNodeNotFound
+// when the node is absent or already tombstoned — the external contract is
+// identical to the old hard-delete.
 func (s *PGStore) Delete(id string) error {
 	ctx, cancel := context.WithTimeout(context.Background(), queryTimeout)
 	defer cancel()
-	tag, err := s.pool.Exec(ctx, `DELETE FROM life_memory_nodes WHERE id = $1`, id)
+	tag, err := s.pool.Exec(ctx, `
+		UPDATE life_memory_nodes
+		SET deleted_at = now(), updated_at = now()
+		WHERE id = $1 AND deleted_at IS NULL`, id)
 	if err != nil {
 		return fmt.Errorf("lifememory delete: %w", err)
 	}
@@ -181,7 +191,7 @@ func (s *PGStore) Count() (int, error) {
 	ctx, cancel := context.WithTimeout(context.Background(), queryTimeout)
 	defer cancel()
 	var n int
-	err := s.pool.QueryRow(ctx, `SELECT count(*) FROM life_memory_nodes`).Scan(&n)
+	err := s.pool.QueryRow(ctx, `SELECT count(*) FROM life_memory_nodes WHERE deleted_at IS NULL`).Scan(&n)
 	return n, err
 }
 
@@ -193,12 +203,12 @@ func (s *PGStore) QueryByTimeRange(start, end time.Time) ([]*MemoryNode, error) 
 	ctx, cancel := context.WithTimeout(context.Background(), queryTimeout)
 	defer cancel()
 	if end.IsZero() {
-		return s.scanNodes(ctx, `SELECT id, title, content, tags, base_id, created_at, updated_at
-			FROM life_memory_nodes WHERE created_at >= $1
+		return s.scanNodes(ctx, `SELECT id, title, content, tags, base_id, created_at, updated_at, deleted_at
+			FROM life_memory_nodes WHERE created_at >= $1 AND deleted_at IS NULL
 			ORDER BY created_at ASC`, start)
 	}
-	return s.scanNodes(ctx, `SELECT id, title, content, tags, base_id, created_at, updated_at
-		FROM life_memory_nodes WHERE created_at >= $1 AND created_at < $2
+	return s.scanNodes(ctx, `SELECT id, title, content, tags, base_id, created_at, updated_at, deleted_at
+		FROM life_memory_nodes WHERE created_at >= $1 AND created_at < $2 AND deleted_at IS NULL
 		ORDER BY created_at ASC`, start, end)
 }
 
@@ -208,12 +218,12 @@ func (s *PGStore) QueryByTagAndTimeRange(tag string, start, end time.Time) ([]*M
 	ctx, cancel := context.WithTimeout(context.Background(), queryTimeout)
 	defer cancel()
 	if end.IsZero() {
-		return s.scanNodes(ctx, `SELECT id, title, content, tags, base_id, created_at, updated_at
-			FROM life_memory_nodes WHERE tags @> ARRAY[$1]::text[] AND created_at >= $2
+		return s.scanNodes(ctx, `SELECT id, title, content, tags, base_id, created_at, updated_at, deleted_at
+			FROM life_memory_nodes WHERE tags @> ARRAY[$1]::text[] AND created_at >= $2 AND deleted_at IS NULL
 			ORDER BY created_at ASC`, tag, start)
 	}
-	return s.scanNodes(ctx, `SELECT id, title, content, tags, base_id, created_at, updated_at
-		FROM life_memory_nodes WHERE tags @> ARRAY[$1]::text[] AND created_at >= $2 AND created_at < $3
+	return s.scanNodes(ctx, `SELECT id, title, content, tags, base_id, created_at, updated_at, deleted_at
+		FROM life_memory_nodes WHERE tags @> ARRAY[$1]::text[] AND created_at >= $2 AND created_at < $3 AND deleted_at IS NULL
 		ORDER BY created_at ASC`, tag, start, end)
 }
 
@@ -227,9 +237,9 @@ func (s *PGStore) Search(keyword string) ([]*MemoryNode, error) {
 	ctx, cancel := context.WithTimeout(context.Background(), queryTimeout)
 	defer cancel()
 	pattern := "%" + escapeLike(keyword) + "%"
-	return s.scanNodes(ctx, `SELECT id, title, content, tags, base_id, created_at, updated_at
+	return s.scanNodes(ctx, `SELECT id, title, content, tags, base_id, created_at, updated_at, deleted_at
 		FROM life_memory_nodes
-		WHERE title ILIKE $1 OR content ILIKE $1
+		WHERE (title ILIKE $1 OR content ILIKE $1) AND deleted_at IS NULL
 		ORDER BY created_at DESC`, pattern)
 }
 
@@ -238,7 +248,7 @@ func (s *PGStore) Search(keyword string) ([]*MemoryNode, error) {
 func (s *PGStore) scanNode(ctx context.Context, query string, args ...interface{}) (*MemoryNode, error) {
 	row := s.pool.QueryRow(ctx, query, args...)
 	n := &MemoryNode{}
-	err := row.Scan(&n.ID, &n.Title, &n.Content, &n.Tags, &n.BaseID, &n.CreatedAt, &n.UpdatedAt)
+	err := row.Scan(&n.ID, &n.Title, &n.Content, &n.Tags, &n.BaseID, &n.CreatedAt, &n.UpdatedAt, &n.DeletedAt)
 	if err != nil {
 		return nil, err
 	}
@@ -254,7 +264,7 @@ func (s *PGStore) scanNodes(ctx context.Context, query string, args ...interface
 	var out []*MemoryNode
 	for rows.Next() {
 		n := &MemoryNode{}
-		if err := rows.Scan(&n.ID, &n.Title, &n.Content, &n.Tags, &n.BaseID, &n.CreatedAt, &n.UpdatedAt); err != nil {
+		if err := rows.Scan(&n.ID, &n.Title, &n.Content, &n.Tags, &n.BaseID, &n.CreatedAt, &n.UpdatedAt, &n.DeletedAt); err != nil {
 			return nil, err
 		}
 		out = append(out, n)
