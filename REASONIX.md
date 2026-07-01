@@ -18,3 +18,16 @@
 ## 不确定就停
 - 任务有两种解读、或要碰承重件：先问，不替用户拍板。
 - 不编造路径 / 命令 / 结果。不知道就读文件，或直说不知道。
+
+<!-- omima-memory-block-start -->
+<!-- OMIMA Shared Memory Context — auto-generated 2026-07-01T15:22:55+08:00 nodes: 3 -->
+
+## 里程碑 / 决策
+- `2026-06-30` V3验收里程碑节点 [milestone, test]
+
+## 铁律 / Handoff
+- `2026-06-30` r1-handoff-test [test, handoff]
+- `2026-06-30` V4验收-ils-write [handoff, test]
+
+
+<!-- omima-memory-block-end -->
