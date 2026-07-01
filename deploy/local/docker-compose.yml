@@ -1,0 +1,36 @@
+services:
+  postgres:
+    image: pgvector/pgvector:pg15
+    environment:
+      POSTGRES_DB: ***REMOVED***
+      POSTGRES_USER: ua
+      POSTGRES_PASSWORD: ua_local
+    ports:
+      - "15432:5432"
+    volumes:
+      - pgdata:/var/lib/postgresql/data
+      - ../../deploy/schema.sql:/docker-entrypoint-initdb.d/schema.sql:ro
+    healthcheck:
+      test: ["CMD-SHELL", "pg_isready -U ua -d ***REMOVED***"]
+      interval: 5s
+      retries: 10
+
+  orchestrator:
+    build:
+      context: ../..
+      dockerfile: deploy/local/Dockerfile.orchestrator
+    environment:
+      DB_HOST: postgres
+      DB_PORT: 5432
+      DB_NAME: ***REMOVED***
+      DB_USER: ua
+      DB_PASSWORD: ua_local
+      ORCHESTRATOR_PORT: "8000"
+    ports:
+      - "8000:8000"
+    depends_on:
+      postgres:
+        condition: service_healthy
+
+volumes:
+  pgdata:
