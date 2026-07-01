@@ -13,12 +13,14 @@ import (
 
 // MemoryNode represents a single life-memory node.
 type MemoryNode struct {
-	ID        string    `json:"id"`
-	Title     string    `json:"title"`
-	Content   string    `json:"content"`
-	Tags      []string  `json:"tags"`
-	CreatedAt time.Time `json:"created_at"`
-	UpdatedAt time.Time `json:"updated_at"`
+	ID        string     `json:"id"`
+	Title     string     `json:"title"`
+	Content   string     `json:"content"`
+	Tags      []string   `json:"tags"`
+	BaseID    string     `json:"base_id,omitempty"`
+	CreatedAt time.Time  `json:"created_at"`
+	UpdatedAt time.Time  `json:"updated_at"`
+	DeletedAt *time.Time `json:"deleted_at,omitempty"`
 }
 
 // ── Errors ─────────────────────────────────────────────────────────
@@ -65,6 +67,21 @@ type TimelineStore interface {
 	Search(keyword string) ([]*MemoryNode, error)
 }
 
+// SyncableStore extends Store with the operations the cross-base memory
+// sync engine needs. MemStore and PGStore both implement it so the sync
+// engine can be tested without a database.
+type SyncableStore interface {
+	Store
+	// QueryUpdatedSince returns nodes with UpdatedAt > since, oldest
+	// first — the outbound feed for /memory/sync.
+	QueryUpdatedSince(since time.Time) ([]*MemoryNode, error)
+	// Upsert inserts node if its ID is absent, or overwrites the stored
+	// copy only when node.UpdatedAt is strictly newer (Last-Write-Wins).
+	// Used by the inbound sync merge; unlike Insert it never errors on
+	// a duplicate ID.
+	Upsert(node *MemoryNode) error
+}
+
 // ── In-Memory Store (for testing, no SQL driver needed) ─────────────
 
 // MemStore implements Store using in-memory Go data structures.
@@ -99,7 +116,7 @@ func (s *MemStore) Insert(node *MemoryNode) error {
 
 func (s *MemStore) GetByID(id string) (*MemoryNode, error) {
 	n, ok := s.nodes[id]
-	if !ok {
+	if !ok || n.DeletedAt != nil {
 		return nil, ErrNodeNotFound
 	}
 	return n, nil
@@ -148,8 +165,19 @@ func (s *MemStore) Delete(id string) error {
 	if !ok {
 		return ErrNodeNotFound
 	}
+	if n.DeletedAt != nil {
+		// Already tombstoned — treat as "not found" to keep the
+		// external contract identical to hard-delete (double delete =
+		// ErrNodeNotFound).
+		return ErrNodeNotFound
+	}
 
-	// Remove from tag index
+	now := time.Now().UTC()
+	n.DeletedAt = &now
+	n.UpdatedAt = now
+
+	// Drop tag-index references so QueryByTag/QueryByTags no longer
+	// surface this node. The node itself stays in the map (tombstone).
 	for _, tag := range n.Tags {
 		ids := s.tagIdx[tag]
 		for i, tid := range ids {
@@ -160,12 +188,17 @@ func (s *MemStore) Delete(id string) error {
 		}
 	}
 
-	delete(s.nodes, id)
 	return nil
 }
 
 func (s *MemStore) Count() (int, error) {
-	return len(s.nodes), nil
+	n := 0
+	for _, node := range s.nodes {
+		if node.DeletedAt == nil {
+			n++
+		}
+	}
+	return n, nil
 }
 
 // ── MemStore TimelineStore methods ───────────────────────────────────
@@ -176,6 +209,9 @@ func (s *MemStore) Count() (int, error) {
 func (s *MemStore) QueryByTimeRange(start, end time.Time) ([]*MemoryNode, error) {
 	var out []*MemoryNode
 	for _, n := range s.nodes {
+		if n.DeletedAt != nil {
+			continue
+		}
 		if n.CreatedAt.Before(start) {
 			continue
 		}
@@ -214,12 +250,61 @@ func (s *MemStore) Search(keyword string) ([]*MemoryNode, error) {
 	needle := strings.ToLower(keyword)
 	var out []*MemoryNode
 	for _, n := range s.nodes {
+		if n.DeletedAt != nil {
+			continue
+		}
 		if strings.Contains(strings.ToLower(n.Title), needle) ||
 			strings.Contains(strings.ToLower(n.Content), needle) {
 			out = append(out, n)
 		}
 	}
 	return out, nil
+}
+
+// QueryUpdatedSince returns nodes with UpdatedAt > since, oldest-first.
+func (s *MemStore) QueryUpdatedSince(since time.Time) ([]*MemoryNode, error) {
+	var out []*MemoryNode
+	for _, n := range s.nodes {
+		if n.UpdatedAt.After(since) {
+			out = append(out, n)
+		}
+	}
+	sort.Slice(out, func(i, j int) bool {
+		return out[i].UpdatedAt.Before(out[j].UpdatedAt)
+	})
+	return out, nil
+}
+
+// Upsert inserts node if absent, or overwrites it only if node.UpdatedAt
+// is strictly newer than the stored copy (Last-Write-Wins). A tombstone
+// (DeletedAt != nil) arriving via sync marks the local copy deleted too;
+// tombstones are not tag-indexed so they don't surface in tag queries.
+func (s *MemStore) Upsert(node *MemoryNode) error {
+	existing, ok := s.nodes[node.ID]
+	if ok && !node.UpdatedAt.After(existing.UpdatedAt) {
+		return nil
+	}
+	if ok {
+		// Re-index tags: drop the old entry's tag references first.
+		for _, tag := range existing.Tags {
+			ids := s.tagIdx[tag]
+			for i, tid := range ids {
+				if tid == node.ID {
+					s.tagIdx[tag] = append(ids[:i], ids[i+1:]...)
+					break
+				}
+			}
+		}
+	}
+	s.nodes[node.ID] = node
+	// Only live nodes get tag-indexed; tombstones must stay invisible
+	// to QueryByTag/QueryByTags.
+	if node.DeletedAt == nil {
+		for _, tag := range node.Tags {
+			s.tagIdx[tag] = append(s.tagIdx[tag], node.ID)
+		}
+	}
+	return nil
 }
 
 // sortByCreatedAsc orders nodes oldest-first in place.

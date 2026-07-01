@@ -52,6 +52,14 @@ func main() {
 	defer peerCancel()
 	go orchestrator.RunPeerSyncLoop(peerCtx)
 
+	// ── Memory sync background loop (2026-07-01) ─────────────────
+	// Pulls peers' life-memory changes into the local store. No-op
+	// unless BASE_ID, PEER_ORCHESTRATORS, and MEMORY_SYNC_AUTH_SECRET
+	// are all set (single-base mode is the default and stays a no-op).
+	memSyncCtx, memSyncCancel := context.WithCancel(context.Background())
+	defer memSyncCancel()
+	go orchestrator.RunMemorySyncLoop(memSyncCtx)
+
 	// ── HTTP Router (stdlib) ─────────────────────────────────────
 	mux := http.NewServeMux()
 
@@ -96,7 +104,9 @@ func main() {
 	// dev/test without a database. Either way the 3.3 protocol hooks
 	// wire against the chosen store.
 	if pool != nil {
-		orchestrator.SetMemoryStore(lifememory.NewPGStore(pool))
+		pgMemStore := lifememory.NewPGStore(pool)
+		pgMemStore.SetBaseID(os.Getenv("BASE_ID"))
+		orchestrator.SetMemoryStore(pgMemStore)
 		slog.Info("memory store initialized", "backend", "pg")
 	} else {
 		orchestrator.SetMemoryStore(lifememory.NewMemStore())
@@ -107,11 +117,26 @@ func main() {
 	mux.HandleFunc("GET /memory/nodes", orchestrator.MemoryQueryNodes)
 	mux.HandleFunc("GET /memory/nodes/{nodeID}", orchestrator.MemoryGetNode)
 	mux.HandleFunc("DELETE /memory/nodes/{nodeID}", orchestrator.MemoryDeleteNode)
+	mux.HandleFunc("GET /memory/sync", orchestrator.MemorySync)
+
+	// ── SSE event stream ────────────────────────────────────────
+	sseBus := orchestrator.NewSSEBus()
+	orchestrator.SetSSEBus(sseBus)
+	mux.HandleFunc("GET /events/stream", sseBus.ServeHTTP)
 
 
-	// Middleware chain: recover → log → timeout
-	handler := recoverMiddleware(loggingMiddleware(mux))
-	handler = http.TimeoutHandler(handler, 60*time.Second, "")
+	// Middleware chain: recover → log → timeout.
+	// SSE (/events/stream) must bypass TimeoutHandler — its wrapped
+	// ResponseWriter does not implement http.Flusher, breaking streaming.
+	base := recoverMiddleware(loggingMiddleware(mux))
+	withTimeout := http.TimeoutHandler(base, 60*time.Second, "")
+	handler := http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+		if r.URL.Path == "/events/stream" {
+			base.ServeHTTP(w, r)
+		} else {
+			withTimeout.ServeHTTP(w, r)
+		}
+	})
 
 	// ── Start HTTP server ────────────────────────────────────────
 	port := os.Getenv("ORCHESTRATOR_PORT")

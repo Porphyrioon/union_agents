@@ -307,4 +307,22 @@ $$ LANGUAGE plpgsql`,
 	)`,
 	`CREATE INDEX IF NOT EXISTS idx_life_memory_tags ON life_memory_nodes USING GIN (tags)`,
 	`CREATE INDEX IF NOT EXISTS idx_life_memory_created ON life_memory_nodes (created_at)`,
+
+	// Cross-base memory sync (2026-07-01): base_id identifies which base
+	// wrote a node. 'local' is the sentinel for un-migrated rows and for
+	// single-base deployments (BASE_ID unset) — the sync endpoint excludes
+	// it so legacy rows and un-configured bases never leak into the pull
+	// feed. updated_at already exists and doubles as the Last-Write-Wins
+	// clock for sync merges.
+	`ALTER TABLE life_memory_nodes ADD COLUMN IF NOT EXISTS base_id text NOT NULL DEFAULT 'local'`,
+	`CREATE INDEX IF NOT EXISTS idx_life_memory_base_id ON life_memory_nodes (base_id)`,
+	`CREATE INDEX IF NOT EXISTS idx_life_memory_updated ON life_memory_nodes (updated_at)`,
+
+	// Tombstone / soft-delete support (Z1-001). deleted_at is NULL for
+	// live nodes, non-NULL for tombstones. Delete() sets it + bumps
+	// updated_at so QueryUpdatedSince propagates the deletion to peers.
+	// The column is nullable (not NOT NULL DEFAULT) so existing rows and
+	// INSERTs that don't specify it stay NULL = "alive".
+	`ALTER TABLE life_memory_nodes ADD COLUMN IF NOT EXISTS deleted_at timestamptz`,
+	`CREATE INDEX IF NOT EXISTS idx_life_memory_deleted_at ON life_memory_nodes (deleted_at)`,
 }

@@ -69,8 +69,17 @@ func main() {
 		cmdEmbed()
 	case "update":
 		cmdUpdate()
+	case "onnode":
+		if len(os.Args) > 2 && os.Args[2] == "apply" {
+			cmdOnnodeApply(os.Args[2:])
+		} else {
+			fmt.Fprintf(os.Stderr, "用法: %s onnode apply --file <state.yaml|->\n", os.Args[0])
+			os.Exit(1)
+		}
 	case "version":
 		cmdVersion()
+	case "memory":
+		cmdMemory(os.Args[2:])
 	case "help":
 		printUsage()
 	default:
@@ -109,6 +118,7 @@ func printUsage() {
   %[1]s check <task.json>        验证任务是否符合铁律
   %[1]s embed                    输出 AGENTS.md 内容（嵌入系统提示）
   %[1]s update                   自更新：git pull → 编译 → 重启守护进程
+  %[1]s onnode apply --file <state.yaml|->  声明式收敛节点到目标态（探测→算差→只补缺，幂等）
   %[1]s version                  输出版本号
 
 daemon 环境变量:

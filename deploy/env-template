@@ -31,3 +31,9 @@ AUTH_TOKEN_TTL=86400
 
 # Optional: RAG service for ILS enrichment
 # RAG_SERVICE_URL=http://***REMOVED***:8010
+
+# Cross-base sync (multi-base deployments only; unset = single-base, no-op)
+# BASE_ID=h5                                  # this base's identity, e.g. h5 / h6 / jd-ecs
+# PEER_ORCHESTRATORS=https://h5:8000,https://h6:8000   # comma-separated peer URLs
+# MEMORY_SYNC_INTERVAL=60                     # seconds between sync polls, default 60
+# MEMORY_SYNC_AUTH_SECRET=change_me_shared_across_all_peers

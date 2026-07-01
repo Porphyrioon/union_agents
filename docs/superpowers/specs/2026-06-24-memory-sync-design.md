@@ -1,8 +1,19 @@
 # 跨基地 Life-Memory 同步设计（非 Vault）
 
 **日期：** 2026-06-24
-**状态：** DRAFT
+**状态：** ✅ v1 已实施（2026-07-01，见下方"实施偏差"）
 **审查修正（X1）：** 限定为 life-memory / working memory / agent sediment 同步 v0。**不碰 vault**——密码、凭证、身份、家庭敏感资产不在此同步范围。
+
+## 实施偏差（2026-07-01，相对本 DRAFT 的范围调整）
+
+实施时对照代码现状发现本 DRAFT 的两处假设不成立，v1 据此简化：
+
+1. **§2.2 全局唯一 ID 方案未实施**——`life_memory_nodes.id` 实际是 `uuid DEFAULT gen_random_uuid()`，不是 `mem_<nanoid>`；UUID 已经全局唯一，不需要 `mem_{base_id}_{nanoid}` 前缀方案。
+2. **§2.4 Tombstone / 软删除未实施**——评估后认为改动 `Delete` 语义（硬删除→软删除）跨越 `PGStore`/`MemStore`/`Store` 接口的改动面和回归风险，与"删除同步"这个低频场景的价值不成正比。v1 只同步新增/更新，删除不跨基地传播；这是明确的范围裁剪，不是遗漏。
+3. **§2.7.3 独立 peer 白名单未实施**——v1 用共享 HMAC secret（`MEMORY_SYNC_AUTH_SECRET`）本身作为信任边界，未叠加 `PEER_ORCHESTRATORS` 反向校验调用方身份。持有 secret 即可拉取，这是有意的 v1 范围裁剪。
+4. **§2.7.5 审计日志未实施**——sync 请求目前只有 `slog` 级别的日志，未写入 `events` 表的 `memory.sync` 审计事件。
+
+实际交付：`base_id` 列 + `GET /memory/sync?since=` 拉取端点（HMAC 鉴权）+ `MemorySyncEngine`（LWW 合并），详见 `docs/superpowers/specs/2026-07-01-memory-system-grand-unification.md` §3.3。
 
 ---
 

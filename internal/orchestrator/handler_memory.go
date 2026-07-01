@@ -1,10 +1,11 @@
 package orchestrator
 
 import (
+	"crypto/rand"
 	"encoding/json"
+	"fmt"
 	"log/slog"
 	"net/http"
-	"strconv"
 	"time"
 
 	"github.com/konspace/***REMOVED***-go/packages/asset-substrate/lifememory"
@@ -44,12 +45,13 @@ func MemoryCreateNode(w http.ResponseWriter, r *http.Request) {
 		http.Error(w, `{"error":"title is required"}`, http.StatusBadRequest)
 		return
 	}
-	// Generate a client-side ID so MemStore and PGStore behave the same
-	// (MemStore requires a non-empty ID; PGStore would otherwise gen a
-	// UUID, diverging the two). time + counter keeps it unique within a
-	// process without importing uuid.
+	var b [16]byte
+	rand.Read(b[:])
+	b[6] = (b[6] & 0x0f) | 0x40
+	b[8] = (b[8] & 0x3f) | 0x80
+	nodeID := fmt.Sprintf("%08x-%04x-%04x-%04x-%012x", b[0:4], b[4:6], b[6:8], b[8:10], b[10:])
 	node := &lifememory.MemoryNode{
-		ID:      "mem_" + strconv.FormatInt(time.Now().UnixNano(), 36),
+		ID:      nodeID,
 		Title:   req.Title,
 		Content: req.Content,
 		Tags:    req.Tags,
@@ -66,6 +68,12 @@ func MemoryCreateNode(w http.ResponseWriter, r *http.Request) {
 		"title":   node.Title,
 		"tags":    node.Tags,
 	})
+
+	if globalSSEBus != nil {
+		globalSSEBus.Publish("memory.created", map[string]interface{}{
+			"node_id": node.ID, "title": node.Title, "tags": node.Tags,
+		})
+	}
 
 	w.Header().Set("Content-Type", "application/json")
 	w.WriteHeader(http.StatusCreated)

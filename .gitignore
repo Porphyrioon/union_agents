@@ -6,6 +6,7 @@ dist/
 *.dylib
 *.so
 /orchestrator
+/ils
 
 # Go build artifacts
 *.out
