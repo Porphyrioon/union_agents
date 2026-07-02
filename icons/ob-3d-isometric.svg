@@ -1,0 +1,27 @@
+<svg xmlns="http://www.w3.org/2000/svg" viewBox="0 0 512 512">
+  <defs>
+    <linearGradient id="g3t" x1="0" y1="0" x2="1" y2="0">
+      <stop offset="0%" stop-color="#f59e0b"/>
+      <stop offset="100%" stop-color="#ef4444"/>
+    </linearGradient>
+    <linearGradient id="g3l" x1="0" y1="1" x2="1" y2="0">
+      <stop offset="0%" stop-color="#d97706"/>
+      <stop offset="100%" stop-color="#f59e0b"/>
+    </linearGradient>
+    <linearGradient id="g3r" x1="0" y1="0" x2="0" y2="1">
+      <stop offset="0%" stop-color="#ef4444"/>
+      <stop offset="100%" stop-color="#dc2626"/>
+    </linearGradient>
+  </defs>
+  <!-- Isometric cube -->
+  <!-- Top face -->
+  <polygon points="256,80 420,170 256,260 92,170" fill="url(#g3t)"/>
+  <!-- Left face -->
+  <polygon points="92,170 256,260 256,370 92,280" fill="url(#g3l)"/>
+  <!-- Right face -->
+  <polygon points="256,260 420,170 420,280 256,370" fill="url(#g3r)"/>
+  <!-- Inner small cube on top -->
+  <polygon points="256,130 350,180 256,230 162,180" fill="#fbbf24" opacity="0.6"/>
+  <polygon points="162,180 256,230 256,280 162,230" fill="#f59e0b" opacity="0.6"/>
+  <polygon points="256,230 350,180 350,230 256,280" fill="#ea580c" opacity="0.6"/>
+</svg>

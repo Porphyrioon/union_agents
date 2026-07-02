@@ -1,0 +1,607 @@
+﻿@import url("https://fonts.googleapis.com/css2?family=Cabinet+Grotesk:wght@500;600;700;800&family=Inter:wght@400;500;600;700&family=JetBrains+Mono:wght@400;500;600&display=swap");
+@tailwind base;
+@tailwind components;
+@tailwind utilities;
+
+/* ============================================================
+   掌斡 (omima-cockpit) — Design System
+   Single source of truth. Per-file :root blocks are drift;
+   remove them. All per-screen styles must consume var(--*).
+   Locked accent: violet #9278f2 (brand), cyan #64d4c6 (online status only).
+   ============================================================ */
+
+/* Load display font. Falls back through system stack if offline. */
+/* ── Canonical tokens ── */
+:root {
+  /* Surface — 5 steps, dark cockpit */
+  --bg-1: #05050a;   /* deepest, page background */
+  --bg-2: #080817;   /* base, card body */
+  --bg-3: #11101d;   /* raised, hover/selected */
+  --bg-4: #151426;   /* elevated, popover */
+  --bg-5: #1b1930;   /* topmost, modal */
+  --bg-translucent: rgba(8, 8, 23, 0.78);
+  --bg-translucent-soft: rgba(12, 12, 22, 0.58);
+
+  /* Text — 3 steps, AA contrast on --bg-1 */
+  --t1: #f0f1f6;     /* primary, headings, numbers */
+  --t2: #a4a5b2;     /* secondary, body, labels */
+  --t3: #696b78;     /* tertiary, meta, placeholder */
+
+  /* Borders */
+  --b1: rgba(196, 199, 211, 0.10);   /* hairline */
+  --b2: rgba(196, 199, 211, 0.18);   /* visible */
+  --b3: rgba(196, 199, 211, 0.32);   /* emphasized */
+
+  /* Brand — violet. The only accent. */
+  --ac:        #9278f2;             /* base */
+  --ac-soft:   rgba(146, 120, 242, 0.12);
+  --ac-mid:    rgba(146, 120, 242, 0.22);
+  --ac-bright: #a99afb;             /* hover text, glow */
+  --ac-text:   #b8a8ff;             /* text on dark */
+  --ac-glow:   0 0 18px rgba(146, 120, 242, 0.22);
+
+  /* Cockpit V2 atmospheric system */
+  --vessel-cyan: #64d4c6;
+  --vessel-cyan-soft: rgba(100, 212, 198, 0.14);
+  --vessel-depth: rgba(2, 3, 9, 0.76);
+  --vessel-glass: rgba(10, 10, 24, 0.58);
+  --vessel-glass-strong: rgba(12, 12, 28, 0.78);
+  --vessel-chroma-a: rgba(146, 120, 242, 0.34);
+  --vessel-chroma-b: rgba(100, 212, 198, 0.24);
+  --vessel-shadow: 0 28px 80px rgba(0, 0, 0, 0.46);
+
+  /* Status colors. NOT for branding. Use only for state. */
+  --ok:  #64d4c6;                   /* online / healthy / active */
+  --ok-soft:  rgba(100, 212, 198, 0.12);
+  --ok-mid:   rgba(100, 212, 198, 0.22);
+  --ok-text:  #79d69d;
+  --warn:     #d2aa62;              /* busy / degraded / attention */
+  --warn-soft: rgba(210, 170, 98, 0.12);
+  --err:      #e56d67;              /* error / offline / failed */
+  --err-soft: rgba(229, 109, 103, 0.12);
+
+  /* Type */
+  --fs: "Inter", "Segoe UI", "Microsoft YaHei UI", system-ui, -apple-system, sans-serif;
+  --fd: "Cabinet Grotesk", "Inter Tight", "Inter", "Segoe UI Variable Display", "Segoe UI", system-ui, sans-serif;
+  --fm: "JetBrains Mono", "Cascadia Code", "Fira Code", "Consolas", "SF Mono", monospace;
+
+  /* Geometry */
+  --r-sm: 8px;
+  --r-md: 12px;
+  --r-lg: 16px;
+  --r-pill: 999px;
+
+  /* Motion */
+  --ease: cubic-bezier(0.22, 0.61, 0.36, 1);
+  --dur-fast: 120ms;
+  --dur-base: 180ms;
+  --dur-slow: 280ms;
+}
+
+/* ── Base resets ── */
+*, *::before, *::after { box-sizing: border-box; margin: 0; padding: 0; }
+html, body {
+  height: 100%;
+  overflow: hidden;
+  background: var(--bg-1);
+  font-family: var(--fs);
+  color: var(--t1);
+  -webkit-font-smoothing: antialiased;
+  -moz-osx-font-smoothing: grayscale;
+  text-rendering: optimizeLegibility;
+}
+#app { width: 100%; height: 100%; }
+
+/* Cockpit V2.4 - dashboard and timeline parity with the command vessel shell */
+.dash-page,
+.tl-page {
+  isolation: isolate;
+}
+.dash-page::after,
+.tl-page::after {
+  content: "";
+  position: absolute;
+  z-index: 0;
+  inset: 70px 22px 22px;
+  pointer-events: none;
+  border: 1px solid rgba(205,211,255,.075);
+  border-radius: 30px;
+  background:
+    linear-gradient(115deg, rgba(255,255,255,.055), transparent 24%, transparent 70%, rgba(100,212,198,.045)),
+    repeating-linear-gradient(90deg, rgba(205,211,255,.030) 0 1px, transparent 1px 76px),
+    repeating-linear-gradient(0deg, rgba(205,211,255,.024) 0 1px, transparent 1px 44px);
+  mask-image: linear-gradient(180deg, transparent, #000 10%, #000 88%, transparent);
+  opacity: .48;
+}
+.dash-top,
+.dash-body,
+.tl-top,
+.tl-body {
+  position: relative;
+  z-index: 1;
+}
+.dash-card,
+.tl-side,
+.tl-main {
+  border-color: rgba(205,211,255,.12) !important;
+  background:
+    linear-gradient(145deg, rgba(14,14,32,.62), rgba(6,7,16,.38)),
+    radial-gradient(circle at 18% 0%, rgba(100,212,198,.08), transparent 36%) !important;
+  box-shadow: inset 0 1px 0 rgba(255,255,255,.08), 0 26px 78px rgba(0,0,0,.28) !important;
+  backdrop-filter: blur(18px) saturate(1.14);
+  -webkit-backdrop-filter: blur(18px) saturate(1.14);
+}
+.dash-card::after,
+.tl-side::after,
+.tl-main::after {
+  content: "";
+  position: absolute;
+  inset: 0;
+  pointer-events: none;
+  border-radius: inherit;
+  background:
+    linear-gradient(110deg, rgba(255,255,255,.08), transparent 32%, rgba(146,120,242,.07)),
+    linear-gradient(90deg, rgba(100,212,198,.08), transparent 30%, rgba(146,120,242,.10));
+  mix-blend-mode: screen;
+  opacity: .36;
+}
+.dash-row,
+.tl-task,
+.tl-event {
+  border-color: rgba(205,211,255,.105) !important;
+  background: linear-gradient(145deg, rgba(11,12,26,.58), rgba(5,6,14,.32)) !important;
+  box-shadow: inset 0 1px 0 rgba(255,255,255,.045);
+}
+.tl-event {
+  overflow: hidden;
+}
+.tl-event::before {
+  content: "";
+  position: absolute;
+  left: 0;
+  top: 0;
+  bottom: 0;
+  width: 2px;
+  background: linear-gradient(180deg, transparent, rgba(100,212,198,.52), transparent);
+  opacity: .62;
+}
+.tl-time {
+  font-family: var(--fm);
+}
+.tl-event {
+  position: relative;
+}
+.tl-pill.tool,
+.tl-pill.final,
+.tl-pill.thinking {
+  border-color: rgba(205,211,255,.11);
+  background: rgba(255,255,255,.026);
+}
+.tl-pill.tool { color: var(--ac-text); }
+.tl-pill.final { color: var(--vessel-cyan); }
+.tl-pill.thinking { color: rgba(205,211,255,.74); }
+@media(max-width:900px){
+  .dash-page::after,.tl-page::after{display:none}
+}
+
+/* ── Display & numeric utilities ── */
+.ob-display { font-family: var(--fd); letter-spacing: -0.01em; }
+.ob-num     { font-family: var(--fm); font-feature-settings: "tnum" 1, "zero" 1; }
+
+/* ── Scrollbar (subtle, on-brand) ── */
+::-webkit-scrollbar       { width: 4px; height: 4px; }
+::-webkit-scrollbar-track { background: transparent; }
+::-webkit-scrollbar-thumb { background: var(--b2); border-radius: 2px; }
+::-webkit-scrollbar-thumb:hover { background: var(--b3); }
+
+/* ── Focus visible — P0 a11y fix ── */
+*:focus { outline: none; }
+*:focus-visible {
+  outline: 2px solid var(--ac);
+  outline-offset: 2px;
+  border-radius: 4px;
+}
+.ob-input:focus-visible,
+.ob-search:focus-visible,
+.tl-input:focus-visible {
+  outline-offset: 0;
+  border-color: var(--ac) !important;
+  box-shadow: 0 0 0 3px var(--ac-soft);
+}
+
+/* ── Reduced motion — P0 a11y fix ── */
+@media (prefers-reduced-motion: reduce) {
+  *, *::before, *::after {
+    animation-duration: 0.001ms !important;
+    animation-iteration-count: 1 !important;
+    transition-duration: 0.001ms !important;
+    scroll-behavior: auto !important;
+  }
+}
+
+/* ── Selection ── */
+::selection { background: var(--ac-mid); color: var(--t1); }
+
+/* ── Shared component primitives ──
+   Use these in per-screen CSS. Per-screen styles only add
+   layout/positioning, not colors, not hover, not focus. */
+
+.ob-btn {
+  height: 32px;
+  padding: 0 12px;
+  border-radius: var(--r-md);
+  border: 1px solid var(--b1);
+  background: var(--bg-translucent-soft);
+  color: var(--t2);
+  font: 650 12px var(--fs);
+  cursor: pointer;
+  transition: border-color var(--dur-fast) var(--ease),
+              background var(--dur-fast) var(--ease),
+              color var(--dur-fast) var(--ease);
+}
+.ob-btn:hover { border-color: var(--ac-mid); background: var(--ac-soft); color: var(--t1); }
+.ob-btn:active { transform: translateY(1px); }
+
+.ob-btn-primary {
+  background: var(--ac-soft);
+  border-color: var(--ac-mid);
+  color: var(--ac-bright);
+}
+.ob-btn-primary:hover { background: var(--ac-mid); color: var(--t1); box-shadow: var(--ac-glow); }
+
+.ob-btn-ghost {
+  background: transparent;
+  border-color: transparent;
+  color: var(--t2);
+}
+.ob-btn-ghost:hover { background: var(--ac-soft); color: var(--t1); }
+
+.ob-input {
+  width: 100%;
+  height: 34px;
+  padding: 0 12px;
+  border-radius: var(--r-md);
+  border: 1px solid var(--b1);
+  background: rgba(5, 5, 10, 0.72);
+  color: var(--t1);
+  font: 650 12px var(--fs);
+  outline: none;
+  transition: border-color var(--dur-fast) var(--ease);
+}
+.ob-input::placeholder { color: var(--t3); }
+
+.ob-card {
+  background: var(--bg-translucent-soft);
+  border: 1px solid var(--b1);
+  border-radius: var(--r-md);
+  transition: border-color var(--dur-base) var(--ease),
+              background var(--dur-base) var(--ease);
+}
+.ob-card.is-active,
+.ob-card:hover {
+  border-color: var(--ac-mid);
+  background: var(--ac-soft);
+}
+
+.ob-glass-chroma {
+  position: relative;
+  background: linear-gradient(145deg, rgba(16, 16, 34, 0.78), rgba(8, 8, 18, 0.56));
+  border: 1px solid rgba(205, 211, 255, 0.16);
+  box-shadow: inset 0 1px 0 rgba(255, 255, 255, 0.10), inset 0 -1px 0 rgba(0, 0, 0, 0.28), var(--vessel-shadow);
+  backdrop-filter: blur(22px) saturate(1.24);
+  -webkit-backdrop-filter: blur(22px) saturate(1.24);
+}
+
+.ob-glass-chroma::before {
+  content: "";
+  position: absolute;
+  inset: 0;
+  border-radius: inherit;
+  pointer-events: none;
+  background:
+    linear-gradient(110deg, rgba(255,255,255,.10), transparent 26%, transparent 70%, rgba(146,120,242,.10)),
+    linear-gradient(90deg, var(--vessel-chroma-b), transparent 18%, transparent 82%, var(--vessel-chroma-a));
+  mix-blend-mode: screen;
+  opacity: 0.42;
+}
+
+.ob-scanline-surface {
+  background-image:
+    linear-gradient(rgba(255,255,255,.035) 1px, transparent 1px),
+    linear-gradient(90deg, rgba(146,120,242,.055), transparent 24%, transparent 72%, rgba(100,212,198,.05));
+  background-size: 100% 7px, 100% 100%;
+}
+
+.ob-pill {
+  display: inline-flex;
+  height: 22px;
+  align-items: center;
+  padding: 0 9px;
+  border-radius: var(--r-pill);
+  border: 1px solid var(--b1);
+  font: 750 10px var(--fm);
+  color: var(--t2);
+  background: transparent;
+}
+.ob-pill.is-accent { color: var(--ac-bright); border-color: var(--ac-mid); background: var(--ac-soft); }
+.ob-pill.is-ok     { color: var(--ok-text); border-color: var(--ok-mid); background: var(--ok-soft); }
+.ob-pill.is-warn   { color: var(--warn); border-color: var(--warn-soft); }
+.ob-pill.is-err    { color: var(--err); border-color: var(--err-soft); }
+
+.ob-kicker {
+  font: 700 10px var(--fm);
+  letter-spacing: 0.14em;
+  text-transform: uppercase;
+  color: var(--ac);
+}
+
+.ob-h1 { font-family: var(--fd); font-size: 28px; font-weight: 750; line-height: 1.1; color: var(--t1); letter-spacing: -0.01em; }
+.ob-h2 { font-family: var(--fd); font-size: 18px; font-weight: 700; line-height: 1.2; color: var(--t1); }
+.ob-h3 { font-family: var(--fs); font-size: 14px; font-weight: 700; line-height: 1.3; color: var(--t1); }
+.ob-body { font-size: 12px; line-height: 1.55; color: var(--t2); }
+.ob-meta { font: 600 11px var(--fm); color: var(--t3); }
+
+/* ── Status dots ── */
+.ob-dot { width: 7px; height: 7px; border-radius: 999px; background: var(--t3); display: inline-block; }
+.ob-dot.is-ok   { background: var(--ok); box-shadow: 0 0 8px var(--ok); }
+.ob-dot.is-warn { background: var(--warn); box-shadow: 0 0 8px var(--warn); }
+.ob-dot.is-err  { background: var(--err); box-shadow: 0 0 8px var(--err); }
+.ob-dot.is-ac   { background: var(--ac); box-shadow: 0 0 8px var(--ac); }
+
+/* ── Status badges ── */
+.ob-badge {
+  height: 24px;
+  padding: 0 9px;
+  border-radius: var(--r-pill);
+  display: inline-flex;
+  align-items: center;
+  font: 700 11px var(--fs);
+  border: 1px solid transparent;
+}
+.ob-badge.is-ok   { color: var(--ok-text); background: var(--ok-soft); border-color: var(--ok-mid); }
+.ob-badge.is-warn { color: var(--warn);     background: var(--warn-soft); border-color: var(--warn); }
+.ob-badge.is-err  { color: var(--err);      background: var(--err-soft); border-color: var(--err-soft); }
+.ob-badge.is-dim  { color: var(--t2);       background: transparent; border-color: var(--b2); }
+
+/* OB M1 UI direction: unmanned sci-fi communication cockpit + chat-primary control surface. */
+
+/* Cockpit V2 shell overrides — reactive communication vessel */
+.ob-shell {
+  isolation: isolate;
+}
+.ob-shell::before {
+  inset: -2% !important;
+  background: linear-gradient(90deg, rgba(3,4,10,.80), rgba(8,8,18,.50) 28%, rgba(8,8,18,.10) 57%, rgba(4,5,12,.72)), url('/cockpit-map-no-seat.png') center/cover no-repeat !important;
+  opacity: .82 !important;
+  filter: saturate(.96) contrast(1.12) brightness(1.08) !important;
+  transform: scale(1.025) !important;
+  z-index: 0;
+}
+.ob-shell::after {
+  background: radial-gradient(circle at 51% 16%, rgba(100,212,198,.14), transparent 22%), radial-gradient(circle at 67% 68%, rgba(146,120,242,.15), transparent 36%), linear-gradient(180deg, rgba(2,3,9,.30), rgba(2,3,9,.74)) !important;
+  z-index: 0;
+}
+.ob-sidebar {
+  background: linear-gradient(180deg, rgba(12,12,28,.88), rgba(8,8,18,.70)) !important;
+  z-index: 2 !important;
+  backdrop-filter: blur(18px) saturate(1.12) !important;
+  -webkit-backdrop-filter: blur(18px) saturate(1.12) !important;
+  box-shadow: inset -1px 0 0 rgba(255,255,255,.065), 20px 0 70px rgba(0,0,0,.34) !important;
+}
+.ob-main {
+  z-index: 2 !important;
+  background: linear-gradient(180deg, rgba(8,8,20,.04), rgba(8,8,20,.18)) !important;
+  padding: 22px 24px 58px;
+}
+.ob-welcome {
+  border: 1px solid rgba(205,211,255,.14);
+  border-radius: 28px;
+  background: linear-gradient(145deg, rgba(14,14,32,.42), rgba(8,8,18,.22));
+  backdrop-filter: blur(12px);
+  box-shadow: 0 24px 80px rgba(0,0,0,.28);
+  max-width: 520px;
+  margin: auto;
+}
+
+/* Cockpit V2 preview parity — bring validated static composition back to live shell */
+.ob-brand::after {
+  content: "COMMAND VESSEL";
+  position: absolute;
+  left: 14px;
+  bottom: -18px;
+  color: rgba(164,165,178,.54);
+  font: 800 9px var(--fm);
+  letter-spacing: .18em;
+}
+.ob-agent-scroll {
+  padding-top: 28px !important;
+}
+.ob-item {
+  min-height: 58px;
+  border-radius: 18px !important;
+  border-color: rgba(205,211,255,.08) !important;
+}
+.ob-item.can-click:hover,
+.ob-item.selected {
+  transform: translateX(2px);
+  box-shadow: 0 16px 44px rgba(0,0,0,.18), inset 0 1px 0 rgba(255,255,255,.07);
+}
+.ob-main::before {
+  content: "COMMAND CORE";
+  position: absolute;
+  top: 18px;
+  left: 30px;
+  z-index: 2;
+  color: var(--vessel-cyan);
+  font: 900 10px var(--fm);
+  letter-spacing: .18em;
+  opacity: .82;
+}
+.ob-main::after {
+  content: "GATEWAY / ROUTE / EVIDENCE";
+  position: absolute;
+  top: 18px;
+  right: 30px;
+  z-index: 2;
+  color: rgba(164,165,178,.62);
+  font: 800 10px var(--fm);
+  letter-spacing: .14em;
+}
+.ob-welcome {
+  min-height: 360px;
+  position: relative;
+  overflow: hidden;
+}
+/* Cockpit V2 live chat sidecars — real target bay and evidence bay */
+.chat-shell{padding-left:clamp(178px,18vw,250px);padding-right:clamp(190px,19vw,280px)}
+.ch-sidecar{position:absolute;z-index:2;top:96px;width:clamp(158px,16vw,230px);border:1px solid rgba(205,211,255,.13);border-radius:22px;background:linear-gradient(145deg,rgba(14,14,32,.62),rgba(6,7,16,.36));box-shadow:0 24px 70px rgba(0,0,0,.30),inset 0 1px 0 rgba(255,255,255,.08);backdrop-filter:blur(18px) saturate(1.14);-webkit-backdrop-filter:blur(18px) saturate(1.14);padding:14px;overflow:hidden}
+.ch-sidecar::before{content:"";position:absolute;inset:0;pointer-events:none;background:linear-gradient(110deg,rgba(255,255,255,.08),transparent 34%,rgba(146,120,242,.08)),linear-gradient(90deg,rgba(100,212,198,.11),transparent 28%,rgba(146,120,242,.14));mix-blend-mode:screen;opacity:.38}
+.ch-target{left:16px}.ch-evidence{right:16px}.ch-bay-kicker{position:relative;color:var(--vessel-cyan);font:900 9px var(--fm);letter-spacing:.18em;margin-bottom:10px}.ch-sidecar strong{position:relative;display:block;color:var(--t1);font:800 17px var(--fd);letter-spacing:-.02em;margin-bottom:5px}.ch-sidecar span{position:relative;display:block;color:var(--t2);font:600 11px var(--fs);line-height:1.45}.ch-bay-grid{position:relative;display:grid;grid-template-columns:minmax(0,.8fr) minmax(0,1.2fr);gap:8px 10px;margin-top:14px;padding-top:13px;border-top:1px solid rgba(205,211,255,.10)}.ch-bay-grid i{color:var(--t3);font:900 9px var(--fm);letter-spacing:.12em;font-style:normal}.ch-bay-grid b{color:var(--t1);font:800 10px var(--fm);text-align:right;overflow:hidden;text-overflow:ellipsis}.ch-evidence .ch-bay-grid b{color:var(--ac-text)}@media(max-width:1180px){.chat-shell{padding-left:0;padding-right:0}.ch-sidecar{display:none}}
+
+
+
+/* Cockpit V2.1 ? command-vessel depth and live route feedback */
+.ch-command-island{position:absolute;z-index:3;top:78px;left:50%;width:min(430px,42vw);min-height:38px;display:grid;grid-template-columns:18px minmax(0,auto);grid-template-rows:1fr 1fr;column-gap:9px;align-items:center;padding:7px 15px 7px 12px;border:1px solid rgba(205,211,255,.13);border-radius:999px;background:linear-gradient(145deg,rgba(17,18,38,.62),rgba(6,7,16,.38));box-shadow:inset 0 1px 0 rgba(255,255,255,.10),0 18px 56px rgba(0,0,0,.22);backdrop-filter:blur(18px) saturate(1.16);-webkit-backdrop-filter:blur(18px) saturate(1.16);transform:translateX(-50%);overflow:hidden}.ch-command-island strong{color:var(--t1);font:900 10px var(--fm);letter-spacing:.13em}.ch-command-island span{color:rgba(164,165,178,.72);font:700 9px var(--fm);letter-spacing:.06em}
+.ch-route-pulse{position:absolute;z-index:2;left:clamp(176px,18vw,250px);right:clamp(190px,19vw,280px);top:50%;height:1px;pointer-events:none;opacity:.54;background:linear-gradient(90deg,transparent,rgba(100,212,198,.26),rgba(205,211,255,.18),transparent);transform:translateY(-50%)}.ch-route-pulse span{display:block;width:28%;height:100%;background:linear-gradient(90deg,transparent,rgba(205,211,255,.62),rgba(100,212,198,.50),transparent);transform:translateX(-120%);opacity:0}.ch-route-pulse.is-firing span{animation:ch-route-pulse .9s var(--ease) both}
+.ch-sidecar{transition:border-color var(--dur-base) var(--ease),background var(--dur-base) var(--ease),transform var(--dur-base) var(--ease)}.ch-sidecar::after{content:"";position:absolute;left:14px;right:14px;top:34px;height:1px;background:linear-gradient(90deg,transparent,rgba(100,212,198,.38),rgba(146,120,242,.30),transparent);opacity:.54}.ch-sidecar[data-state="ready"]{border-color:rgba(100,212,198,.20);transform:translateY(-1px)}.ch-sidecar[data-state="routing"]{border-color:rgba(146,120,242,.24)}.ch-sidecar[data-state="offline"]{filter:grayscale(.3);opacity:.82}.ch-evidence[data-state="ready"] .ch-bay-kicker,.ch-target[data-state="ready"] .ch-bay-kicker{color:var(--ac-text)}.ch-evidence[data-state="routing"] .ch-bay-kicker{color:var(--ac-bright)}
+@media(max-width:1180px){.ch-command-island{top:86px;width:min(420px,72vw)}.ch-route-pulse{left:22px;right:22px}}@media(prefers-reduced-motion:reduce){.ch-command-island i,.ch-route-pulse.is-firing span{animation-duration:.001ms!important;animation-iteration-count:1!important}}
+
+
+/* Cockpit V2.3 - command screen depth, evidence rail, and non-neon telemetry polish */
+.chat-shell {
+  isolation: isolate;
+}
+.chat-shell::after {
+  content: "";
+  position: absolute;
+  z-index: 0;
+  left: clamp(172px, 18vw, 248px);
+  right: clamp(184px, 19vw, 272px);
+  top: 92px;
+  bottom: 92px;
+  pointer-events: none;
+  border: 1px solid rgba(205,211,255,.075);
+  border-radius: 28px;
+  background:
+    linear-gradient(120deg, transparent 0 32%, rgba(255,255,255,.045) 32.4%, transparent 34%),
+    repeating-linear-gradient(90deg, rgba(205,211,255,.032) 0 1px, transparent 1px 78px),
+    repeating-linear-gradient(0deg, rgba(205,211,255,.026) 0 1px, transparent 1px 42px);
+  mask-image: linear-gradient(180deg, transparent, #000 12%, #000 86%, transparent);
+  opacity: .52;
+}
+.chat-topbar,
+.chat-scroll,
+.chat-input-wrap,
+.ch-command-island,
+.ch-sidecar,
+#ch-new-msg-banner {
+  position: relative;
+  z-index: 1;
+}
+.chat-scroll {
+  position: relative;
+  margin: 0 clamp(8px, 1.2vw, 18px) 8px;
+  border: 1px solid rgba(205,211,255,.075);
+  border-radius: 30px;
+  background:
+    radial-gradient(circle at 50% 0%, rgba(100,212,198,.07), transparent 32%),
+    linear-gradient(180deg, rgba(8,8,20,.28), rgba(5,5,12,.18));
+  box-shadow: inset 0 1px 0 rgba(255,255,255,.045), inset 0 -1px 0 rgba(0,0,0,.26);
+}
+.chat-thread {
+  max-width: 920px;
+  padding: 56px 8px 42px;
+}
+.chat-empty.command-empty {
+  position: relative;
+  max-width: 580px;
+  border-radius: 28px;
+  padding: 34px 36px 28px;
+  border-color: rgba(205,211,255,.12);
+  background:
+    linear-gradient(145deg, rgba(15,15,34,.50), rgba(7,8,17,.28)),
+    radial-gradient(circle at 18% 0%, rgba(100,212,198,.12), transparent 42%);
+  box-shadow: inset 0 1px 0 rgba(255,255,255,.09), 0 34px 90px rgba(0,0,0,.24);
+  overflow: hidden;
+}
+.chat-empty.command-empty::before {
+  content: "";
+  position: absolute;
+  inset: 0;
+  pointer-events: none;
+  background:
+    linear-gradient(108deg, rgba(255,255,255,.10), transparent 28%, rgba(146,120,242,.09) 74%, transparent),
+    repeating-linear-gradient(90deg, transparent 0 56px, rgba(205,211,255,.035) 57px 58px);
+  mix-blend-mode: screen;
+  opacity: .46;
+}
+.chat-empty.command-empty > * {
+  position: relative;
+  z-index: 1;
+}
+.command-empty-grid {
+  display: grid;
+  grid-template-columns: repeat(3, minmax(0, 1fr));
+  gap: 8px;
+  margin-top: 18px;
+}
+.command-empty-grid span {
+  height: 30px;
+  display: grid;
+  place-items: center;
+  border: 1px solid rgba(205,211,255,.11);
+  border-radius: 999px;
+  color: rgba(205,211,255,.70);
+  background: rgba(255,255,255,.026);
+  font: 850 9px var(--fm);
+  letter-spacing: .12em;
+}
+.ch-evidence {
+  top: 238px;
+}
+.ch-sidecar[data-state="routing"] {
+  background: linear-gradient(145deg, rgba(22,17,43,.68), rgba(7,8,17,.40));
+}
+.ch-sidecar[data-state="ready"]::after,
+.ch-sidecar[data-state="routing"]::after {
+  opacity: .82;
+}
+.ch-telemetry {
+  display: inline-flex;
+  flex-wrap: wrap;
+  gap: 4px;
+  margin-left: 2px;
+}
+.ch-telemetry span {
+  display: inline-flex;
+  align-items: center;
+  min-height: 18px;
+  padding: 0 6px;
+  border: 1px solid rgba(205,211,255,.10);
+  border-radius: 999px;
+  color: rgba(240,241,246,.78);
+  background: rgba(5,6,14,.34);
+  font: 800 9px var(--fm);
+  letter-spacing: .02em;
+}
+.ch-msg-status.sending {
+  border-color: rgba(100,212,198,.14);
+  background: rgba(100,212,198,.07);
+}
+.ch-msg-status.retrying {
+  border-color: rgba(210,170,98,.18);
+  background: rgba(210,170,98,.08);
+}
+.chat-input-inner {
+  box-shadow: inset 0 1px 0 rgba(255,255,255,.07), 0 20px 70px rgba(0,0,0,.26);
+}
+@media(max-width:1180px){
+  .chat-shell::after{left:18px;right:18px}
+  .chat-thread{padding-top:64px}
+}
+@media(max-width:760px){
+  .chat-shell::after{display:none}
+  .chat-scroll{margin:0;border-radius:0;border-left:0;border-right:0}
+  .command-empty-grid{grid-template-columns:1fr}
+}
+

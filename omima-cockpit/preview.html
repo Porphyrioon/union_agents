@@ -1,0 +1,1268 @@
+<!DOCTYPE html>
+<html lang="zh-CN">
+<head>
+  <meta charset="UTF-8" />
+  <meta name="viewport" content="width=device-width, initial-scale=1.0" />
+  <title>掌斡 (omima-cockpit) — 设计终稿预览</title>
+  <link rel="preconnect" href="https://fonts.googleapis.com" />
+  <link rel="preconnect" href="https://fonts.gstatic.com" crossorigin />
+  <link rel="stylesheet"
+    href="https://fonts.googleapis.com/css2?family=Cabinet+Grotesk:wght@500;600;700;800&family=Inter:wght@400;500;600;700&family=JetBrains+Mono:wght@400;500;600&display=swap" />
+  <style>
+    /* ═══════════════════════════════════════════════════════
+       CANONICAL TOKENS — copied verbatim from src/global.css.
+       Do not edit here. Update global.css instead.
+       ═══════════════════════════════════════════════════════ */
+    :root {
+      --bg-1: #05050a; --bg-2: #080817; --bg-3: #11101d; --bg-4: #151426; --bg-5: #1b1930;
+      --bg-translucent: rgba(8, 8, 23, 0.78);
+      --bg-translucent-soft: rgba(12, 12, 22, 0.58);
+      --t1: #f0f1f6; --t2: #a4a5b2; --t3: #696b78;
+      --b1: rgba(196, 199, 211, 0.10); --b2: rgba(196, 199, 211, 0.18); --b3: rgba(196, 199, 211, 0.32);
+      --ac: #9278f2; --ac-soft: rgba(146, 120, 242, 0.12); --ac-mid: rgba(146, 120, 242, 0.22);
+      --ac-bright: #a99afb; --ac-text: #b8a8ff; --ac-glow: 0 0 18px rgba(146, 120, 242, 0.22);
+      --ok: #64d4c6; --ok-soft: rgba(100, 212, 198, 0.12); --ok-mid: rgba(100, 212, 198, 0.22); --ok-text: #79d69d;
+      --warn: #d2aa62; --warn-soft: rgba(210, 170, 98, 0.12);
+      --err: #e56d67; --err-soft: rgba(229, 109, 103, 0.12);
+      --fs: "Inter", "Segoe UI", "Microsoft YaHei UI", system-ui, -apple-system, sans-serif;
+      --fd: "Cabinet Grotesk", "Inter Tight", "Inter", "Segoe UI Variable Display", "Segoe UI", system-ui, sans-serif;
+      --fm: "JetBrains Mono", "Cascadia Code", "Fira Code", "Consolas", "SF Mono", monospace;
+      --r-sm: 8px; --r-md: 12px; --r-lg: 16px; --r-pill: 999px;
+      --ease: cubic-bezier(0.22, 0.61, 0.36, 1);
+      --dur-fast: 120ms; --dur-base: 180ms; --dur-slow: 280ms;
+    }
+    *,*::before,*::after{box-sizing:border-box;margin:0;padding:0}
+    html,body{background:var(--bg-1);color:var(--t1);font-family:var(--fs);-webkit-font-smoothing:antialiased}
+    body{padding:32px 24px 64px;min-height:100vh}
+
+    /* ── Preview chrome (not part of app) ── */
+    .pv-head{max-width:1400px;margin:0 auto 24px}
+    .pv-kicker{font:700 10px var(--fm);letter-spacing:.14em;text-transform:uppercase;color:var(--ac);margin-bottom:8px}
+    .pv-h1{font-family:var(--fd);font-size:30px;font-weight:750;letter-spacing:-.01em;color:var(--t1)}
+    .pv-meta{margin-top:8px;color:var(--t2);font-size:13px;line-height:1.6;max-width:780px}
+    .pv-meta code{font-family:var(--fm);font-size:11px;background:var(--bg-2);padding:1px 5px;border-radius:3px;color:var(--ac-text);border:1px solid var(--b1)}
+
+    .pv-grid{max-width:1400px;margin:0 auto;display:grid;grid-template-columns:repeat(2,minmax(0,1fr));gap:20px}
+    @media (max-width:980px){.pv-grid{grid-template-columns:1fr}}
+    .pv-card{border:1px solid var(--b1);border-radius:var(--r-md);background:var(--bg-translucent-soft);overflow:hidden;display:flex;flex-direction:column}
+    .pv-card-head{padding:12px 16px;display:flex;align-items:center;justify-content:space-between;border-bottom:1px solid var(--b1);background:rgba(255,255,255,.018)}
+    .pv-card-title{font:700 12px var(--fs);color:var(--t1)}
+    .pv-card-tag{font:700 9px var(--fm);text-transform:uppercase;letter-spacing:.12em;color:var(--ac);padding:3px 7px;border:1px solid var(--ac-mid);border-radius:999px;background:var(--ac-soft)}
+    .pv-frame{height:480px;overflow:hidden;position:relative;background:var(--bg-1)}
+    .pv-frame.tall{height:560px}
+    .pv-frame .mock{position:absolute;inset:0;transform-origin:0 0}
+
+    /* ── Reused primitives (mirror global.css) ── */
+    .ob-btn{height:32px;padding:0 12px;border-radius:var(--r-md);border:1px solid var(--b1);background:var(--bg-translucent-soft);color:var(--t2);font:650 12px var(--fs);display:inline-flex;align-items:center;gap:6px;cursor:default}
+    .ob-btn:hover{border-color:var(--ac-mid);background:var(--ac-soft);color:var(--t1)}
+    .ob-btn-primary{background:var(--ac-soft);border-color:var(--ac-mid);color:var(--ac-bright)}
+    .ob-pill{display:inline-flex;height:22px;align-items:center;padding:0 9px;border-radius:var(--r-pill);border:1px solid var(--b1);font:750 10px var(--fm);color:var(--t2);background:transparent}
+    .ob-pill.is-accent{color:var(--ac-bright);border-color:var(--ac-mid);background:var(--ac-soft)}
+    .ob-pill.is-ok{color:var(--ok-text);border-color:var(--ok-mid);background:var(--ok-soft)}
+    .ob-pill.is-warn{color:var(--warn);border-color:var(--warn-soft)}
+    .ob-pill.is-err{color:var(--err);border-color:var(--err-soft)}
+    .ob-dot{width:7px;height:7px;border-radius:999px;background:var(--t3);display:inline-block}
+    .ob-dot.is-ok{background:var(--ok);box-shadow:0 0 8px var(--ok)}
+    .ob-dot.is-warn{background:var(--warn);box-shadow:0 0 8px var(--warn)}
+    .ob-dot.is-err{background:var(--err);box-shadow:0 0 8px var(--err)}
+    .ob-dot.is-ac{background:var(--ac);box-shadow:0 0 8px var(--ac)}
+
+    /* ── Single-tone avatar (Trae style). Status shown by dot, not fill. ── */
+    .av{width:32px;height:32px;border-radius:10px;display:flex;align-items:center;justify-content:center;color:var(--t1);font-weight:760;font-size:11px;letter-spacing:.02em;flex-shrink:0;box-shadow:inset 0 1px 0 rgba(255,255,255,.10),inset 0 -1px 0 rgba(0,0,0,.20);position:relative}
+    .av.lg{width:44px;height:44px;font-size:14px;border-radius:10px}
+    .av.sm{width:28px;height:28px;font-size:10px;border-radius:8px}
+    .av.on{background:var(--bg-3);color:var(--t1)}
+    .av.off{background:rgba(255,255,255,.035);color:var(--t3);box-shadow:inset 0 1px 0 rgba(255,255,255,.04)}
+    .av-dot{position:absolute;bottom:-1px;right:-1px;width:9px;height:9px;border-radius:999px;border:2px solid var(--bg-2)}
+    .av-dot.ok{background:var(--ok)}.av-dot.busy{background:var(--warn)}.av-dot.off{background:var(--t3)}
+    .av.sel{outline:2px solid var(--ac-mid);outline-offset:1px}
+
+    /* ── Mock: 1. Splash (canvas globe + starfield) ── */
+    .m-splash{display:flex;align-items:center;justify-content:center;position:relative;background:linear-gradient(145deg,#05050a 0%,#080817 54%,#06050d 100%)}
+    .m-splash canvas{position:absolute;inset:0;width:100%;height:100%;z-index:1}
+    .m-splash .wm{position:relative;z-index:3;font:640 38px/1.08 var(--fd),var(--fs);color:#f4f5fb;text-shadow:0 0 30px rgba(146,120,242,.14),0 0 84px rgba(100,212,198,.04);letter-spacing:-.01em;margin-top:-40px}
+    .m-splash .wm .ac{color:#9278f2;font-weight:640}
+    .m-splash .sub{position:relative;z-index:3;margin-top:10px;text-align:center;font:430 11px var(--fs);color:#9a9ca8;letter-spacing:.10em}
+    .m-splash .cue{position:absolute;bottom:28px;left:50%;transform:translateX(-50%);z-index:3;display:flex;flex-direction:column;align-items:center;gap:8px;opacity:.7}
+    .m-splash .cue-txt{font:560 9px var(--fm);letter-spacing:.18em;color:#a99afb}
+    .m-splash .cue-ring{width:30px;height:30px;border-radius:50%;border:1px solid var(--ac-mid);background:rgba(12,12,22,.42);display:flex;align-items:center;justify-content:center;color:#a99afb;font-size:12px;transform:rotate(90deg)}
+    .m-splash .strip{position:absolute;bottom:28px;right:24px;z-index:3;display:flex;flex-direction:column;gap:6px;align-items:flex-end}
+    .m-splash .strip span{font:430 9px var(--fs);color:#9a9ca8;display:flex;align-items:center;gap:7px}
+    .m-splash .strip .d{width:5px;height:5px;border-radius:50%}
+    .m-splash .strip .d.a{background:#9278f2;box-shadow:0 0 8px #9278f2}
+    .m-splash .strip .d.o{background:#64d4c6;box-shadow:0 0 8px #64d4c6}
+    .m-splash .strip .d.w{background:#d2aa62;box-shadow:0 0 8px #d2aa62}
+
+    /* ── Mock: 2. Entry (agent picker) — refined topbar ── */
+    .m-entry{height:100%;display:flex;flex-direction:column;background:radial-gradient(circle at 42% 18%,var(--ac-soft),transparent 34%),linear-gradient(145deg,var(--bg-1) 0%,var(--bg-2) 54%,var(--bg-1) 100%);color:var(--t1);position:relative}
+    .m-entry::before{content:"";position:absolute;inset:0;background-image:radial-gradient(circle,rgba(168,154,251,.08) 1px,transparent 1.4px);background-size:36px 36px;-webkit-mask-image:radial-gradient(ellipse 80% 60% at 50% 30%,#000 25%,transparent 100%);mask-image:radial-gradient(ellipse 80% 60% at 50% 30%,#000 25%,transparent 100%);pointer-events:none;z-index:0}
+    .m-entry>*{position:relative;z-index:1}
+    .m-entry .top{height:54px;display:flex;align-items:center;justify-content:space-between;padding:0 20px;border-bottom:1px solid var(--b1);background:var(--bg-translucent);position:relative;flex-shrink:0}
+    .m-entry .top::after{content:"";position:absolute;left:20px;right:20px;top:0;height:1px;background:linear-gradient(90deg,transparent,var(--ac-mid) 50%,transparent);opacity:.5}
+    .m-entry .brand{display:flex;align-items:center;gap:10px}
+    .m-entry .brand-logo{width:24px;height:24px;border-radius:7px;background:linear-gradient(135deg,#a99afb,#9278f2);box-shadow:0 0 14px var(--ac-mid);display:flex;align-items:center;justify-content:center;color:#fff;font-weight:780;font-size:10px}
+    .m-entry .brand-name{font-family:var(--fd);font-size:14px;font-weight:750;letter-spacing:-.01em}
+    .m-entry .brand-ver{font:600 10px var(--fm);color:var(--t3);margin-left:2px}
+    .m-entry .status{display:flex;align-items:center;gap:7px;font:600 11px var(--fm);color:var(--t2)}
+    .m-entry .main{flex:1;padding:24px 28px;overflow:hidden;display:flex;flex-direction:column;min-height:0}
+    .m-entry .kicker{font:700 10px var(--fm);letter-spacing:.14em;text-transform:uppercase;color:var(--ac);margin-bottom:6px}
+    .m-entry .head{font-family:var(--fd);font-size:24px;font-weight:750;letter-spacing:0;line-height:1.1}
+    .m-entry .sub{margin-top:6px;color:var(--t2);font-size:12px}
+    .m-entry .toolbar{display:flex;align-items:flex-end;justify-content:space-between;margin-bottom:18px;gap:16px;flex-shrink:0}
+    .m-entry .acts{display:flex;gap:8px}
+    .m-entry .grid{display:grid;grid-template-columns:repeat(auto-fill,minmax(180px,1fr));gap:10px;overflow:hidden}
+    .m-entry .card{height:96px;border-radius:var(--r-md);border:1px solid var(--b1);background:var(--bg-translucent-soft);padding:12px;display:flex;flex-direction:column;justify-content:space-between;transition:all .16s;position:relative}
+    .m-entry .card.online{cursor:pointer}
+    .m-entry .card.online:hover{border-color:var(--ac-mid);background:rgba(24,22,40,.74);transform:translateY(-1px)}
+    .m-entry .card.offline{opacity:.44}
+    .m-entry .card .row{display:flex;gap:10px;min-width:0}
+    .m-entry .card .nm{font-size:13px;font-weight:750;color:var(--t1);white-space:nowrap;overflow:hidden;text-overflow:ellipsis}
+    .m-entry .card .role{margin-top:2px;font-size:11px;color:var(--t2);white-space:nowrap;overflow:hidden;text-overflow:ellipsis}
+    .m-entry .card .id{margin-top:3px;font:600 9px var(--fm);color:var(--t3)}
+    .m-entry .card .foot{display:flex;align-items:center;justify-content:space-between;gap:8px}
+    .m-entry .card .open{font-size:10px;font-weight:750;color:var(--ac-bright)}
+
+    /* ── Mock: 3. Wizard ── */
+    .m-wiz{height:100%;display:flex;flex-direction:column;align-items:center;background:radial-gradient(ellipse 40% 35% at 50% 40%,var(--ac-soft) 0%,transparent 60%);color:var(--t1);padding:24px 24px 18px;gap:14px}
+    .m-wiz .wm{font-family:var(--fd);font-size:20px;font-weight:700;letter-spacing:-.01em}
+    .m-wiz .wm .ac{color:var(--ac)}
+    .m-wiz .lead{font-size:11px;color:var(--t2);margin-top:3px;text-align:center}
+    .m-wiz .progress{display:flex;width:100%;max-width:700px;gap:0}
+    .m-wiz .progress .seg{flex:1;height:3px;background:var(--b1);border-radius:2px}
+    .m-wiz .progress .seg.done{background:var(--ac);box-shadow:0 0 6px var(--ac-mid)}
+    .m-wiz .progress .seg.current{background:var(--ac-mid)}
+    .m-wiz .steps{display:flex;width:100%;max-width:700px;justify-content:space-between;margin-top:-6px}
+    .m-wiz .steps .ps{font-size:9px;color:var(--t3);text-align:center;width:74px;display:flex;flex-direction:column;align-items:center;gap:2px}
+    .m-wiz .steps .ps.active{color:var(--ac);font-weight:600}
+    .m-wiz .steps .ps.done{color:var(--ok-text)}
+    .m-wiz .steps .ps .ic{width:16px;height:16px;display:flex;align-items:center;justify-content:center}
+    .m-wiz .steps .ps .ic svg{width:14px;height:14px}
+    .m-wiz .card{flex:1;width:100%;max-width:700px;background:radial-gradient(circle,rgba(168,154,251,.05) 1px,transparent 1.4px) 0 0/18px 18px,rgba(12,12,22,.62);backdrop-filter:blur(18px) saturate(1.2);border:1px solid var(--b1);border-radius:var(--r-lg);padding:22px 26px;display:flex;flex-direction:column;gap:14px;overflow:hidden;position:relative;box-shadow:inset 0 1px 0 rgba(255,255,255,.04),0 16px 48px rgba(0,0,0,.22)}
+    .m-wiz .card .ttl{font-family:var(--fd);font-size:14px;font-weight:600;color:var(--ac);display:flex;align-items:center;gap:8px}
+    .m-wiz .card .desc{font-size:10px;color:var(--t3);margin-top:-10px}
+    .m-wiz .row{display:flex;gap:10px}
+    .m-wiz .col{flex:1;display:flex;flex-direction:column;gap:4px}
+    .m-wiz .label{font-size:9px;text-transform:uppercase;letter-spacing:.08em;color:var(--t3)}
+    .m-wiz .input{height:34px;padding:0 10px;background:var(--bg-1);border:1px solid var(--b1);border-radius:var(--r-sm);color:var(--t1);font:650 11px var(--fs)}
+    .m-wiz .input.mono{font-family:var(--fm);font-size:10px}
+    .m-wiz .toggle{display:flex;align-items:center;justify-content:space-between;padding:8px 12px;background:var(--bg-translucent-soft);border:1px solid var(--b1);border-radius:var(--r-sm)}
+    .m-wiz .toggle .t-label{font-size:12px;font-weight:500}
+    .m-wiz .toggle .t-desc{font-size:9px;color:var(--t3);margin-top:1px}
+    .m-wiz .sw{position:relative;width:38px;height:22px;flex-shrink:0}
+    .m-wiz .sw input{opacity:0;width:0;height:0}
+    .m-wiz .sw .sl{position:absolute;cursor:pointer;inset:0;background:var(--bg-3);border:1px solid var(--b1);border-radius:11px}
+    .m-wiz .sw .sl::before{content:'';position:absolute;height:14px;width:14px;left:3px;bottom:3px;background:var(--t3);border-radius:50%;transition:.3s}
+    .m-wiz .sw input:checked+.sl{background:var(--ac-soft);border-color:var(--ac-mid)}
+    .m-wiz .sw input:checked+.sl::before{background:var(--ac);transform:translateX(16px);box-shadow:0 0 6px var(--ac-mid)}
+    .m-wiz .chips{display:flex;flex-wrap:wrap;gap:6px}
+    .m-wiz .chip{font-size:11px;padding:5px 12px;border-radius:var(--r-sm);border:1px solid var(--b2);background:var(--bg-translucent-soft);color:var(--t2)}
+    .m-wiz .chip.sel{border-color:var(--ac);background:var(--ac-soft);color:var(--ac);box-shadow:0 0 8px var(--ac-soft)}
+    .m-wiz .foot{width:100%;max-width:700px;height:42px;flex-shrink:0;display:flex;align-items:center;justify-content:space-between;padding:0 4px}
+    .m-wiz .indic{font:600 10px var(--fm);color:var(--t3)}
+
+    /* ── Mock: 4. Shell + Welcome (single-tone avatars) ── */
+    .m-shell{height:100%;display:flex;background:radial-gradient(circle at 42% 18%,var(--ac-soft),transparent 34%),linear-gradient(145deg,var(--bg-1) 0%,var(--bg-2) 48%,var(--bg-1) 100%);color:var(--t1)}
+    .m-shell .side{width:230px;flex-shrink:0;display:flex;flex-direction:column;background:var(--bg-translucent);border-right:1px solid var(--b1);position:relative}
+    .m-shell .side::after{content:"";position:absolute;top:54px;bottom:0;left:0;right:0;background-image:radial-gradient(circle,rgba(168,154,251,.05) 1px,transparent 1.4px);background-size:24px 24px;pointer-events:none;opacity:.4}
+    .m-shell .side>*{position:relative;z-index:1}
+    .m-shell .side .brand{height:54px;padding:0 14px;display:flex;align-items:center;gap:9px;border-bottom:1px solid var(--b1);background:rgba(7,7,14,.72);position:relative}
+    .m-shell .side .brand::after{content:"";position:absolute;left:14px;right:14px;top:0;height:1px;background:linear-gradient(90deg,transparent,var(--ac-mid) 50%,transparent);opacity:.5}
+    .m-shell .side .logo{width:22px;height:22px;border-radius:7px;background:linear-gradient(135deg,#a99afb,#9278f2);box-shadow:0 0 12px var(--ac-mid);display:flex;align-items:center;justify-content:center;color:#fff;font-weight:780;font-size:9px}
+    .m-shell .side .bn{font-family:var(--fd);font-size:13px;font-weight:750;letter-spacing:-.01em}
+    .m-shell .side .bt{font:600 9px var(--fm);color:var(--t2);margin-left:auto}
+    .m-shell .side .list{flex:1;padding:8px;overflow:hidden;min-height:0}
+    .m-shell .side .it{display:flex;align-items:center;gap:9px;padding:8px 10px;margin-bottom:5px;border:1px solid transparent;border-radius:var(--r-md);background:rgba(12,12,22,.24);position:relative;transition:background .15s,border-color .15s}
+    .m-shell .side .it.sel{background:var(--ac-soft);border-color:var(--ac-mid)}
+    .m-shell .side .it.sel::before{content:'';position:absolute;left:4px;top:9px;bottom:9px;width:3px;background:var(--ac);border-radius:999px}
+    .m-shell .side .it.dim{opacity:.42}
+    .m-shell .side .ni{flex:1;min-width:0}
+    .m-shell .side .nm{font-size:12px;font-weight:650;white-space:nowrap;overflow:hidden;text-overflow:ellipsis;color:var(--t1)}
+    .m-shell .side .nr{font-size:10px;color:var(--t3);white-space:nowrap;overflow:hidden;text-overflow:ellipsis;margin-top:1px}
+    .m-shell .side .nav{border-top:1px solid var(--b1);padding:8px;background:rgba(8,8,23,.70);position:relative;z-index:1}
+    .m-shell .side .nb{width:100%;height:30px;padding:0 9px;border-radius:var(--r-md);border:1px solid var(--b1);background:rgba(12,12,22,.42);color:var(--t2);font:650 11px var(--fs);display:flex;align-items:center;gap:6px;margin-top:5px}
+    .m-shell .main{flex:1;display:flex;flex-direction:column;background:radial-gradient(circle at 52% 34%,var(--ac-soft),transparent 28%);align-items:center;justify-content:center;text-align:center;padding:24px}
+    .m-shell .main .ico{width:48px;height:48px;display:flex;align-items:center;justify-content:center;color:var(--ac);opacity:.7;margin-bottom:8px}
+    .m-shell .main .ico svg{width:100%;height:100%}
+    .m-shell .main .t1{font-family:var(--fd);font-size:16px;font-weight:600;color:var(--t1);letter-spacing:-.01em}
+    .m-shell .main .h1{font:600 10px var(--fm);color:var(--t3);letter-spacing:.04em;margin-top:6px}
+
+    /* ── Mock: 5. Chat — Trae-style topbar + pill composer ── */
+    .m-chat{height:100%;display:flex;flex-direction:column;background:radial-gradient(circle at 55% 18%,rgba(111,91,215,.16),transparent 36%),linear-gradient(180deg,#080817 0%,#070713 58%,#06050d 100%);color:#f0f1f6;position:relative}
+    .m-chat::before{content:"";position:absolute;inset:60px 0 0 0;background-image:radial-gradient(circle,rgba(168,154,251,.05) 1px,transparent 1.4px);background-size:30px 30px;-webkit-mask-image:radial-gradient(ellipse 70% 60% at 50% 0%,#000 25%,transparent 100%);mask-image:radial-gradient(ellipse 70% 60% at 50% 0%,#000 25%,transparent 100%);pointer-events:none;z-index:0;opacity:.7}
+    .m-chat>*{position:relative;z-index:1}
+    .m-chat .top{position:relative;height:60px;display:flex;align-items:center;justify-content:space-between;gap:14px;padding:0 18px;border-bottom:1px solid var(--b1);background:linear-gradient(180deg,rgba(15,14,30,.78),rgba(10,10,24,.55));flex-shrink:0}
+    .m-chat .top::after{content:"";position:absolute;left:18px;right:18px;top:0;height:1px;background:linear-gradient(90deg,transparent,var(--ac-mid) 50%,transparent);opacity:.6}
+    .m-chat .peer{display:flex;align-items:center;gap:11px;min-width:0}
+    .m-chat .peer .pt{font-family:var(--fd);font-size:15px;font-weight:700;letter-spacing:-.01em;color:var(--t1);line-height:1.1}
+    .m-chat .peer .pm{margin-top:3px;display:inline-flex;align-items:center;gap:6px;font:600 10.5px var(--fm);color:var(--t3);letter-spacing:.02em}
+    .m-chat .peer .pm .sep{width:2px;height:2px;border-radius:50%;background:var(--t3);opacity:.6}
+    .m-chat .peer .pm .st{color:var(--ok-text)}
+    .m-chat .acts{display:flex;align-items:center;gap:6px}
+    .m-chat .pill{height:24px;display:inline-flex;align-items:center;gap:6px;padding:0 10px;border-radius:999px;border:1px solid rgba(196,199,211,.13);background:rgba(12,12,24,.56);color:var(--t2);font:700 10.5px var(--fm)}
+    .m-chat .pill .d{width:6px;height:6px;border-radius:999px;background:currentColor}
+    .m-chat .pill.ok{border-color:var(--ok-mid);background:var(--ok-soft);color:var(--ok)}
+    .m-chat .iconbtn{width:30px;height:30px;border-radius:9px;border:1px solid transparent;background:transparent;color:var(--t3);font-size:14px;display:flex;align-items:center;justify-content:center}
+    .m-chat .close{width:30px;height:30px;border-radius:9px;border:1px solid var(--b1);background:transparent;color:var(--t3);font-size:16px;display:flex;align-items:center;justify-content:center}
+    .m-chat .scroll{flex:1;padding:18px 16px;overflow:hidden;display:flex}
+    .m-chat .thread{max-width:720px;margin:0 auto;width:100%;display:flex;flex-direction:column;justify-content:flex-end}
+    .m-chat .row{display:flex;gap:9px;margin-top:14px;align-items:flex-start}
+    .m-chat .row.u{justify-content:flex-end}
+    .m-chat .row.c{margin-top:5px}
+    .m-chat .msg{max-width:min(560px,72%);display:flex;flex-direction:column}
+    .m-chat .row.u .msg{align-items:flex-end}
+    .m-chat .meta{display:flex;gap:6px;align-items:center;margin-bottom:4px;font:600 10px var(--fm);color:var(--t3)}
+    .m-chat .row.u .meta{flex-direction:row-reverse}
+    .m-chat .bbl{border-radius:10px;padding:10px 12px;font-size:13px;line-height:1.65;border:1px solid transparent;word-break:break-word}
+    .m-chat .row.u .bbl{background:radial-gradient(circle,rgba(168,154,251,.06) 1px,transparent 1.4px) 0 0/12px 12px,rgba(146,120,242,.13);border-color:rgba(146,120,242,.26);color:#f0f1f6;border-top-right-radius:3px}
+    .m-chat .row.a .bbl{background:radial-gradient(circle,rgba(196,199,211,.04) 1px,transparent 1.4px) 0 0/12px 12px,rgba(207,211,221,.050);border-color:rgba(207,211,211,.10);color:#d9dbe5;border-top-left-radius:3px}
+    .m-chat .bbl code{background:rgba(6,6,15,.60);border:1px solid var(--b1);border-radius:4px;padding:1px 5px;font-family:var(--fm);font-size:11px;color:#d2aa62}
+    .m-chat .typing{display:inline-flex;align-items:center;gap:3px;padding:6px 0}
+    .m-chat .typing span{width:5px;height:5px;border-radius:50%;background:var(--ok);animation:t-dot 1.4s infinite}
+    .m-chat .typing span:nth-child(2){animation-delay:.2s}
+    .m-chat .typing span:nth-child(3){animation-delay:.4s}
+    @keyframes t-dot{0%,60%,100%{opacity:.25;transform:scale(.8)}30%{opacity:1;transform:scale(1.15)}}
+    /* Trae-style pill composer */
+    .m-chat .input{flex-shrink:0;padding:12px 16px 14px;border-top:1px solid var(--b1);background:linear-gradient(180deg,rgba(8,8,19,.40),rgba(8,8,19,.85))}
+    .m-chat .input-inner{max-width:720px;margin:0 auto;display:flex;align-items:flex-end;gap:6px;border:1px solid rgba(196,199,211,.14);background:rgba(15,14,30,.92);border-radius:24px;padding:8px 8px 8px 8px;box-shadow:inset 0 1px 0 rgba(255,255,255,.04),0 6px 24px rgba(0,0,0,.30)}
+    .m-chat .tool{width:34px;height:34px;border-radius:10px;color:var(--t3);font-size:16px;display:flex;align-items:center;justify-content:center;flex-shrink:0}
+    .m-chat .model{height:30px;padding:0 11px;border-radius:15px;border:1px solid var(--b1);color:var(--t2);font:600 11px var(--fm);display:inline-flex;align-items:center;gap:5px;flex-shrink:0}
+    .m-chat .ph{flex:1;color:var(--t3);font-size:13px;padding:7px 6px;line-height:1.5}
+    .m-chat .send{width:36px;height:36px;border-radius:50%;border:0;background:linear-gradient(180deg,#9e86f3,#6b54c8);color:#fff;font-size:14px;font-weight:800;display:flex;align-items:center;justify-content:center;flex-shrink:0;box-shadow:0 0 0 1px rgba(255,255,255,.05) inset,0 4px 14px rgba(146,120,242,.35)}
+
+    /* ── Mock: 6. Dashboard — dot matrix background, refined topbar ── */
+    .m-dash{height:100%;display:flex;flex-direction:column;position:relative;overflow:hidden;background:radial-gradient(circle at 44% 20%,var(--ac-soft),transparent 34%),linear-gradient(145deg,var(--bg-1) 0%,var(--bg-2) 54%,var(--bg-1) 100%);color:var(--t1)}
+    .m-dash::before{content:"";position:absolute;inset:0;background-image:radial-gradient(circle,rgba(168,154,251,.10) 1px,transparent 1.4px);background-size:28px 28px;-webkit-mask-image:radial-gradient(ellipse 80% 65% at 50% 30%,#000 25%,transparent 100%);mask-image:radial-gradient(ellipse 80% 65% at 50% 30%,#000 25%,transparent 100%);pointer-events:none;z-index:0}
+    .m-dash>*{position:relative;z-index:1}
+    .m-dash .top{height:54px;display:flex;align-items:center;justify-content:space-between;padding:0 20px;border-bottom:1px solid var(--b1);background:var(--bg-translucent);position:relative;flex-shrink:0}
+    .m-dash .top::after{content:"";position:absolute;left:20px;right:20px;top:0;height:1px;background:linear-gradient(90deg,transparent,var(--ac-mid) 50%,transparent);opacity:.5}
+    .m-dash .brand{display:flex;align-items:baseline;gap:10px}
+    .m-dash .back{font:700 11px var(--fm);color:var(--t3)}
+    .m-dash .title{font-family:var(--fd);font-size:15px;font-weight:780;color:var(--t1);letter-spacing:-.01em}
+    .m-dash .sub{font:650 10px var(--fm);color:var(--t3)}
+    .m-dash .meta{display:flex;gap:14px;align-items:center;font:650 10px var(--fm);color:var(--t3)}
+    .m-dash .body{flex:1;display:grid;grid-template-columns:minmax(360px,1fr) 240px;gap:12px;padding:12px;overflow:hidden;min-height:0}
+    .m-dash .left,.m-dash .right{min-height:0;display:flex;flex-direction:column;gap:10px}
+    .m-dash .kpis{display:grid;grid-template-columns:repeat(4,1fr);gap:8px}
+    .m-dash .kpi{min-height:72px;padding:11px;border:1px solid var(--b1);background:radial-gradient(circle,rgba(168,154,251,.04) 1px,transparent 1.4px) 0 0/16px 16px,rgba(14,13,28,.72);border-radius:12px}
+    .m-dash .kpi-l{font-size:11px;font-weight:700;color:var(--t2)}
+    .m-dash .kpi-v{margin-top:7px;font:760 22px/1 var(--fm);color:var(--t1)}
+    .m-dash .kpi-f{margin-top:6px;font:650 10px var(--fm);color:var(--t3)}
+    .m-dash .card{position:relative;border:1px solid var(--b1);background:radial-gradient(circle,rgba(168,154,251,.045) 1px,transparent 1.4px) 0 0/14px 14px,linear-gradient(180deg,rgba(24,22,40,.72),rgba(11,10,22,.66));box-shadow:inset 0 1px 0 rgba(255,255,255,.04),0 12px 36px rgba(0,0,0,.18);border-radius:14px;overflow:hidden;display:flex;flex-direction:column}
+    .m-dash .card-h{height:42px;display:flex;align-items:center;justify-content:space-between;padding:0 14px;border-bottom:1px solid var(--b1);background:linear-gradient(180deg,rgba(255,255,255,.04),rgba(255,255,255,0))}
+    .m-dash .card-t{font-size:13px;font-weight:760}
+    .m-dash .card-n{font:650 10px var(--fm);color:var(--t3)}
+    .m-dash .map{flex:1;padding:14px;display:grid;grid-template-columns:repeat(4,1fr);gap:10px;align-content:center}
+    .m-dash .flow-node{min-height:90px;border-radius:12px;border:1px solid var(--b2);background:linear-gradient(145deg,rgba(31,28,52,.86),rgba(13,12,26,.88));padding:11px;position:relative}
+    .m-dash .flow-node::after{content:'';position:absolute;top:50%;right:-11px;width:11px;border-top:1px dashed rgba(232,235,244,.28)}
+    .m-dash .flow-node:last-child::after{display:none}
+    .m-dash .flow-idx{font:800 9px var(--fm);color:var(--t3)}
+    .m-dash .flow-t{margin-top:7px;font-size:13px;font-weight:780}
+    .m-dash .flow-s{margin-top:9px;display:inline-flex;height:20px;align-items:center;padding:0 7px;border-radius:999px;border:1px solid var(--ac-mid);background:var(--ac-soft);color:var(--ac-text);font:750 9px var(--fm)}
+    .m-dash .flow-s.ok{border-color:var(--ok-mid);background:var(--ok-soft);color:var(--ok)}
+    .m-dash .flow-s.warn{border-color:var(--warn-soft);background:var(--warn-soft);color:var(--warn)}
+    .m-dash .list{padding:9px;display:flex;flex-direction:column;gap:6px;overflow:hidden}
+    .m-dash .r{min-height:42px;border:1px solid var(--b1);background:radial-gradient(circle,rgba(168,154,251,.035) 1px,transparent 1.4px) 0 0/12px 12px,rgba(12,12,22,.54);border-radius:10px;padding:8px 10px;display:flex;align-items:center;gap:8px}
+    .m-dash .r .ld{width:6px;height:6px;border-radius:999px;flex-shrink:0}
+    .m-dash .r .ld.ok{background:var(--ok);box-shadow:0 0 8px var(--ok-mid)}
+    .m-dash .r .ld.busy{background:var(--warn)}
+    .m-dash .r .ld.err{background:var(--err)}
+    .m-dash .r .rm{flex:1;min-width:0}
+    .m-dash .r .rt{font-size:12px;font-weight:720;color:var(--t1);white-space:nowrap;overflow:hidden;text-overflow:ellipsis}
+    .m-dash .r .rs{font:650 10px var(--fm);color:var(--t3);margin-top:2px;white-space:nowrap;overflow:hidden;text-overflow:ellipsis}
+    .m-dash .r .tg{height:20px;padding:0 7px;border-radius:999px;border:1px solid var(--b1);color:var(--t2);font:750 10px var(--fm);display:inline-flex;align-items:center}
+
+    /* ── Mock: 7. Timeline — refined topbar + dot matrix event cards ── */
+    .m-tl{height:100%;display:flex;flex-direction:column;background:radial-gradient(circle at 43% 18%,var(--ac-soft),transparent 34%),linear-gradient(145deg,var(--bg-1) 0%,var(--bg-2) 54%,var(--bg-1) 100%);color:var(--t1);position:relative}
+    .m-tl::before{content:"";position:absolute;inset:0;background-image:radial-gradient(circle,rgba(168,154,251,.06) 1px,transparent 1.4px);background-size:32px 32px;-webkit-mask-image:radial-gradient(ellipse 80% 60% at 50% 30%,#000 25%,transparent 100%);mask-image:radial-gradient(ellipse 80% 60% at 50% 30%,#000 25%,transparent 100%);pointer-events:none;z-index:0;opacity:.7}
+    .m-tl>*{position:relative;z-index:1}
+    .m-tl .top{height:54px;display:flex;align-items:center;justify-content:space-between;padding:0 20px;border-bottom:1px solid var(--b1);background:var(--bg-translucent);position:relative;flex-shrink:0}
+    .m-tl .top::after{content:"";position:absolute;left:20px;right:20px;top:0;height:1px;background:linear-gradient(90deg,transparent,var(--ac-mid) 50%,transparent);opacity:.5}
+    .m-tl .body{flex:1;display:grid;grid-template-columns:230px 1fr;overflow:hidden;min-height:0}
+    .m-tl .side{border-right:1px solid var(--b1);background:rgba(8,8,23,.58);display:flex;flex-direction:column}
+    .m-tl .search{padding:10px;border-bottom:1px solid var(--b1)}
+    .m-tl .si{width:100%;height:30px;border-radius:var(--r-md);border:1px solid var(--b1);background:rgba(5,5,10,.72);color:var(--t1);padding:0 10px;font:650 11px var(--fs)}
+    .m-tl .task-list{flex:1;padding:9px;overflow:hidden;display:flex;flex-direction:column;gap:6px;min-height:0}
+    .m-tl .task{border:1px solid var(--b1);background:var(--bg-translucent-soft);border-radius:var(--r-md);padding:9px;cursor:pointer}
+    .m-tl .task.act{border-color:var(--ac-mid);background:var(--ac-soft)}
+    .m-tl .tt{font-size:12px;font-weight:740;color:var(--t1);white-space:nowrap;overflow:hidden;text-overflow:ellipsis}
+    .m-tl .tm{margin-top:3px;font:650 10px var(--fm);color:var(--t3)}
+    .m-tl .main{display:flex;flex-direction:column;min-height:0}
+    .m-tl .head{height:54px;display:flex;align-items:center;justify-content:space-between;padding:0 18px;border-bottom:1px solid var(--b1);background:rgba(8,8,23,.34);flex-shrink:0}
+    .m-tl .ht{font-family:var(--fd);font-size:14px;font-weight:760;letter-spacing:-.01em}
+    .m-tl .hn{font:650 10px var(--fm);color:var(--t3);margin-top:3px}
+    .m-tl .stream{flex:1;padding:14px 16px;display:flex;flex-direction:column;gap:9px;overflow:hidden;min-height:0}
+    .m-tl .ev{display:grid;grid-template-columns:78px 1fr;gap:12px;border:1px solid var(--b1);background:radial-gradient(circle,rgba(168,154,251,.04) 1px,transparent 1.4px) 0 0/14px 14px,linear-gradient(180deg,rgba(24,22,40,.66),rgba(11,10,22,.58));border-radius:var(--r-md);padding:11px 13px;box-shadow:inset 0 1px 0 rgba(255,255,255,.03)}
+    .m-tl .ev.thinking{border-color:var(--ac-mid)}
+    .m-tl .ev.tool{border-color:var(--warn-soft)}
+    .m-tl .ev.final{border-color:var(--ok-mid)}
+    .m-tl .t{font:700 10px var(--fm);color:var(--t3);padding-top:2px}
+    .m-tl .ev-t{font-size:12px;font-weight:760;color:var(--t1)}
+    .m-tl .ev-b{margin-top:5px;font-size:11px;line-height:1.6;color:var(--t2)}
+    .m-tl .pills{display:inline-flex;gap:6px;margin-bottom:5px}
+    .m-tl .pl{display:inline-flex;height:20px;align-items:center;padding:0 7px;border-radius:999px;border:1px solid var(--b1);font:750 9px var(--fm);color:var(--t3)}
+    .m-tl .pl.thinking{color:var(--ac-bright);border-color:var(--ac-mid);background:var(--ac-soft)}
+    .m-tl .pl.tool{color:var(--warn);border-color:var(--warn-soft);background:var(--warn-soft)}
+    .m-tl .pl.final{color:var(--ok-text);border-color:var(--ok-mid);background:var(--ok-soft)}
+  </style>
+</head>
+<body>
+
+<header class="pv-head">
+  <div class="pv-kicker">omima-cockpit · design review</div>
+  <h1 class="pv-h1">掌斡 终稿 — 7 屏一览</h1>
+  <p class="pv-meta">
+    设计令牌 <code>src/global.css</code> · 字体 <code>Cabinet Grotesk / Inter / JetBrains Mono</code> ·
+    强调色 <code>#9278f2 紫</code>，状态色 <code>#64d4c6 在线 / #d2aa62 繁忙 / #e56d67 异常</code>。
+    侧边栏头像改为单色调 (Trae 风格) · 仪表盘/对话/事件卡片使用低像素点阵背景 · 启动屏保留点阵地球仪 + 星空动效 · 标题栏加入顶部强调线 · 输入框为 Pill 形态 (Trae 风格)。
+  </p>
+</header>
+
+<div class="pv-grid">
+
+  <!-- 1. Splash -->
+  <section class="pv-card">
+    <div class="pv-card-head">
+      <span class="pv-card-title">1 · 启动闪屏 (动效点阵地球仪 + 星空)</span>
+      <span class="pv-card-tag">splash</span>
+    </div>
+    <div class="pv-frame">
+      <div class="mock m-splash">
+        <canvas id="splash-canvas"></canvas>
+        <div class="wm">掌斡 <span class="ac">omima</span></div>
+        <div class="sub">omima中台 · 协作驾驶舱</div>
+        <div class="cue">
+          <div class="cue-txt">进入掌斡</div>
+          <div class="cue-ring">→</div>
+        </div>
+        <div class="strip">
+          <span><span class="d a"></span> 掌斡初始化</span>
+          <span><span class="d o"></span> Agent 握手</span>
+          <span><span class="d w"></span> 铁律 / ILS 同步</span>
+        </div>
+      </div>
+    </div>
+  </section>
+
+  <!-- 2. Entry -->
+  <section class="pv-card">
+    <div class="pv-card-head">
+      <span class="pv-card-title">2 · Agent 选择 (Entry)</span>
+      <span class="pv-card-tag">entry</span>
+    </div>
+    <div class="pv-frame">
+      <div class="mock m-entry">
+        <div class="top">
+          <div class="brand">
+            <div class="brand-logo">掌</div>
+            <div class="brand-name">掌斡</div>
+            <div class="brand-ver">v0.3</div>
+          </div>
+          <div class="status"><span class="ob-dot is-ok"></span> 6 / 7 在线</div>
+        </div>
+        <div class="main">
+          <div class="toolbar">
+            <div>
+              <div class="kicker">omima中台</div>
+              <div class="head">选择协作席位</div>
+              <div class="sub">7 个 Agent 已注册，6 个在线可立即开始对话</div>
+            </div>
+            <div class="acts">
+              <span class="ob-btn">运行看板</span>
+              <span class="ob-btn">事件复盘</span>
+            </div>
+          </div>
+          <div class="grid">
+            <div class="card online">
+              <div class="row">
+                <div class="av lg on">C2<span class="av-dot ok"></span></div>
+                <div class="ni">
+                  <div class="nm">C2</div>
+                  <div class="role">合同与法律事务</div>
+                  <div class="id">id a1c2…7e</div>
+                </div>
+              </div>
+              <div class="foot">
+                <span class="ob-pill is-ok"><span class="ob-dot is-ok" style="margin-right:5px"></span>在线</span>
+                <span class="open">打开 →</span>
+              </div>
+            </div>
+            <div class="card online">
+              <div class="row">
+                <div class="av lg on">R2<span class="av-dot busy"></span></div>
+                <div class="ni">
+                  <div class="nm">R2</div>
+                  <div class="role">软件研发与代码审查</div>
+                  <div class="id">id b3d4…21</div>
+                </div>
+              </div>
+              <div class="foot">
+                <span class="ob-pill is-warn"><span class="ob-dot is-warn" style="margin-right:5px"></span>工作中</span>
+                <span class="open">打开 →</span>
+              </div>
+            </div>
+            <div class="card online">
+              <div class="row">
+                <div class="av lg on">R4<span class="av-dot ok"></span></div>
+                <div class="ni">
+                  <div class="nm">R4</div>
+                  <div class="role">架构设计与技术方案</div>
+                  <div class="id">id f9e8…4c</div>
+                </div>
+              </div>
+              <div class="foot">
+                <span class="ob-pill is-ok"><span class="ob-dot is-ok" style="margin-right:5px"></span>在线</span>
+                <span class="open">打开 →</span>
+              </div>
+            </div>
+            <div class="card online">
+              <div class="row">
+                <div class="av lg on">R5<span class="av-dot ok"></span></div>
+                <div class="ni">
+                  <div class="nm">R5</div>
+                  <div class="role">运维部署与基础设施</div>
+                  <div class="id">id 8a7b…02</div>
+                </div>
+              </div>
+              <div class="foot">
+                <span class="ob-pill is-ok"><span class="ob-dot is-ok" style="margin-right:5px"></span>在线</span>
+                <span class="open">打开 →</span>
+              </div>
+            </div>
+            <div class="card offline">
+              <div class="row">
+                <div class="av lg off">何<span class="av-dot off"></span></div>
+                <div class="ni">
+                  <div class="nm">老何</div>
+                  <div class="role">远程开发与服务器管理</div>
+                  <div class="id">id 2c4d…aa</div>
+                </div>
+              </div>
+              <div class="foot">
+                <span class="ob-pill is-err"><span class="ob-dot is-err" style="margin-right:5px"></span>离线</span>
+                <span class="open"></span>
+              </div>
+            </div>
+          </div>
+        </div>
+      </div>
+    </div>
+  </section>
+
+  <!-- 3. Wizard -->
+  <section class="pv-card">
+    <div class="pv-card-head">
+      <span class="pv-card-title">3 · 首次设置向导</span>
+      <span class="pv-card-tag">wizard</span>
+    </div>
+    <div class="pv-frame tall">
+      <div class="mock m-wiz">
+        <div class="wm">Omima <span class="ac">Beside</span></div>
+        <div class="lead">首次设置向导 — 约 3 分钟完成配置</div>
+        <div class="progress">
+          <div class="seg done"></div>
+          <div class="seg done"></div>
+          <div class="seg current"></div>
+          <div class="seg"></div>
+        </div>
+        <div class="steps">
+          <div class="ps done">
+            <div class="ic"><svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2"><rect x="3" y="4" width="18" height="12" rx="2"/><path d="M2 20h20"/></svg></div>
+            本地配置
+          </div>
+          <div class="ps done">
+            <div class="ic"><svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2"><circle cx="12" cy="12" r="9"/><path d="M3 12h18"/></svg></div>
+            远程配置
+          </div>
+          <div class="ps active">
+            <div class="ic"><svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2"><circle cx="12" cy="12" r="4"/><path d="M12 2v3M12 19v3M2 12h3M19 12h3"/></svg></div>
+            AI 配置
+          </div>
+          <div class="ps">
+            <div class="ic"><svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2"><circle cx="12" cy="12" r="9"/><circle cx="12" cy="12" r="1.5" fill="currentColor"/></svg></div>
+            应用场景
+          </div>
+        </div>
+        <div class="card">
+          <div class="ttl">
+            <svg width="16" height="16" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2"><circle cx="12" cy="12" r="4"/><path d="M12 2v3M12 19v3M2 12h3M19 12h3"/></svg>
+            AI 配置
+          </div>
+          <div class="desc">配置本地与远程 AI 引擎</div>
+          <div class="row">
+            <div class="col">
+              <span class="label">Provider</span>
+              <span class="input">openai_compatible</span>
+            </div>
+            <div class="col">
+              <span class="label">Model</span>
+              <span class="input mono">claude-opus-4-7</span>
+            </div>
+          </div>
+          <div class="row">
+            <div class="col">
+              <span class="label">Base URL</span>
+              <span class="input mono">http://111.228.42.18:8000</span>
+            </div>
+            <div class="col">
+              <span class="label">API Key</span>
+              <span class="input mono">sk-•••••••••••••••••</span>
+            </div>
+          </div>
+          <div class="toggle">
+            <div>
+              <div class="t-label">启用暗线</div>
+              <div class="t-desc">Agent 间端到端加密通信</div>
+            </div>
+            <label class="sw"><input type="checkbox" checked><span class="sl"></span></label>
+          </div>
+        </div>
+        <div class="foot">
+          <span class="ob-btn">← 上一步</span>
+          <span class="indic">3 / 4</span>
+          <span class="ob-btn ob-btn-primary">下一步 →</span>
+        </div>
+      </div>
+    </div>
+  </section>
+
+  <!-- 4. Shell + Welcome -->
+  <section class="pv-card">
+    <div class="pv-card-head">
+      <span class="pv-card-title">4 · 主界面 (侧边栏 + 欢迎) — 单色调头像</span>
+      <span class="pv-card-tag">shell</span>
+    </div>
+    <div class="pv-frame">
+      <div class="mock m-shell">
+        <div class="side">
+          <div class="brand">
+            <div class="logo">掌</div>
+            <div class="bn">掌斡</div>
+            <div class="bt">omima中台</div>
+          </div>
+          <div class="list">
+            <div class="it sel">
+              <div class="av on sel">C2<span class="av-dot ok"></span></div>
+              <div class="ni">
+                <div class="nm">C2</div>
+                <div class="nr">合同与法律事务</div>
+              </div>
+            </div>
+            <div class="it">
+              <div class="av on">R2<span class="av-dot busy"></span></div>
+              <div class="ni">
+                <div class="nm">R2</div>
+                <div class="nr">软件研发</div>
+              </div>
+            </div>
+            <div class="it">
+              <div class="av on">R4<span class="av-dot ok"></span></div>
+              <div class="ni">
+                <div class="nm">R4</div>
+                <div class="nr">架构设计</div>
+              </div>
+            </div>
+            <div class="it">
+              <div class="av on">R5<span class="av-dot ok"></span></div>
+              <div class="ni">
+                <div class="nm">R5</div>
+                <div class="nr">运维部署</div>
+              </div>
+            </div>
+            <div class="it dim">
+              <div class="av off">何<span class="av-dot off"></span></div>
+              <div class="ni">
+                <div class="nm">老何</div>
+                <div class="nr">服务器管理</div>
+              </div>
+            </div>
+          </div>
+          <div class="nav">
+            <div class="nb"><span class="ob-dot is-ac" style="margin-right:2px"></span>运行看板</div>
+            <div class="nb"><span class="ob-dot is-warn" style="margin-right:2px"></span>事件复盘</div>
+          </div>
+        </div>
+        <div class="main">
+          <div class="ico">
+            <svg viewBox="0 0 32 32" fill="none" stroke="currentColor" stroke-width="1.5" stroke-linecap="round" stroke-linejoin="round">
+              <path d="M16 4l3.6 7.4 8.2 1.2-5.9 5.8 1.4 8.2L16 23l-7.3 3.6 1.4-8.2-5.9-5.8 8.2-1.2z"/>
+            </svg>
+          </div>
+          <div class="t1">选择左侧 Agent 开始协作</div>
+          <div class="h1">在线 Agent 可直接发消息</div>
+        </div>
+      </div>
+    </div>
+  </section>
+
+  <!-- 5. Chat — Trae-style composer -->
+  <section class="pv-card">
+    <div class="pv-card-head">
+      <span class="pv-card-title">5 · 对话面板 — Trae 风格 Pill 输入框</span>
+      <span class="pv-card-tag">chat</span>
+    </div>
+    <div class="pv-frame">
+      <div class="mock m-chat">
+        <div class="top">
+          <div class="peer">
+            <div class="av on">R2<span class="av-dot ok"></span></div>
+            <div>
+              <div class="pt">R2 · 软件研发与代码审查</div>
+              <div class="pm">
+                <span class="st">在线</span>
+                <span class="sep"></span>
+                <span>200ms</span>
+                <span class="sep"></span>
+                <span>opus-4-7</span>
+              </div>
+            </div>
+          </div>
+          <div class="acts">
+            <span class="pill ok"><span class="d"></span>已连接</span>
+            <span class="iconbtn">⋯</span>
+            <span class="close">×</span>
+          </div>
+        </div>
+        <div class="scroll">
+          <div class="thread">
+            <div class="row a c">
+              <div class="av sm on">R2</div>
+              <div class="msg">
+                <div class="meta"><span>14:31</span></div>
+                <div class="bbl">收到，把 <code>fetch_orchestrator_data</code> 的 fetch JSON 路径换成 invoke 试试？</div>
+              </div>
+            </div>
+            <div class="row a c">
+              <div class="msg">
+                <div class="bbl">这样可以省掉一次 CORS 中转，延迟能稳定在 30ms 以内。</div>
+              </div>
+            </div>
+            <div class="row u">
+              <div class="msg">
+                <div class="meta"><span>14:32</span></div>
+                <div class="bbl">已改。trace 里 Gateway WS ready 之后才发请求，应该稳了。</div>
+              </div>
+              <div class="av sm on">ME</div>
+            </div>
+            <div class="row a">
+              <div class="av sm on">R2</div>
+              <div class="msg">
+                <div class="meta"><span>14:32</span></div>
+                <div class="bbl">正在写单元测试…</div>
+                <div class="typing"><span></span><span></span><span></span></div>
+              </div>
+            </div>
+          </div>
+        </div>
+        <div class="input">
+          <div class="input-inner">
+            <span class="tool">+</span>
+            <span class="ph">发送消息…</span>
+            <span class="model">opus-4-7 ⌄</span>
+            <span class="tool">🎙</span>
+            <span class="send">↑</span>
+          </div>
+        </div>
+      </div>
+    </div>
+  </section>
+
+  <!-- 6. Dashboard -->
+  <section class="pv-card">
+    <div class="pv-card-head">
+      <span class="pv-card-title">6 · 运行看板 — 仪表盘级点阵背景</span>
+      <span class="pv-card-tag">dashboard</span>
+    </div>
+    <div class="pv-frame tall">
+      <div class="mock m-dash">
+        <div class="top">
+          <div class="brand">
+            <span class="back">← 返回</span>
+            <span class="title">掌斡运行看板</span>
+            <span class="sub">omima中台</span>
+          </div>
+          <div class="meta">
+            <span class="ob-dot is-ok"></span>
+            <span>14:32</span>
+            <span>7 Agent</span>
+          </div>
+        </div>
+        <div class="body">
+          <div class="left">
+            <div class="kpis">
+              <div class="kpi"><div class="kpi-l">在线 Agent</div><div class="kpi-v">6</div><div class="kpi-f">7 个已注册</div></div>
+              <div class="kpi"><div class="kpi-l">任务</div><div class="kpi-v">12</div><div class="kpi-f">简单任务队列</div></div>
+              <div class="kpi"><div class="kpi-l">铁律 / ILS</div><div class="kpi-v" style="font-size:16px">同步</div><div class="kpi-f">约束与引导入口</div></div>
+              <div class="kpi"><div class="kpi-l">mem-mcp</div><div class="kpi-v" style="font-size:16px">预留</div><div class="kpi-f">上下文记忆入口</div></div>
+            </div>
+            <div class="card" style="flex:1">
+              <div class="card-h">
+                <div class="card-t">UAS 通信链路</div>
+                <div class="card-n">边界已发布</div>
+              </div>
+              <div class="map">
+                <div class="flow-node">
+                  <div class="flow-idx">01 客户端</div>
+                  <div class="flow-t">OB 操作台</div>
+                  <span class="flow-s ok">已接入</span>
+                </div>
+                <div class="flow-node">
+                  <div class="flow-idx">02 入口</div>
+                  <div class="flow-t">JD-ECS Gateway</div>
+                  <span class="flow-s warn">待核验</span>
+                </div>
+                <div class="flow-node">
+                  <div class="flow-idx">03 调度</div>
+                  <div class="flow-t">Orchestrator</div>
+                  <span class="flow-s warn">待核验</span>
+                </div>
+                <div class="flow-node">
+                  <div class="flow-idx">04 执行</div>
+                  <div class="flow-t">Agent Runtime</div>
+                  <span class="flow-s ok">运行中</span>
+                </div>
+              </div>
+            </div>
+          </div>
+          <div class="right">
+            <div class="card" style="flex:1">
+              <div class="card-h">
+                <div class="card-t">Agent 状态</div>
+                <div class="card-n">实时</div>
+              </div>
+              <div class="list">
+                <div class="r">
+                  <div class="ld ok"></div>
+                  <div class="rm"><div class="rt">R2 · 软件研发</div><div class="rs">a1c2…7e</div></div>
+                  <span class="tg">在线</span>
+                </div>
+                <div class="r">
+                  <div class="ld busy"></div>
+                  <div class="rm"><div class="rt">C2 · 合同法务</div><div class="rs">b3d4…21</div></div>
+                  <span class="tg">运行</span>
+                </div>
+                <div class="r">
+                  <div class="ld ok"></div>
+                  <div class="rm"><div class="rt">R4 · 架构设计</div><div class="rs">f9e8…4c</div></div>
+                  <span class="tg">在线</span>
+                </div>
+                <div class="r">
+                  <div class="ld err"></div>
+                  <div class="rm"><div class="rt">老何 · 服务器</div><div class="rs">2c4d…aa</div></div>
+                  <span class="tg">离线</span>
+                </div>
+              </div>
+            </div>
+            <div class="card" style="flex:0 0 110px">
+              <div class="card-h">
+                <div class="card-t">边界清单</div>
+                <div class="card-n">已发布</div>
+              </div>
+              <div class="list">
+                <div class="r">
+                  <div class="ld ok"></div>
+                  <div class="rm"><div class="rt">Gateway /boundary</div><div class="rs">v0.4 · 已核验</div></div>
+                </div>
+                <div class="r">
+                  <div class="ld busy"></div>
+                  <div class="rm"><div class="rt">Orchestrator /boundary</div><div class="rs">待部署</div></div>
+                </div>
+              </div>
+            </div>
+          </div>
+        </div>
+      </div>
+    </div>
+  </section>
+
+  <!-- 7. Timeline -->
+  <section class="pv-card">
+    <div class="pv-card-head">
+      <span class="pv-card-title">7 · 事件复盘</span>
+      <span class="pv-card-tag">timeline</span>
+    </div>
+    <div class="pv-frame tall">
+      <div class="mock m-tl">
+        <div class="top">
+          <div class="brand">
+            <span class="back">← 返回</span>
+            <span class="title">事件复盘</span>
+            <span class="sub">经验、证据、回放</span>
+          </div>
+          <span class="ob-btn">刷新</span>
+        </div>
+        <div class="body">
+          <div class="side">
+            <div class="search"><input class="si" placeholder="搜索任务"></div>
+            <div class="task-list">
+              <div class="task act">
+                <div class="tt">修复 fetch 路径</div>
+                <div class="tm">14:32 · R2</div>
+              </div>
+              <div class="task">
+                <div class="tt">ILS 同步检查</div>
+                <div class="tm">14:18 · R4</div>
+              </div>
+              <div class="task">
+                <div class="tt">Gateway 重连策略</div>
+                <div class="tm">13:55 · C2</div>
+              </div>
+              <div class="task">
+                <div class="tt">暗线开启测试</div>
+                <div class="tm">12:42 · R5</div>
+              </div>
+            </div>
+          </div>
+          <div class="main">
+            <div class="head">
+              <div>
+                <div class="ht">修复 fetch 路径</div>
+                <div class="hn">AI 推理、工具调用、最终输出会分层展示</div>
+              </div>
+            </div>
+            <div class="stream">
+              <div class="ev thinking">
+                <div class="t">14:31:02</div>
+                <div>
+                  <div class="pills"><span class="pl thinking">thinking</span></div>
+                  <div class="ev-t">分析问题</div>
+                  <div class="ev-b">fetch + CORS 路径在 Tauri WebView2 下混合内容策略会被拦截，需要走 invoke。</div>
+                </div>
+              </div>
+              <div class="ev tool">
+                <div class="t">14:31:14</div>
+                <div>
+                  <div class="pills"><span class="pl tool">tool</span></div>
+                  <div class="ev-t">fetch_orchestrator_data</div>
+                  <div class="ev-b">调用本地 Rust 命令，耗时 12ms，返回 7 个 Agent 数据。</div>
+                </div>
+              </div>
+              <div class="ev final">
+                <div class="t">14:32:08</div>
+                <div>
+                  <div class="pills"><span class="pl final">final</span></div>
+                  <div class="ev-t">修复完成</div>
+                  <div class="ev-b">已切到 invoke 路径，trace 中 WS ready 之后才发请求，延迟稳定在 28ms。</div>
+                </div>
+              </div>
+            </div>
+          </div>
+        </div>
+      </div>
+    </div>
+  </section>
+
+</div>
+
+<!-- ═══════════════════════════════════════════════════════
+     Splash canvas animation — full port of src/splash.js
+     3600-point rotating globe (continent-biased) with brain morph,
+     96 twinkling stars, occasional meteors, 24 float particles,
+     layered waves (purple/cyan/green), breathing core glow.
+     ═══════════════════════════════════════════════════════ -->
+<script>
+(function () {
+  const canvas = document.getElementById('splash-canvas');
+  if (!canvas) return;
+  const ctx = canvas.getContext('2d');
+  const DPR = Math.min(window.devicePixelRatio || 1, 2);
+  let W, H, cx, cy, GLOBE_R;
+
+  function resize() {
+    W = canvas.parentElement.clientWidth;
+    H = canvas.parentElement.clientHeight;
+    canvas.width = W * DPR;
+    canvas.height = H * DPR;
+    canvas.style.width = W + 'px';
+    canvas.style.height = H + 'px';
+    ctx.setTransform(1, 0, 0, 1, 0, 0);
+    ctx.scale(DPR, DPR);
+    cx = W / 2;
+    cy = H / 2 + Math.min(W, H) * 0.075;
+    GLOBE_R = Math.min(W, H) * 0.118;
+  }
+  resize();
+  window.addEventListener('resize', () => { resize(); generateGlobePoints(); });
+
+  // Stars — sparse, twinkling
+  const stars = [];
+  for (let i = 0; i < 96; i++) {
+    stars.push({
+      x: Math.random() * 2000 - 200, y: Math.random() * 2000 - 200,
+      r: 0.25 + Math.random() * 1.05,
+      alpha: 0.08 + Math.random() * 0.34,
+      twinklePhase: Math.random() * Math.PI * 2,
+      twinkleSpeed: 0.0003 + Math.random() * 0.002,
+      color: Math.random() < 0.7 ? [180, 210, 230] : (Math.random() < 0.5 ? [200, 180, 240] : [160, 220, 200])
+    });
+  }
+  function drawStars(time) {
+    for (const s of stars) {
+      const tw = 0.55 + 0.45 * Math.sin(time * s.twinkleSpeed + s.twinklePhase);
+      const a = s.alpha * tw;
+      ctx.fillStyle = `rgba(${s.color[0]},${s.color[1]},${s.color[2]},${a.toFixed(3)})`;
+      ctx.beginPath();
+      ctx.arc(((s.x % W) + W) % W, ((s.y % H) + H) % H, s.r, 0, Math.PI * 2);
+      ctx.fill();
+      if (s.r > 0.9 && tw > 0.78) {
+        ctx.fillStyle = `rgba(${s.color[0]},${s.color[1]},${s.color[2]},${(a * 0.16).toFixed(3)})`;
+        ctx.beginPath();
+        ctx.arc(((s.x % W) + W) % W, ((s.y % H) + H) % H, s.r * 2.2, 0, Math.PI * 2);
+        ctx.fill();
+      }
+    }
+  }
+
+  // Meteors
+  const meteors = [];
+  function spawnMeteor() {
+    return {
+      x: Math.random() * W * 1.2 - W * 0.1,
+      y: Math.random() * H * 0.4,
+      vx: 3 + Math.random() * 6,
+      vy: 1.5 + Math.random() * 4,
+      life: 0,
+      maxLife: 1.2 + Math.random() * 2,
+      alpha: 0.4 + Math.random() * 0.4,
+      color: Math.random() < 0.5 ? [76, 201, 216] : [168, 140, 242],
+      trailLen: 30 + Math.random() * 40
+    };
+  }
+  let lastMeteor = performance.now();
+  function updateMeteors(now) {
+    if (now - lastMeteor > 2500 + Math.random() * 6000 && meteors.length < 3) {
+      meteors.push(spawnMeteor());
+      lastMeteor = now;
+    }
+    for (let i = meteors.length - 1; i >= 0; i--) {
+      meteors[i].life += 16.67;
+      if (meteors[i].life > meteors[i].maxLife) meteors.splice(i, 1);
+    }
+    for (const m of meteors) { m.x += m.vx; m.y += m.vy; }
+  }
+  function drawMeteors() {
+    for (const m of meteors) {
+      const p = m.life / m.maxLife;
+      const a = m.alpha * (1 - p);
+      if (a <= 0) continue;
+      const sp = Math.hypot(m.vx, m.vy);
+      const nx = -m.vx / sp, ny = -m.vy / sp;
+      for (let s = 0; s < 12; s++) {
+        const t = s / 12;
+        const seg = a * (1 - t) * (1 - t);
+        ctx.fillStyle = `rgba(${m.color[0]},${m.color[1]},${m.color[2]},${seg.toFixed(3)})`;
+        ctx.beginPath();
+        ctx.arc(m.x + nx * t * m.trailLen, m.y + ny * t * m.trailLen, 1.5 * (1 - t), 0, Math.PI * 2);
+        ctx.fill();
+      }
+      ctx.fillStyle = `rgba(255,255,255,${(a * 0.8).toFixed(3)})`;
+      ctx.beginPath();
+      ctx.arc(m.x, m.y, 2, 0, Math.PI * 2);
+      ctx.fill();
+    }
+  }
+
+  // Globe — continent-biased point cloud with brain-morph
+  const N_GLOBE = 3600;
+  let globePoints = [];
+  let brainTargets = [];
+  function continentBias(lat, lon) {
+    const l = ((lon % (2 * Math.PI)) + 2 * Math.PI) % (2 * Math.PI);
+    let s = 0;
+    if (lat > 0.35 && lat < 1.25 && l > 3.55 && l < 5.65) s += 0.92;
+    if (lat > 0.85 && lat < 1.35 && l > 2.8 && l < 3.55) s += 0.7;
+    if (lat > 0.05 && lat < 0.45 && l > 4.45 && l < 5.1) s += 0.78;
+    if (lat > 0.95 && lat < 1.42 && l > 5.0 && l < 5.7) s += 0.55;
+    if (lat > -0.1 && lat < 0.2 && l > 4.7 && l < 5.2) s += 0.5;
+    if (lat > -0.05 && lat < 0.35 && l > 4.6 && l < 5.3) s += 0.3;
+    if (lat > -1.05 && lat < 0.15 && l > 4.3 && l < 5.5) s += 0.88;
+    if (lat > -0.6 && lat < 0.05 && l > 4.5 && l < 5.2) s += 0.85;
+    if (lat > -1.2 && lat < -0.85 && l > 4.8 && l < 5.4) s += 0.6;
+    if (lat > 0.55 && lat < 1.2 && l > 0.1 && l < 1.35) s += 0.9;
+    if (lat > 0.45 && lat < 0.75 && l > 0.9 && l < 1.35) s += 0.85;
+    if (lat > 0.9 && lat < 1.4 && l > 0.05 && l < 0.8) s += 0.7;
+    if (lat > 0.8 && lat < 1.0 && l > 0.8 && l < 1.05) s += 0.75;
+    if (lat > 0.5 && lat < 0.75 && l > 0.5 && l < 0.95) s += 0.8;
+    if (lat > -0.75 && lat < 0.55 && l > 0.55 && l < 2.3) s += 0.9;
+    if (lat > 0.2 && lat < 0.55 && l > 0.8 && l < 2.0) s += 0.85;
+    if (lat > -0.3 && lat < 0.25 && l > 0.65 && l < 1.4) s += 0.88;
+    if (lat > -0.35 && lat < 0.35 && l > 1.3 && l < 2.1) s += 0.82;
+    if (lat > -1.0 && lat < -0.4 && l > 1.0 && l < 2.0) s += 0.75;
+    if (lat > -0.65 && lat < -0.35 && l > 1.7 && l < 2.0) s += 0.45;
+    if (lat > 0.7 && lat < 1.42 && l > 1.1 && l < 3.8) s += 0.88;
+    if (lat > 0.25 && lat < 0.85 && l > 1.7 && l < 2.65) s += 0.9;
+    if (lat > -0.05 && lat < 0.55 && l > 1.55 && l < 2.1) s += 0.88;
+    if (lat > -0.15 && lat < 0.45 && l > 2.1 && l < 2.8) s += 0.8;
+    if (lat > 0.45 && lat < 0.75 && l > 2.3 && l < 2.6) s += 0.65;
+    if (lat > 0.55 && lat < 0.7 && l > 2.2 && l < 2.35) s += 0.55;
+    if (lat > -0.55 && lat < 0.35 && l > 2.3 && l < 3.3) s += 0.72;
+    if (lat > 0.15 && lat < 0.55 && l > 1.1 && l < 1.65) s += 0.7;
+    if (lat > 0.5 && lat < 0.7 && l > 0.5 && l < 0.85) s += 0.65;
+    if (lat > -0.9 && lat < -0.2 && l > 2.9 && l < 3.85) s += 0.82;
+    if (lat > -1.1 && lat < -0.7 && l > 3.4 && l < 3.7) s += 0.4;
+    if (lat > -0.35 && lat < 0.05 && l > 2.75 && l < 3.2) s += 0.4;
+    if (lat < -1.1 && lat > -1.5) s += 0.25;
+    s += 0.06;
+    return Math.min(s, 1);
+  }
+  function generateGlobePoints() {
+    globePoints = [];
+    brainTargets = [];
+    const phi = Math.PI * (3 - Math.sqrt(5));
+    const total = N_GLOBE * 2;
+    for (let i = 0; i < total && globePoints.length < N_GLOBE; i++) {
+      const y = 1 - (i / (total - 1)) * 2;
+      const rAt = Math.sqrt(1 - y * y);
+      const th = phi * i;
+      const lat = Math.asin(y);
+      if (Math.random() < continentBias(lat, th)) {
+        globePoints.push({ x3: Math.cos(th) * rAt, y3: y, z3: Math.sin(th) * rAt });
+        brainTargets.push(null);
+      }
+    }
+    while (globePoints.length < N_GLOBE) {
+      const u = Math.random() * 2 - 1, t = Math.random() * Math.PI * 2;
+      const r = Math.sqrt(Math.max(0, 1 - u * u));
+      globePoints.push({ x3: Math.cos(t) * r, y3: u, z3: Math.sin(t) * r });
+      brainTargets.push(null);
+    }
+    generateBrainTargets();
+  }
+  function brainDensityField(x, y, z) {
+    const bx = x, by = y + 1.0, bz = z;
+    let d = 0;
+    const lx = bx + 0.38;
+    const lV = (lx * lx) / (0.38 * 0.38) + (by * by) / (0.42 * 0.42) + (bz * bz) / (0.35 * 0.35);
+    const lS = Math.abs(lV - 1);
+    if (lS < 0.35) d += Math.max(0, 1 - lS / 0.35) * 0.8;
+    const rx = bx - 0.38;
+    const rV = (rx * rx) / (0.38 * 0.38) + (by * by) / (0.42 * 0.42) + (bz * bz) / (0.35 * 0.35);
+    const rS = Math.abs(rV - 1);
+    if (rS < 0.35) d += Math.max(0, 1 - rS / 0.35) * 0.8;
+    const cy2 = by + 0.55, cz = bz - 0.3;
+    const cV = (bx * bx) / (0.25 * 0.25) + (cy2 * cy2) / (0.18 * 0.18) + (cz * cz) / (0.2 * 0.2);
+    const cS = Math.abs(cV - 1);
+    if (cS < 0.3) d += Math.max(0, 1 - cS / 0.3) * 0.5;
+    if (Math.abs(bx) < 0.08 && by > -0.15 && by < 0.7) d *= 0.25;
+    return Math.min(1, d);
+  }
+  function generateBrainTargets() {
+    const samples = [];
+    for (let a = 0; a < N_GLOBE * 6 && samples.length < N_GLOBE; a++) {
+      const sx = (Math.random() - 0.5) * 2, sy = Math.random() * 1.6 - 0.1, sz = (Math.random() - 0.5) * 1.6;
+      const dn = brainDensityField(sx, sy, sz);
+      if (dn > 0.15 && Math.random() < dn) samples.push({ x3: sx, y3: sy, z3: sz });
+    }
+    for (let i = samples.length - 1; i > 0; i--) {
+      const j = Math.floor(Math.random() * (i + 1));
+      [samples[i], samples[j]] = [samples[j], samples[i]];
+    }
+    const withIdx = globePoints.map((p, i) => ({ p, i })).sort((a, b) => a.p.y3 - b.p.y3);
+    const used = Math.min(samples.length, N_GLOBE);
+    for (let i = 0; i < N_GLOBE; i++) {
+      if (i < used) brainTargets[withIdx[i].i] = samples[i];
+      else {
+        const gp = withIdx[i].p;
+        brainTargets[withIdx[i].i] = { x3: gp.x3 * 0.6, y3: gp.y3 * 0.6 + 0.7, z3: gp.z3 * 0.6 };
+      }
+    }
+  }
+  function rotateY(p, a) {
+    const c = Math.cos(a), s = Math.sin(a);
+    return { x3: p.x3 * c - p.z3 * s, y3: p.y3, z3: p.x3 * s + p.z3 * c };
+  }
+  const morph = { progress: 0, timer: 0, phase: 'globe' };
+  function getPos(p, bt, mp) {
+    const t = mp;
+    const e = t < 0.5 ? 4 * t * t * t : 1 - Math.pow(-2 * t + 2, 3) / 2;
+    if (!bt) return { x3: p.x3, y3: p.y3, z3: p.z3 };
+    return { x3: p.x3 + (bt.x3 - p.x3) * e, y3: p.y3 + (bt.y3 - p.y3) * e, z3: p.z3 + (bt.z3 - p.z3) * e };
+  }
+  function drawGeoPoints(time) {
+    const rot = time * 0.00012;
+    morph.timer += 16.67;
+    if (morph.phase === 'globe' && morph.timer > 9000) { morph.phase = 'morphing'; morph.timer = 0; morph.progress = 0; }
+    else if (morph.phase === 'morphing') { morph.progress += 16.67 / 3800; if (morph.progress >= 1) { morph.progress = 1; morph.phase = 'brain'; morph.timer = 0; } }
+    else if (morph.phase === 'brain' && morph.timer > 5000) { morph.phase = 'unmorphing'; morph.timer = 0; morph.progress = 1; }
+    else if (morph.phase === 'unmorphing') { morph.progress -= 16.67 / 3800; if (morph.progress <= 0) { morph.progress = 0; morph.phase = 'globe'; morph.timer = 0; } }
+
+    const mp = morph.progress;
+    const projected = [];
+    const cosT = Math.cos(0.35), sinT = Math.sin(0.35);
+    for (let i = 0; i < N_GLOBE; i++) {
+      const pos = getPos(globePoints[i], brainTargets[i], mp);
+      const r = rotateY(pos, rot);
+      const y3t = r.y3 * cosT - r.z3 * sinT;
+      const z3t = r.y3 * sinT + r.z3 * cosT;
+      projected.push({ sx: cx + r.x3 * GLOBE_R, sy: cy + y3t * GLOBE_R, z: z3t, z3: z3t });
+    }
+    projected.sort((a, b) => a.z - b.z);
+    for (const pt of projected) {
+      let zN = (pt.z3 + 1.4) / 2.8;
+      zN = Math.max(0, Math.min(1, zN));
+      if (zN < 0.06) continue;
+      const a = 0.045 + zN * 0.54;
+      const sz = 0.45 + zN * 0.82;
+      let r = 96 + zN * 42, g = 176 + zN * 38, b = 218 + zN * 28;
+      if (mp > 0.2) { const bl = (mp - 0.2) / 0.8; r += (155 - r) * bl * 0.4; g += (120 - g) * bl * 0.4; b += (230 - b) * bl * 0.4; }
+      ctx.fillStyle = `rgba(${Math.round(r)},${Math.round(g)},${Math.round(b)},${a.toFixed(3)})`;
+      ctx.beginPath(); ctx.arc(pt.sx, pt.sy, sz, 0, Math.PI * 2); ctx.fill();
+    }
+  }
+
+  // Waves (purple/cyan/green)
+  const waves = [];
+  let waveTimer = 0;
+  function spawnWaveBurst() {
+    for (let j = 0; j < 3; j++) {
+      if (waves.length >= 10) waves.shift();
+      waves.push({
+        startTime: performance.now() + j * 240,
+        duration: 6600 + j * 500,
+        baseRadius: GLOBE_R * 1.02 + j * GLOBE_R * 0.24,
+        maxRadius: GLOBE_R * 4.45 + j * GLOBE_R * 0.34,
+        amplitude: 4.6 + j * 1.8,
+        frequency: 4 + j,
+        phaseOffset: j * 1.7,
+        drift: 0.55 + j * 0.18,
+        color: j === 0 ? [146, 120, 242] : j === 1 ? [100, 212, 198] : [125, 220, 154]
+      });
+    }
+    setTimeout(() => {
+      for (let j = 0; j < 2; j++) {
+        if (waves.length >= 10) waves.shift();
+        waves.push({
+          startTime: performance.now() + j * 280,
+          duration: 7000 + j * 400,
+          baseRadius: GLOBE_R * 1.16 + j * GLOBE_R * 0.30,
+          maxRadius: GLOBE_R * 4.8 + j * GLOBE_R * 0.26,
+          amplitude: 5.2 + j * 1.4,
+          frequency: 5 + j,
+          phaseOffset: 2.5 + j * 1.4,
+          drift: 0.72 + j * 0.14,
+          color: j === 0 ? [100, 212, 198] : [146, 120, 242]
+        });
+      }
+    }, 900);
+  }
+  function drawWaves(now) {
+    for (let i = waves.length - 1; i >= 0; i--) { if (now - waves[i].startTime > waves[i].duration) waves.splice(i, 1); }
+    waveTimer += 16.67;
+    if (waveTimer > 2600 && waves.length < 7) { waveTimer = 0; spawnWaveBurst(); }
+    for (const w of waves) {
+      const elapsed = now - w.startTime;
+      const prog = elapsed / w.duration;
+      const eased = Math.pow(prog, 0.5);
+      const curR = w.baseRadius + (w.maxRadius - w.baseRadius) * eased;
+      const [cr, cg, cb] = w.color;
+      let a;
+      if (prog < 0.10) a = prog / 0.10 * 0.31;
+      else if (prog < 0.36) a = 0.31;
+      else a = 0.31 * (1 - (prog - 0.36) / 0.64);
+      a = Math.max(0, a);
+      if (a <= 0.01) continue;
+      const lw = Math.max(0.24, 0.96 - prog * 0.54);
+      const steps = 300;
+      let prev = null;
+      for (let i = 0; i <= steps; i++) {
+        const ang = (i / steps) * Math.PI * 2;
+        const rip =
+          Math.sin(w.frequency * ang + w.phaseOffset + prog * 7.8) * w.amplitude +
+          Math.sin((w.frequency * 0.47) * ang - w.phaseOffset + prog * 4.1) * w.amplitude * 0.46 +
+          Math.sin((w.frequency * 1.9) * ang + prog * 2.2) * w.amplitude * 0.16;
+        const rW = curR + rip;
+        const pt = { x: cx + Math.cos(ang) * rW, y: cy + Math.sin(ang) * rW };
+        if (prev) {
+          const af = 0.54 + 0.46 * Math.sin(ang * 3.0 + w.phaseOffset + prog * 5.2);
+          const fb = 0.55 + 0.45 * Math.sin(ang * 11.0 - w.phaseOffset * 1.7 + prog * 8.5);
+          const gap = Math.sin(ang * 7.0 + w.phaseOffset + prog * 3.3);
+          const la = a * af * fb * (gap > -0.72 ? 1 : 0.18);
+          if (la > 0.018) {
+            ctx.strokeStyle = `rgba(${cr},${cg},${cb},${la.toFixed(3)})`;
+            ctx.lineWidth = lw;
+            ctx.beginPath();
+            ctx.moveTo(prev.x, prev.y);
+            ctx.lineTo(pt.x, pt.y);
+            ctx.stroke();
+          }
+        }
+        prev = pt;
+      }
+      if (prog < 0.58) {
+        const ea = a * 0.12 * (1 - prog / 0.58);
+        if (ea > 0.01) {
+          ctx.strokeStyle = `rgba(${cr},${cg},${cb},${ea.toFixed(3)})`;
+          ctx.lineWidth = Math.max(0.18, lw * 0.34);
+          ctx.beginPath();
+          for (let i = 0; i <= steps; i++) {
+            const ang = (i / steps) * Math.PI * 2;
+            const wd2 = w.amplitude * 0.48 * Math.sin(w.frequency * ang + w.phaseOffset + Math.PI + prog * 6.8);
+            const rW2 = curR * 0.94 + wd2;
+            const px2 = cx + Math.cos(ang) * rW2, py2 = cy + Math.sin(ang) * rW2;
+            i === 0 ? ctx.moveTo(px2, py2) : ctx.lineTo(px2, py2);
+          }
+          ctx.closePath();
+          ctx.stroke();
+        }
+      }
+    }
+  }
+
+  // Core glow (breathing)
+  function drawCoreGlow(time) {
+    const br = 1 + Math.sin(time * 0.001) * 0.05;
+    const coreR = GLOBE_R * 0.2 * br;
+    const g = ctx.createRadialGradient(cx, cy, coreR * 0.2, cx, cy, coreR * 3);
+    g.addColorStop(0, 'rgba(146,120,242,0.052)');
+    g.addColorStop(0.35, 'rgba(100,212,198,0.018)');
+    g.addColorStop(0.7, 'rgba(146,120,242,0.003)');
+    g.addColorStop(1, 'rgba(146,120,242,0)');
+    ctx.fillStyle = g; ctx.beginPath(); ctx.arc(cx, cy, coreR * 3, 0, Math.PI * 2); ctx.fill();
+    const in2 = ctx.createRadialGradient(cx, cy, 0, cx, cy, coreR);
+    in2.addColorStop(0, 'rgba(146,120,242,0.22)');
+    in2.addColorStop(0.5, 'rgba(100,212,198,0.055)');
+    in2.addColorStop(1, 'rgba(100,212,198,0)');
+    ctx.fillStyle = in2; ctx.beginPath(); ctx.arc(cx, cy, coreR, 0, Math.PI * 2); ctx.fill();
+    ctx.fillStyle = 'rgba(146,120,242,0.44)'; ctx.beginPath(); ctx.arc(cx, cy, 1.35, 0, Math.PI * 2); ctx.fill();
+    ctx.fillStyle = 'rgba(255,255,255,0.36)'; ctx.beginPath(); ctx.arc(cx, cy, 0.55, 0, Math.PI * 2); ctx.fill();
+  }
+
+  // Float particles
+  const floatParticles = [];
+  for (let i = 0; i < 24; i++) {
+    floatParticles.push({
+      x: Math.random() * W, y: Math.random() * H, r: 0.5 + Math.random() * 1.2,
+      vx: (Math.random() - 0.5) * 0.12, vy: (Math.random() - 0.5) * 0.12 - 0.06,
+      alpha: 0.035 + Math.random() * 0.13, phase: Math.random() * Math.PI * 2,
+      color: Math.random() < 0.5 ? [76, 201, 216] : (Math.random() < 0.5 ? [168, 140, 242] : [125, 220, 154])
+    });
+  }
+  function drawFloatParticles(time) {
+    for (const fp of floatParticles) {
+      fp.x += fp.vx; fp.y += fp.vy;
+      if (fp.x < -20) fp.x = W + 20; if (fp.x > W + 20) fp.x = -20;
+      if (fp.y < -20) fp.y = H + 20; if (fp.y > H + 20) fp.y = -20;
+      const a = fp.alpha * (0.5 + 0.5 * Math.sin(time * 0.0008 + fp.phase));
+      ctx.fillStyle = `rgba(${fp.color[0]},${fp.color[1]},${fp.color[2]},${a.toFixed(3)})`;
+      ctx.beginPath(); ctx.arc(fp.x, fp.y, fp.r, 0, Math.PI * 2); ctx.fill();
+    }
+  }
+
+  // Main loop
+  generateGlobePoints();
+  setTimeout(() => spawnWaveBurst(), 900);
+  (function frame(now) {
+    ctx.clearRect(0, 0, W, H);
+    drawStars(now);
+    updateMeteors(now);
+    drawMeteors();
+    drawFloatParticles(now);
+    drawWaves(now);
+    drawGeoPoints(now);
+    drawCoreGlow(now);
+    requestAnimationFrame(frame);
+  })(performance.now());
+})();
+</script>
+
+</body>
+</html>

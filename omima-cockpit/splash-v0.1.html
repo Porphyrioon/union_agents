@@ -1,0 +1,389 @@
+<!DOCTYPE html>
+<html lang="zh-CN">
+<head>
+<meta charset="UTF-8">
+<meta name="viewport" content="width=device-width, initial-scale=1.0">
+<title>Omima Beside — Splash / First Open v0.1</title>
+<style>
+  *, *::before, *::after { margin:0; padding:0; box-sizing:border-box; }
+
+  :root {
+    --bg-deep:   #050e14;
+    --bg-base:   #09161e;
+    --text-main: #e2edf4;
+    --text-muted:#7aa5b8;
+    --text-dim:  #4a6b7a;
+    --accent:    #4cc9d8;
+    --accent-2:  #a88cf2;
+    --accent-3:  #7ddc9a;
+
+    --font-sans: "Inter", "Noto Sans SC", "Segoe UI", "Microsoft YaHei UI", system-ui, sans-serif;
+    --font-mono: "JetBrains Mono", "Cascadia Code", "Fira Code", monospace;
+  }
+
+  @import url('https://fonts.googleapis.com/css2?family=Inter:wght@300;400;500;600;700;800&display=swap');
+  @import url('https://fonts.googleapis.com/css2?family=Noto+Sans+SC:wght@300;400;500;700;900&display=swap');
+
+  html, body {
+    height:100%; overflow:hidden;
+    background: var(--bg-deep);
+    font-family: var(--font-sans);
+    color: var(--text-main);
+    -webkit-font-smoothing: antialiased;
+    cursor: default;
+  }
+
+  /* ============================================ */
+  /* AMBIENT DEEP GLOW FIELD                       */
+  /* ============================================ */
+  .ambient {
+    position:fixed; inset:0; pointer-events:none; z-index:0;
+    background:
+      radial-gradient(ellipse 40% 30% at 50% 45%, rgba(76,201,216,0.07) 0%, transparent 65%),
+      radial-gradient(ellipse 25% 25% at 30% 55%, rgba(168,140,242,0.05) 0%, transparent 60%),
+      radial-gradient(ellipse 25% 25% at 70% 55%, rgba(125,220,154,0.04) 0%, transparent 60%);
+  }
+
+  /* Subtle particle layer — tiny dots scattered */
+  .particle-field {
+    position:fixed; inset:0; pointer-events:none; z-index:0;
+  }
+  .particle-field .p {
+    position:absolute;
+    width:2px; height:2px; border-radius:50%;
+    background: var(--accent);
+    opacity:0;
+    animation: particle-float 6s ease-in-out infinite;
+  }
+  @keyframes particle-float {
+    0%   { opacity:0; transform:translateY(0) scale(0.5); }
+    20%  { opacity:0.6; }
+    50%  { opacity:0.2; transform:translateY(-80px) scale(1.2); }
+    80%  { opacity:0.5; }
+    100% { opacity:0; transform:translateY(0) scale(0.5); }
+  }
+
+  /* ============================================ */
+  /* SCENE LAYER                                  */
+  /* ============================================ */
+  .scene {
+    position:relative; z-index:1;
+    width:100%; height:100%;
+    display:flex; flex-direction:column;
+    align-items:center; justify-content:center;
+  }
+
+  /* ============================================ */
+  /* RIPPLE RING SYSTEM                           */
+  /* ============================================ */
+  /* A central anchor point emits concentric glass rings */
+
+  .ripple-anchor {
+    position:absolute;
+    top:50%; left:50%; transform:translate(-50%,-50%);
+    width:0; height:0;
+  }
+
+  .ripple-ring {
+    position:absolute;
+    top:50%; left:50%; transform:translate(-50%,-50%);
+    border-radius:50%;
+    border: 1px solid rgba(76,201,216,0.25);
+    pointer-events:none;
+    animation: ripple-out 4s ease-out infinite;
+  }
+  /* Sizes & timing staggered */
+  .ripple-ring:nth-child(1) { animation-delay: 0s;    animation-duration:4.0s; }
+  .ripple-ring:nth-child(2) { animation-delay: 0.5s;  animation-duration:4.0s; }
+  .ripple-ring:nth-child(3) { animation-delay: 1.0s;  animation-duration:4.0s; }
+  .ripple-ring:nth-child(4) { animation-delay: 1.5s;  animation-duration:4.0s; }
+  .ripple-ring:nth-child(5) { animation-delay: 2.0s;  animation-duration:4.0s; }
+  .ripple-ring:nth-child(6) { animation-delay: 2.5s;  animation-duration:4.0s; }
+  .ripple-ring:nth-child(7) { animation-delay: 3.0s;  animation-duration:4.0s; }
+  .ripple-ring:nth-child(8) { animation-delay: 3.5s;  animation-duration:4.0s; }
+
+  @keyframes ripple-out {
+    0%   { width:10px;  height:10px;  opacity:0.9; border-width:1.5px; border-color:rgba(76,201,216,0.5); }
+    20%  { opacity:0.6; border-color:rgba(76,201,216,0.35); }
+    100% { width:420px; height:420px; opacity:0;   border-width:0.3px; border-color:rgba(76,201,216,0.02); }
+  }
+
+  /* Second ring family — violet tint, slower, offset */
+  .ripple-ring-v {
+    position:absolute;
+    top:50%; left:50%; transform:translate(-60%,-40%);
+    border-radius:50%;
+    border: 1px solid rgba(168,140,242,0.18);
+    pointer-events:none;
+    animation: ripple-out-v 5.5s ease-out infinite;
+  }
+  .ripple-ring-v:nth-child(1) { animation-delay:0s;    animation-duration:5.5s; }
+  .ripple-ring-v:nth-child(2) { animation-delay:0.7s;  animation-duration:5.5s; }
+  .ripple-ring-v:nth-child(3) { animation-delay:1.4s;  animation-duration:5.5s; }
+  .ripple-ring-v:nth-child(4) { animation-delay:2.1s;  animation-duration:5.5s; }
+  .ripple-ring-v:nth-child(5) { animation-delay:2.8s;  animation-duration:5.5s; }
+
+  @keyframes ripple-out-v {
+    0%   { width:6px;  height:6px;  opacity:0.7; border-color:rgba(168,140,242,0.4); }
+    100% { width:480px; height:480px; opacity:0; border-color:rgba(168,140,242,0); }
+  }
+
+  /* ============================================ */
+  /* CENTER GLOW CORE                             */
+  /* ============================================ */
+  .core-glow {
+    position:absolute;
+    top:50%; left:50%; transform:translate(-50%,-50%);
+    width:120px; height:120px; border-radius:50%;
+    pointer-events:none; z-index:2;
+    background:
+      radial-gradient(circle, rgba(76,201,216,0.12) 0%, rgba(76,201,216,0.03) 40%, transparent 70%);
+    animation: core-breathe 3s ease-in-out infinite;
+  }
+  @keyframes core-breathe {
+    0%,100% { transform:translate(-50%,-50%) scale(1);   opacity:0.8; }
+    50%     { transform:translate(-50%,-50%) scale(1.15); opacity:1; }
+  }
+
+  /* Sharper inner dot */
+  .core-dot {
+    position:absolute;
+    top:50%; left:50%; transform:translate(-50%,-50%);
+    width:6px; height:6px; border-radius:50%;
+    background: var(--accent);
+    box-shadow: 0 0 16px var(--accent), 0 0 40px rgba(76,201,216,0.4), 0 0 80px rgba(76,201,216,0.15);
+    z-index:3;
+    animation: dot-pulse 2s ease-in-out infinite;
+  }
+  @keyframes dot-pulse {
+    0%,100% { box-shadow: 0 0 16px var(--accent), 0 0 40px rgba(76,201,216,0.4), 0 0 80px rgba(76,201,216,0.15); }
+    50%     { box-shadow: 0 0 22px var(--accent), 0 0 60px rgba(76,201,216,0.55), 0 0 100px rgba(76,201,216,0.2); }
+  }
+
+  /* ============================================ */
+  /* BRAND MARK                                   */
+  /* ============================================ */
+  .brand-mark {
+    position:relative; z-index:4;
+    text-align:center;
+    pointer-events:none;
+  }
+  .brand-mark .wordmark {
+    font-size:52px; font-weight:700; letter-spacing:-0.015em; line-height:1.1;
+    color: var(--text-main);
+    text-shadow: 0 0 60px rgba(76,201,216,0.15), 0 0 120px rgba(76,201,216,0.05);
+    animation: mark-fadein 1.5s ease-out both;
+  }
+  .brand-mark .wordmark .accent { color:var(--accent); }
+  .brand-mark .tagline {
+    font-size:15px; color:var(--text-muted); letter-spacing:0.06em;
+    margin-top:10px;
+    animation: mark-fadein 1.5s 0.3s ease-out both;
+  }
+  @keyframes mark-fadein {
+    0%   { opacity:0; transform:translateY(12px); }
+    100% { opacity:1; transform:translateY(0); }
+  }
+
+  /* ============================================ */
+  /* STATUS STRIP BELOW BRAND                     */
+  /* ============================================ */
+  .status-strip {
+    position:relative; z-index:4;
+    display:flex; gap:28px; align-items:center;
+    margin-top:42px;
+    animation: mark-fadein 1.5s 0.6s ease-out both;
+  }
+  .status-strip .stat {
+    display:flex; align-items:center; gap:7px;
+    font-size:12px; color:var(--text-muted);
+  }
+  .status-strip .stat .sdot {
+    width:6px; height:6px; border-radius:50%;
+  }
+  .sdot.cyan  { background:var(--accent); box-shadow:0 0 6px var(--accent); animation:sdot-glow 2s ease-in-out infinite; }
+  .sdot.green { background:var(--green-color, #7ddc9a); box-shadow:0 0 6px #7ddc9a; }
+  .sdot.amber { background:#e8c36a; box-shadow:0 0 6px #e8c36a; }
+
+  @keyframes sdot-glow {
+    0%,100% { box-shadow:0 0 6px var(--accent); }
+    50%     { box-shadow:0 0 14px var(--accent); }
+  }
+
+  /* ============================================ */
+  /* CLICK-TO-ENTER HINT (subtle)                 */
+  /* ============================================ */
+  .enter-hint {
+    position:absolute; bottom:40px; left:50%; transform:translateX(-50%);
+    z-index:4;
+    display:flex; flex-direction:column; align-items:center; gap:8px;
+    opacity:0;
+    animation: hint-appear 1s 2s ease-out forwards;
+    cursor:pointer;
+  }
+  @keyframes hint-appear {
+    0%   { opacity:0; transform:translateX(-50%) translateY(8px); }
+    100% { opacity:0.6; transform:translateX(-50%) translateY(0); }
+  }
+  .enter-hint:hover { opacity:1; }
+  .enter-hint .hint-text {
+    font-size:11px; letter-spacing:0.14em;
+    color:var(--accent);
+    transition: color 0.3s;
+  }
+  .enter-hint .hint-ring {
+    width:36px; height:36px; border-radius:50%;
+    border:1.5px solid rgba(76,201,216,0.3);
+    display:flex; align-items:center; justify-content:center;
+    transition: all 0.4s;
+  }
+  .enter-hint:hover .hint-ring {
+    border-color:var(--accent);
+    box-shadow: 0 0 24px rgba(76,201,216,0.2);
+  }
+  .enter-hint .hint-arrow {
+    font-size:14px; color:var(--accent);
+    transform:rotate(90deg);
+  }
+
+  /* ============================================ */
+  /* SUBTLE ORBITING TRACERS                      */
+  /* ============================================ */
+  .orbital-tracer {
+    position:absolute;
+    top:50%; left:50%; transform:translate(-50%,-50%);
+    pointer-events:none; z-index:1;
+  }
+  .tracer-ring {
+    position:absolute;
+    border-radius:50%;
+    border: 1px solid transparent;
+    animation: tracer-spin 12s linear infinite;
+  }
+  .tracer-ring::before {
+    content:'';
+    position:absolute;
+    width:4px; height:4px; border-radius:50%;
+    background:var(--accent);
+    box-shadow: 0 0 6px var(--accent), 0 0 14px rgba(76,201,216,0.5);
+  }
+  .tracer-ring.t1 {
+    width:200px; height:200px; top:-100px; left:-100px;
+    animation-duration: 12s;
+  }
+  .tracer-ring.t1::before { top:0; left:50%; }
+  .tracer-ring.t2 {
+    width:280px; height:280px; top:-140px; left:-140px;
+    animation-duration: 18s; animation-direction:reverse;
+    border-color: rgba(168,140,242,0.06);
+  }
+  .tracer-ring.t2::before {
+    background:var(--accent-2, #a88cf2);
+    box-shadow:0 0 6px #a88cf2, 0 0 14px rgba(168,140,242,0.5);
+  }
+  .tracer-ring.t3 {
+    width:160px; height:160px; top:-80px; left:-80px;
+    animation-duration: 8s; animation-direction:reverse;
+  }
+  .tracer-ring.t3::before { top:50%; left:100%; }
+
+  @keyframes tracer-spin {
+    0%   { transform:rotate(0deg); }
+    100% { transform:rotate(360deg); }
+  }
+
+  /* ============================================ */
+  /* RESPONSIVE                                   */
+  /* ============================================ */
+  @media (max-width: 600px) {
+    .brand-mark .wordmark { font-size:34px; }
+    .status-strip { gap:14px; flex-wrap:wrap; justify-content:center; }
+    .enter-hint { bottom:24px; }
+  }
+</style>
+</head>
+<body>
+
+<div class="ambient"></div>
+
+<!-- Random subtle particles -->
+<div class="particle-field" id="particles"></div>
+
+<div class="scene">
+
+  <!-- Ripple anchor point -->
+  <div class="ripple-anchor">
+    <!-- Cyan ripples -->
+    <div class="ripple-ring"></div>
+    <div class="ripple-ring"></div>
+    <div class="ripple-ring"></div>
+    <div class="ripple-ring"></div>
+    <div class="ripple-ring"></div>
+    <div class="ripple-ring"></div>
+    <div class="ripple-ring"></div>
+    <div class="ripple-ring"></div>
+    <!-- Violet offset ripples -->
+    <div class="ripple-ring-v"></div>
+    <div class="ripple-ring-v"></div>
+    <div class="ripple-ring-v"></div>
+    <div class="ripple-ring-v"></div>
+    <div class="ripple-ring-v"></div>
+  </div>
+
+  <!-- Orbiting tracer particles -->
+  <div class="orbital-tracer">
+    <div class="tracer-ring t1"></div>
+    <div class="tracer-ring t2"></div>
+    <div class="tracer-ring t3"></div>
+  </div>
+
+  <!-- Core glow -->
+  <div class="core-glow"></div>
+  <div class="core-dot"></div>
+
+  <!-- Brand -->
+  <div class="brand-mark">
+    <div class="wordmark">Omima <span class="accent">Beside</span></div>
+    <div class="tagline">第一人称 UAS 指挥舱</div>
+  </div>
+
+  <!-- System status -->
+  <div class="status-strip">
+    <span class="stat"><span class="sdot cyan"></span> System Booting</span>
+    <span class="stat"><span class="sdot green"></span> Agents Handshake</span>
+    <span class="stat"><span class="sdot amber"></span> Iron Law Loading</span>
+  </div>
+
+  <!-- Click to enter -->
+  <div class="enter-hint" onclick="this.style.opacity='0'; setTimeout(()=>{document.querySelector('.scene').style.opacity='0';document.querySelector('.scene').style.transition='opacity 0.5s';},200);">
+    <span class="hint-text">ENTER COCKPIT</span>
+    <div class="hint-ring">
+      <span class="hint-arrow">→</span>
+    </div>
+  </div>
+
+</div>
+
+<script>
+(function(){
+  var field = document.getElementById('particles');
+  if(!field) return;
+  var frag = document.createDocumentFragment();
+  var n = 30;
+  var colors = ['#4cc9d8','#a88cf2','#7ddc9a'];
+  for(var i=0;i<n;i++){
+    var d = document.createElement('div');
+    d.className = 'p';
+    d.style.left = (Math.random()*100)+'%';
+    d.style.top  = (Math.random()*100)+'%';
+    d.style.background = colors[Math.floor(Math.random()*colors.length)];
+    d.style.animationDelay = (Math.random()*8)+'s';
+    d.style.animationDuration = (5 + Math.random()*8)+'s';
+    frag.appendChild(d);
+  }
+  field.appendChild(frag);
+})();
+</script>
+
+</body>
+</html>

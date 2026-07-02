@@ -1,0 +1,1 @@
+{"default":{"identifier":"default","description":"Default capability for Omima Beside — grants all commands including event listen/emit for Gateway chat","local":true,"windows":["main"],"permissions":["core:default","core:event:default","core:event:allow-listen","core:event:allow-emit","core:app:allow-register-listener"]}}

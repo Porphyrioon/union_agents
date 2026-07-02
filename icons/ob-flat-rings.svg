@@ -1,0 +1,22 @@
+<svg xmlns="http://www.w3.org/2000/svg" viewBox="0 0 512 512">
+  <defs>
+    <radialGradient id="g2" cx="0.35" cy="0.35">
+      <stop offset="0%" stop-color="#06b6d4"/>
+      <stop offset="100%" stop-color="#3b82f6"/>
+    </radialGradient>
+    <filter id="shadow">
+      <feDropShadow dx="0" dy="4" stdDeviation="8" flood-color="#06b6d4" flood-opacity="0.3"/>
+    </filter>
+  </defs>
+  <!-- Outer ring -->
+  <circle cx="256" cy="256" r="180" fill="none" stroke="url(#g2)" stroke-width="32" filter="url(#shadow)"/>
+  <!-- Middle ring -->
+  <circle cx="256" cy="256" r="120" fill="none" stroke="url(#g2)" stroke-width="20" opacity="0.6"/>
+  <!-- Inner dot -->
+  <circle cx="256" cy="256" r="48" fill="url(#g2)"/>
+  <!-- Orbit dots -->
+  <circle cx="376" cy="256" r="12" fill="#06b6d4"/>
+  <circle cx="256" cy="376" r="12" fill="#3b82f6"/>
+  <circle cx="136" cy="256" r="12" fill="#06b6d4"/>
+  <circle cx="256" cy="136" r="12" fill="#3b82f6"/>
+</svg>

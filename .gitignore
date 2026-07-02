@@ -55,3 +55,7 @@ vendor/
 # Temporary files
 stderr_agent.txt
 _ua_check.py
+
+# omima-cockpit (OB desktop frontend)
+omima-cockpit/_backup_*/
+omima-cockpit/nul

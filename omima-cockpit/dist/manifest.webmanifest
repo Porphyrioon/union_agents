@@ -1,0 +1,27 @@
+{
+  "name": "掌斡 Omima Cockpit",
+  "short_name": "掌斡",
+  "description": "私人手台通讯器 — 与 Agent 协作的轻量面板",
+  "lang": "zh-CN",
+  "start_url": "/",
+  "scope": "/",
+  "display": "standalone",
+  "orientation": "portrait-primary",
+  "background_color": "#060f17",
+  "theme_color": "#060f17",
+  "icons": [
+    {
+      "src": "/icon-128.png",
+      "sizes": "128x128",
+      "type": "image/png",
+      "purpose": "any"
+    },
+    {
+      "src": "/icon.svg",
+      "sizes": "any",
+      "type": "image/svg+xml",
+      "purpose": "any maskable"
+    }
+  ],
+  "categories": ["productivity", "utilities"]
+}

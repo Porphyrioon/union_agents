@@ -1,0 +1,97 @@
+<svg xmlns="http://www.w3.org/2000/svg" viewBox="0 0 512 512">
+  <defs>
+    <linearGradient id="g5" x1="0" y1="0" x2="1" y2="1">
+      <stop offset="0%" stop-color="#ec4899"/>
+      <stop offset="50%" stop-color="#8b5cf6"/>
+      <stop offset="100%" stop-color="#3b82f6"/>
+    </linearGradient>
+    <linearGradient id="g5r" x1="1" y1="1" x2="0" y2="0">
+      <stop offset="0%" stop-color="#3b82f6"/>
+      <stop offset="50%" stop-color="#8b5cf6"/>
+      <stop offset="100%" stop-color="#ec4899"/>
+    </linearGradient>
+    <filter id="shadow5">
+      <feDropShadow dx="0" dy="8" stdDeviation="16" flood-color="#8b5cf6" flood-opacity="0.4"/>
+    </filter>
+  </defs>
+
+  <style>
+    @keyframes pulse {
+      0%,100% { opacity:0.4; r:190 }
+      50% { opacity:0.7; r:198 }
+    }
+    @keyframes spin {
+      0% { transform:rotate(0deg); transform-origin:256px 256px }
+      100% { transform:rotate(360deg); transform-origin:256px 256px }
+    }
+    @keyframes spin-reverse {
+      0% { transform:rotate(360deg); transform-origin:256px 256px }
+      100% { transform:rotate(0deg); transform-origin:256px 256px }
+    }
+    @keyframes orb-breathe {
+      0%,100% { r:55 }
+      50% { r:62 }
+    }
+    @keyframes highlight {
+      0%,100% { opacity:0.2; cx:236; cy:238 }
+      50% { opacity:0.4; cx:240; cy:235 }
+    }
+    @keyframes float1 {
+      0%,100% { transform:translate(0,0) }
+      25% { transform:translate(4px,-6px) }
+      50% { transform:translate(8px,0) }
+      75% { transform:translate(2px,4px) }
+    }
+    @keyframes float2 {
+      0%,100% { transform:translate(0,0) }
+      25% { transform:translate(-6px,-4px) }
+      50% { transform:translate(-8px,2px) }
+      75% { transform:translate(-2px,6px) }
+    }
+    @keyframes float3 {
+      0%,100% { transform:translate(0,0) }
+      25% { transform:translate(6px,4px) }
+      50% { transform:translate(4px,-6px) }
+      75% { transform:translate(-2px,-2px) }
+    }
+    @keyframes float4 {
+      0%,100% { transform:translate(0,0) }
+      25% { transform:translate(-4px,6px) }
+      50% { transform:translate(-6px,-2px) }
+      75% { transform:translate(4px,-4px) }
+    }
+    @keyframes path-dash {
+      0% { stroke-dashoffset:120 }
+      100% { stroke-dashoffset:0 }
+    }
+    .ring-outer { animation: pulse 3s ease-in-out infinite; }
+    .ring-mid   { animation: spin 12s linear infinite; }
+    .ring-mid2  { animation: spin-reverse 8s linear infinite; }
+    .orb        { animation: orb-breathe 2s ease-in-out infinite; }
+    .hl         { animation: highlight 2s ease-in-out infinite; }
+    .n1 { animation: float1 4s ease-in-out infinite; }
+    .n2 { animation: float2 3.5s ease-in-out infinite; }
+    .n3 { animation: float3 4.5s ease-in-out infinite; }
+    .n4 { animation: float4 3.8s ease-in-out infinite; }
+    .arc { stroke-dasharray:120; animation: path-dash 3s linear infinite; }
+  </style>
+
+  <!-- Outer ring -->
+  <circle cx="256" cy="256" r="190" fill="#1e1b4b" stroke="url(#g5)" stroke-width="12" filter="url(#shadow5)" class="ring-outer"/>
+  <!-- Inner gradient rings -->
+  <circle cx="256" cy="256" r="130" fill="none" stroke="url(#g5)" stroke-width="24" opacity="0.5" class="ring-mid"/>
+  <circle cx="256" cy="256" r="160" fill="none" stroke="url(#g5r)" stroke-width="3" opacity="0.3" stroke-dasharray="30 20" class="ring-mid2"/>
+  <!-- Center orb -->
+  <circle cx="256" cy="256" r="55" fill="url(#g5)" class="orb"/>
+  <circle cx="236" cy="238" r="16" fill="#fff" opacity="0.3" class="hl"/>
+  <!-- Floating nodes -->
+  <g class="n1"><circle cx="386" cy="156" r="20" fill="#ec4899" opacity="0.8"/></g>
+  <g class="n2"><circle cx="126" cy="156" r="20" fill="#3b82f6" opacity="0.8"/></g>
+  <g class="n3"><circle cx="386" cy="356" r="20" fill="#8b5cf6" opacity="0.8"/></g>
+  <g class="n4"><circle cx="126" cy="356" r="20" fill="#ec4899" opacity="0.6"/></g>
+  <!-- Arcs with dash animation -->
+  <path d="M366,176 Q316,140 256,236" fill="none" stroke="url(#g5)" stroke-width="4" opacity="0.4" class="arc"/>
+  <path d="M146,176 Q196,140 256,236" fill="none" stroke="url(#g5r)" stroke-width="4" opacity="0.4" class="arc" style="animation-delay:0.5s"/>
+  <path d="M366,336 Q316,372 256,276" fill="none" stroke="url(#g5)" stroke-width="4" opacity="0.4" class="arc" style="animation-delay:1s"/>
+  <path d="M146,336 Q196,372 256,276" fill="none" stroke="url(#g5r)" stroke-width="4" opacity="0.4" class="arc" style="animation-delay:1.5s"/>
+</svg>
